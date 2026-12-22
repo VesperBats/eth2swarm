@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -57,6 +57,14 @@ test('formats', () => {
   assert.equal(short('0x' + 'ab'.repeat(32)), '0xababab…ababab');
   assert.equal(age(100, 160), '60 s ago');
   assert.equal(age(0, 7200), '2 h ago');
+  // A block's time: an age within a day, its date beyond, either way.
+  const day = 1_797_966_600; // 2026-12-22 19:10 UTC
+  const berlin = { locale: 'en-GB', timeZone: 'Europe/Berlin' };
+  assert.equal(when(day - 300, day, berlin), '5 min ago');
+  assert.equal(when(day - 86399, day, berlin), '24 h ago');
+  assert.equal(when(day - 86400, day, berlin), '21 Dec 2026, 20:10');
+  assert.equal(when(day + 5, day, berlin), '0 s ago', 'a clock a little behind');
+  assert.equal(when(day + 86400, day, berlin), '23 Dec 2026, 20:10', 'a clock a day behind: no "0 s ago"');
   assert.deepEqual([300, 512 * 1024, 1023.6 * 1024, 5 << 20, 1.25 * (1 << 20)].map(size), ['300 B', '512 KiB', '1 MiB', '5 MiB', '1.3 MiB']);
 });
 
@@ -144,7 +152,7 @@ function trust(F = 100) {
   let epoch = 7;
   return {
     synced: { state: { blockNumber: F } },
-    async refresh() { return { epoch, state: { blockNumber: F }, behind: false }; },
+    async refresh() { return { epoch, state: { blockNumber: F, finalizedSlot: F + 7 }, behind: false }; },
     next() { epoch++; },
   };
 }
@@ -213,7 +221,7 @@ test('transactions: hint, wrong hint, tx1, unverified, missing', async () => {
   assert.deepEqual([o.unverified, o.outside], [[], [{ block: 40, position: 1 }]], 'a candidate below the window is passed on');
   const m = await c.tx(hash(0xbeef), null);
   assert.equal(m.missing, true);
-  assert.deepEqual(m.window, { firstBlock: 50, lastBlock: 90 });
+  assert.deepEqual(m.window, { firstBlock: 50, lastBlock: 90, lastTimestamp: null });
   assert.equal(log.filter((x) => x[0] === 'tx1 head').length, 1, 'one tx1 head per epoch');
 });
 
@@ -355,6 +363,8 @@ test('the progress text', () => {
   const base = { published: 26_547_135, timestamp: now - 3600, target: 26_562_237, firstBlock: 26_526_205, perMinute: null, etaSeconds: null, stalledSince: null };
   const a = progressText(base, now);
   assert.match(a[0], /^blocks1 has published up to block 26,547,135, a block from 60 min ago; the light client is at 26,562,237, 15,102 blocks further \(58 % of the way/);
+  assert.match(progressText(base, now, now - 1200)[0], /the light client is at 26,562,237 \(20 min ago\), 15,102 blocks further/);
+  assert.match(progressText({ ...base, published: base.target }, now, now - 1200)[0], /block, 26,562,237 \(20 min ago\); a record/);
   assert.match(a[1], /next check/);
   assert.match(a.at(-1), /not yet verified/);
   assert.match(progressText({ ...base, perMinute: 252, etaSeconds: 3600 }, now)[1], /^At the 252 blocks a minute .* in about 60 min\.$/);
@@ -493,7 +503,7 @@ test('the address page: claims at once, each checked against its verified block'
   assert.deepEqual(log.find((x) => x[0] === 'addr1 head'), ['addr1 head', 100]);
   assert.deepEqual(log.find((x) => x[0] === 'entries'), ['entries', addr(7), { block: 130, slot: 0 }, 4]);
   const v = await c.verifyEntry(addr(7), a.entries[1]);
-  assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true, noTx: false });
+  assert.deepEqual(v, { block: 95, timestamp: 1095, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true, noTx: false });
   assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, false], 'a sender\'s row: the verified block, no receipts');
   assert.equal((await c.verifyEntry(addr(7), a.entries[2])).txHash, null);
   await c.addressEntries(addr(8));
@@ -632,7 +642,7 @@ test('segments: a transaction in the live tx1, then one only the old tx1 and blo
   assert.deepEqual(log.find((x) => x[0] === 'tx1 head' && x[1] === addr(0x70)), ['tx1 head', addr(0x70), 88], 'the old index read at its last block');
   const none = await c.tx(hash(0x5eed));
   assert.equal(none.missing, true);
-  assert.deepEqual(none.window, { firstBlock: 40, lastBlock: 100 });
+  assert.deepEqual(none.window, { firstBlock: 40, lastBlock: 100, lastTimestamp: 107 * 12 }, 'the light client\'s block: its slot\'s time');
   assert.deepEqual((await c.tx(txHash(45, 0))).outside, [{ block: 45, position: 0 }], 'below blocks1\'s first block');
 });
 
@@ -802,7 +812,7 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   };
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 4 }] }, trust: trust(), readers: r });
   const b = await c.balance(addr(7));
-  assert.deepEqual(b, { block: 90, blockHash: hash(90), head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
   assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
@@ -862,7 +872,7 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: r });
   const token = addr(0x14);
   const got = await c.tokenBalances(addr(7), [{ address: token }]);
-  assert.deepEqual(got, { block: 90, blockHash: hash(90), owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
+  assert.deepEqual(got, { block: 90, blockHash: hash(90), timestamp: 1090, owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
   // Only a part of the base in the release: no call can run.
   assert.deepEqual(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: trust(), readers: r }).tokenBalances(addr(7), [{ address: token }]), { noWholeBase: true });
   assert.equal(worlds[0].header.number, 90, 'the base\'s verified header');
@@ -934,9 +944,9 @@ test('ENS lookups: in the base\'s EVM world, the address in EIP-55 form, budgete
   r.loadEvm = async () => module;
   const whole = { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] };
   const c = new Chain({ e2s, src: {}, config: whole, trust: trust(), readers: r });
-  assert.deepEqual(await c.ens({ name: 'vitalik.eth' }), { block: 90, blockHash: hash(90), owner: addr(0x51), status: 'done', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' });
-  assert.deepEqual(await c.ens({ name: 'nobody.eth' }), { block: 90, blockHash: hash(90), owner: addr(0x51), status: 'done', address: null });
-  assert.deepEqual(await c.ens({ address: addr(7) }), { block: 90, blockHash: hash(90), owner: addr(0x51), status: 'done', name: 'seven.eth' });
+  assert.deepEqual(await c.ens({ name: 'vitalik.eth' }), { block: 90, blockHash: hash(90), timestamp: 1090, owner: addr(0x51), status: 'done', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' });
+  assert.deepEqual(await c.ens({ name: 'nobody.eth' }), { block: 90, blockHash: hash(90), timestamp: 1090, owner: addr(0x51), status: 'done', address: null });
+  assert.deepEqual(await c.ens({ address: addr(7) }), { block: 90, blockHash: hash(90), timestamp: 1090, owner: addr(0x51), status: 'done', name: 'seven.eth' });
   assert.equal(worlds.length, 1, 'one world for the base, shared with the token balances');
   assert.equal(typeof budgets[0], 'function', 'reads go through a budgeted state reader');
   await assert.rejects(c.ens({}), TypeError);
@@ -1116,12 +1126,12 @@ test('balance: at the newest block with a stored version, finalized or from the 
   let clock = 1000;
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
-  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
   assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
   // At or below the finalized block: its header from blocks1.
   ready = { ...ready, block: 99, blockHash: hash(99) };
-  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), head: false, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
   assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
   // A version not there, or no ready record: the base.
   ready = { ...ready, block: 101, blockHash: hash(101) };

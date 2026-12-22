@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -807,9 +807,8 @@ function drawFunding() {
       'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     if (f.read.proven) {
-      const ago = Math.max(0, Math.round((Date.now() - f.read.at) / 60000));
       out.push(h('p', { class: 'muted' }, h('strong', {}, 'Verified: '),
-        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleTimeString()}, ${ago} min ago), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
+        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (`, timeOf(f.read.at / 1000), `), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
         refresh(), ' ',
         h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep the proof' : 'Read newer figures through an RPC')));
     } else {
@@ -1266,7 +1265,7 @@ function anchorSettings() {
       ? `Periods with a published starting record (bootstrap): ${r.published.map(String).join(', ')}. The current period is ${r.current}; a checkpoint more than ${r.bound} periods old is too old to start from.`
       : `No period of the last ${r.bound} has a published starting record (bootstrap) on this node.`;
     if (r.newest) {
-      list.append(' ', `The record for period ${r.newest.period} is for the block of slot ${count(r.newest.slot)}: ask a source you trust for that block's root (on a beacon node of your own, GET /eth/v1/beacon/headers/${r.newest.slot}), and write it here as ${r.newest.period}:<root>.`);
+      list.append(' ', `The record for period ${r.newest.period} is for the block of slot ${count(r.newest.slot)} (${when(slotTime(r.newest.slot))}): ask a source you trust for that block's root (on a beacon node of your own, GET /eth/v1/beacon/headers/${r.newest.slot}), and write it here as ${r.newest.period}:<root>.`);
     }
   });
   const use = (keep) => guarded(async () => {
@@ -1396,7 +1395,7 @@ function balanceLine(address) {
     if (!b) return el.remove();
     // A release with more than one state1 base says which key's base this was.
     const by = (app.config.state1Sources?.length ?? 0) > 1 && b.owner ? [' from the state1 base of ', h('code', { title: b.owner }, short(b.owner, 4))] : [];
-    const at = ['as of block ', blockLink(b.block), ...by];
+    const at = ['as of block ', blockAt(b.block, b.timestamp), ...by];
     if (b.outside) el.append('Balance: not in the state data this explorer reads, which holds one sixteenth of the accounts (', ...at, ').');
     else if (!b.account) el.append('No account: the state proves this address empty ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
     else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
@@ -1442,7 +1441,7 @@ function tokenSection(address, seq) {
     if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
-    const at = ['As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance: contract storage is published for that block only, so a transfer since then does not show here.'];
+    const at = ['As of block ', blockAt(r.block, r.timestamp), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance: contract storage is published for that block only, so a transfer since then does not show here.'];
     if (!shown.length) {
       const gotten = r.tokens.filter((t) => !t.missing);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
@@ -1562,7 +1561,7 @@ function ensSection(address, seq) {
 function ensNameAnswer(r) {
   const none = ensNoAnswer(r);
   if (none) return [none];
-  const at = ['as of block ', blockLink(r.block), ', the state1 base'];
+  const at = ['as of block ', blockAt(r.block, r.timestamp), ', the state1 base'];
   if (r.status === 'offchain') {
     return [h('p', {}, ...offchainText(r, r.claim ? ['The reverse record names ', h('code', {}, shownAsData(r.claim, 100)), ', whose address'] : 'Its reverse record'), ' (', ...at, ')')];
   }
@@ -1650,7 +1649,9 @@ async function addressBody(r, seq, { keep = false } = {}) {
             : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
       // What the transaction moved for the address: filled in once its row is checked.
       const amount = h('td', {});
-      return { e, item, status, amount, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), amount, status) };
+      // The block's time, under its number: from its header, once the row's check has read it.
+      const time = h('div', { class: 'muted' });
+      return { e, item, status, amount, time, tr: h('tr', {}, h('td', {}, blockLink(e.block), time), item, h('td', {}, roleNames(e.roles)), amount, status) };
     });
     out.push(table(['Block', 'Where', 'Roles', 'Amount', 'Checked'], rows.map((x) => x.tr)));
     // Nothing is awaited after this: `render` draws before verifyRows' timeout runs.
@@ -1702,15 +1703,24 @@ const addrLink = (a) => (a ? copyable(a, h('a', { href: href({ page: 'address', 
 // In a table: shortened like the hash column, the whole address in the tooltip.
 const addrCell = (a) => (a ? h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }), title: a }, h('code', {}, short(a, 4))) : '—');
 const blockLink = (n) => h('a', { href: href({ page: 'block', number: n }) }, count(n));
+// A block's time (`when`: an age within a day, else its date), the exact time in the tooltip.
+const timeOf = (unix) => {
+  const iso = new Date(unix * 1000).toISOString();
+  return h('time', { datetime: iso, title: iso }, when(unix));
+};
+// A block's number linked with its time beside it: "26,651,700 (19 Dec 2026, 14:03)". Without
+// one (`unix` null: its header is not read here), the number alone; no read is made for it.
+const blockAt = (n, unix) => (unix == null ? blockLink(n) : h('span', {}, blockLink(n), ' (', timeOf(unix), ')'));
+// The time of the block of beacon slot `slot`, which consensus sets its timestamp to.
+const slotTime = (slot) => app.chain.genesisTime + slot * app.chain.secondsPerSlot;
 
 function lightClientLine(t) {
   const s = t.state;
-  const at = app.chain.genesisTime + s.finalizedSlot * app.chain.secondsPerSlot;
   return [
     h('p', { class: 'muted' }, 'Finalized by the light client: ',
       // A Gloas light-client header carries the execution block's hash, not its number.
       s.blockNumber === null ? h('code', {}, short(s.blockHash)) : blockLink(s.blockNumber),
-      `, ${age(at)}. `,
+      ', ', timeOf(slotTime(s.finalizedSlot)), '. ',
       t.from === 'saved' ? 'Resumed from the state kept in this browser.' : `Synced from ${app.anchor ? 'your' : 'the'} anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
     t.refreshError
       ? h('p', { class: 'warn' }, `Could not refresh: ${explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message} `,
@@ -1764,13 +1774,13 @@ function headSection() {
     if (r?.error) body.push(h('p', { class: 'warn' }, `The head could not be read: ${r.error.message}`));
     else if (!r?.top) body.push(h('p', { class: 'todo' }, 'No head within the last 8 slots: the head publisher is behind or not running.'));
     else {
-      const which = r.top.blockNumber === null ? `The head of slot ${count(r.top.attestedSlot)}` : `Block ${count(r.top.blockNumber)}`;
+      const which = r.top.blockNumber === null ? `The head of slot ${count(r.top.attestedSlot)}` : `Block ${count(r.top.blockNumber)} (${when(slotTime(r.top.attestedSlot))})`;
       body.push(h('p', { class: 'guess' },
         `${which}, signed by ${r.top.participants} of 512 sync committee members in slot ${count(r.top.slot)}: not finalized, a reorg can still replace these blocks.`));
       if (r.headers.length) {
-        body.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
+        body.push(table(['Block', 'Hash', 'Time', 'Gas used', 'Base fee', 'Fee recipient'],
           r.headers.map((x) => h('tr', { class: 'unfinal' },
-            h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
+            h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, timeOf(x.timestamp)),
             h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
         ));
         const gap = r.top.blockNumber === null || r.finalized === null ? null : r.top.blockNumber - r.finalized;
@@ -1867,6 +1877,7 @@ function verifyRows(address, rows, mine) {
       const v = await askx('verifyEntry', { address, entry: x.e });
       const { ok, text } = verdict(v);
       x.status.replaceChildren(ok ? text : h('span', { class: 'warn' }, text));
+      x.time.replaceChildren(timeOf(v.timestamp));
       if (v.txHash) {
         x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
       }
@@ -1943,15 +1954,15 @@ const pages = {
       // While blocks1 lags the light client the head is read all the same (`headBlocks`):
       // drawn above the reason the finalized blocks are missing.
       if (e.lags && app.config.owners.head) out.push(headSection(), h('h2', {}, 'Finalized'));
-      return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
+      return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress, undefined, e.progress?.target != null && e.progress.target === t.state.blockNumber ? slotTime(t.state.finalizedSlot) : null).map((s) => h('p', { class: 'guess' }, s))];
     }
     if (app.config.owners.head) out.push(headSection());
     if (app.config.owners.head) out.push(h('h2', {}, 'Finalized'));
     if (r.behind && !r.ended) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
     if (r.ended) out.push(h('p', { class: 'warn' }, "This explorer's window has ended: the last block is its final one."));
-    out.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
+    out.push(table(['Block', 'Hash', 'Time', 'Gas used', 'Base fee', 'Fee recipient'],
       r.headers.map((x) => h('tr', {},
-        h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
+        h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, timeOf(x.timestamp)),
         h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
     ));
     return out;
@@ -1980,7 +1991,7 @@ const pages = {
         ['Withdrawals', count(b.withdrawals.length)],
         ['State root', copyable(x.stateRoot)],
         ['Verified', b.unfinal
-          ? h('span', { class: 'warn' }, `Not finalized: by its parent hashes down from block ${count(b.unfinal.blockNumber)}, signed by ${b.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`)
+          ? h('span', { class: 'warn' }, `Not finalized: by its parent hashes down from block ${count(b.unfinal.blockNumber)} (${when(slotTime(b.unfinal.attestedSlot))}), signed by ${b.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`)
           : x.by === 'period' ? "through its period's record and the light client's historical summaries" : 'by its parent hashes down from the finalized block'],
       ]),
       h('h2', {}, 'Transactions'),
@@ -2002,7 +2013,7 @@ const pages = {
     const out = [h('h1', {}, 'Transaction'), h('p', {}, copyable(r.hash))];
     if (a.hintWrong) out.push(h('p', { class: 'warn' }, 'The link named a block and position that do not hold this transaction; it was looked up by its hash instead.'));
     if (a.unfinal) out.push(h('p', { class: 'warn' }, `In a head block, not finalized: signed by ${a.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`));
-    const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}` : '';
+    const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}${a.window.lastTimestamp === null ? '' : `, ${when(a.window.lastTimestamp)}`}` : '';
     if (a.missing) {
       out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes. `, gapsLink('Why a miss is not proven')));
       return out;
@@ -2021,7 +2032,7 @@ const pages = {
     const x = a.header;
     out.push(fields([
       ['Status', t.status ? 'success' : h('span', { class: 'warn' }, 'failed')],
-      ['Block', [blockLink(x.number), `, position ${t.index}, ${age(x.timestamp)}`]],
+      ['Block', [blockAt(x.number, x.timestamp), `, position ${t.index}`]],
       ['From', addrLink(t.from)],
       t.to ? ['To', addrLink(t.to)] : ['Created contract', addrLink(t.contractAddress)],
       ['Value', eth(t.value)],
@@ -2178,9 +2189,9 @@ const pages = {
     const none = ensNoAnswer(p);
     if (none) return [...out, none];
     const a = p.address;
-    const at = ['As of block ', blockLink(p.block), ', the state1 base'];
+    const at = ['As of block ', blockAt(p.block, p.timestamp), ', the state1 base'];
     if (a.status === 'invalid') return [...out, h('p', { class: 'warn' }, `This explorer cannot look up this name: Myotis's resolver walk refuses it (${shownAsData(a.reason, 200)}).`)];
-    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address (and so its other records)'), ' (as of block ', blockLink(p.block), ', the state1 base)')];
+    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address (and so its other records)'), ' (as of block ', blockAt(p.block, p.timestamp), ', the state1 base)')];
     // The name's records on top (the owner's request, 2026-12-18), then its address as the
     // address page shows it.
     const record = (x, show) => (x.status === 'done' ? show(x)
@@ -2278,7 +2289,7 @@ async function readSteps(loader, route, seq) {
   try {
     const t = await trusted();
     const s = t.state;
-    const at = s.blockNumber === null ? 'in sync' : `block ${count(s.blockNumber)} finalized`;
+    const at = s.blockNumber === null ? 'in sync' : `block ${count(s.blockNumber)} (${when(slotTime(s.finalizedSlot))}) finalized`;
     if (t.refreshError) {
       // Usable, but older: said as the home page says it (`lightClientLine`).
       const why = explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message;
