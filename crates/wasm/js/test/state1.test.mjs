@@ -667,6 +667,39 @@ test('versions: slots and code at each block, proved against its header', async 
   state.close();
 });
 
+test('versions: slots take the round trips the format names', async () => {
+  // Every request made before the network answers belongs to one round trip.
+  const { state, blocks, trusted } = await setup('mainnet');
+  const { address, slots } = meta.vault;
+  const src = state.src;
+  let rounds = 0;
+  let trip = null;
+  state.src = {
+    chunk: async (...args) => {
+      trip ??= new Promise((done) => {
+        rounds++;
+        setTimeout(() => {
+          trip = null;
+          done();
+        }, 5);
+      });
+      await trip;
+      return src.chunk(...args);
+    },
+  };
+  const taken = [];
+  for (let i = 2; i < slots.length; i++) {
+    const header = await blocks.header(meta.mainnetAt + i, trusted);
+    rounds = 0;
+    await state.storageAt(address, [1, 2, 3, 4].map(word), header);
+    taken.push(rounds);
+  }
+  // The version record, then the account's records with the storage's first: all that a small
+  // contract needs. (The second wave, a large one's, is the Rust test's, svtests.rs.)
+  assert.deepEqual(taken, [2, 2, 2]);
+  state.close();
+});
+
 test('versions: a changed storage record is a VerifyError, a missing one Missing', async () => {
   const { address } = meta.vault;
   const block = meta.mainnetAt + 4;

@@ -105,6 +105,27 @@ fn apply(slots: &mut BTreeMap<B256, U256>, changes: &[SlotChange]) -> Result<()>
     Ok(())
 }
 
+/// [`read_storage_chunk`], where what says how the chunk was cut may be wrong itself: a
+/// refusal is a joint one. A record that is not there (or, in a step, not fed yet) stays as
+/// `fetch` says it: only the caller can tell the two apart. One that no node has puts the
+/// cut in doubt too, since a wrong `m` can name a chunk that was never written.
+fn read_joint_chunk(
+    fetch: &mut Fetch,
+    part: impl Fn(u32) -> B256,
+    of: ChunkOf,
+    want: u32,
+    joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
+) -> Result<StorageChunk> {
+    let mut unfetched = false;
+    read_storage_chunk(
+        &mut |id| fetch(id).inspect_err(|_| unfetched = true),
+        part,
+        of,
+        want,
+    )
+    .map_err(|e| if unfetched { e } else { joint(e) })
+}
+
 /// The children of a node that a base's split record holds records of: those referenced by
 /// hash.
 fn hashed_children(node: &[u8]) -> Result<u16> {
@@ -203,6 +224,38 @@ impl OpenVersion {
         out
     }
 
+    /// The identifiers a read of the slot with key `sk` of a contract that is large at the
+    /// version asks for next, once `fetch` has every record of [`Self::storage_wave`]: the
+    /// base's bucket and path, if they still count, and from each slice that changed it in
+    /// sections of its own a chunk of each (part 0 of one in parts). Empty for a small
+    /// contract.
+    pub fn large_wave(&self, key: &B256, sk: &B256, fetch: &mut Fetch) -> Result<Vec<B256>> {
+        let Now::Large { b, base, parts } = self.contract_now(key, fetch, &|e| e)? else {
+            return Ok(vec![]);
+        };
+        let (chain, s, d) = (self.chain, self.version.generation_start, top_depth(b));
+        let q = key_prefix(sk, b.into())?;
+        let parent = |t: usize| key_prefix(sk, 4 * (t as u32 - 1));
+        let mut out = vec![];
+        if base {
+            out.push(id::bucket(chain, s, key, q));
+            if d > 0 {
+                out.push(id::path(chain, s, key, parent(d)?));
+            }
+        }
+        for (e, part) in &parts {
+            let Part::Sections(m) = part else { continue };
+            for (t, m) in m.iter().enumerate().take(d + 1) {
+                let want = if t == 0 { q } else { parent(t)? };
+                let i = chunk_of(want, *m, contract_group_bits(b, t as u8)?);
+                out.push(id::contract_section_part(
+                    chain, e.level, &e.hash, key, t as u8, i, 0,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     /// The contract's form and changes, from the companion and every slice's section 7.
     fn contract_now(
         &self,
@@ -222,7 +275,7 @@ impl OpenVersion {
             },
         };
         for (e, m) in self.version.cover.iter().zip(m7).rev() {
-            let Some(change) = self.section7_entry(e, *m, key, fetch)? else {
+            let Some(change) = self.section7_entry(e, *m, key, fetch, joint)? else {
                 continue;
             };
             now = match (change, now) {
@@ -283,23 +336,27 @@ impl OpenVersion {
         Ok(now)
     }
 
-    /// The entry of contract `key` in section 7 of slice `e`, cut into `m` chunks.
+    /// The entry of contract `key` in section 7 of slice `e`, cut into `m` chunks. `m` is the
+    /// version record's word, which nothing proves: a chunk that does not decode by it is a
+    /// joint refusal.
     fn section7_entry(
         &self,
         e: &CoverEntry,
         m: u32,
         key: &B256,
         fetch: &mut Fetch,
+        joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<Option<ContractChange>> {
         let (chain, cut) = (self.chain, self.version.cut);
         let bits = section7_bits(cut);
         let prefix = key_prefix(key, bits)?;
         let i = chunk_of(prefix, m, bits);
-        let StorageChunk::Section7(groups) = read_storage_chunk(
+        let StorageChunk::Section7(groups) = read_joint_chunk(
             fetch,
             |p| id::section7_part(chain, e.level, &e.hash, i, p),
             ChunkOf::Section7 { cut, i, m },
             prefix,
+            joint,
         )?
         else {
             bail!("state1: section 7 without contracts")
@@ -494,17 +551,13 @@ impl OpenVersion {
         joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<StorageChunk> {
         let i = chunk_of(want, m, contract_group_bits(b, t)?);
-        // A record that is not there (or, in a step, not fed yet) stays as `fetch` says it:
-        // only the caller can tell the two apart. One that no node has puts the entry in
-        // doubt too, since a wrong `m` can name a chunk that was never written.
-        let mut unfetched = false;
-        read_storage_chunk(
-            &mut |id| fetch(id).inspect_err(|_| unfetched = true),
+        read_joint_chunk(
+            fetch,
             |p| id::contract_section_part(self.chain, e.level, &e.hash, account, t, i, p),
             ChunkOf::Contract { b, t, i, m },
             want,
+            joint,
         )
-        .map_err(|e| if unfetched { e } else { joint(e) })
     }
 
     /// Applies slice `e`'s entry for the contract's bucket `q`, if it has one.

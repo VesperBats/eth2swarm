@@ -48,6 +48,8 @@ thread_local! {
 struct Handles {
     next: u32,
     live: HashMap<u32, Step>,
+    /// The account a read proved, by its handle: slot reads start from it one by one.
+    proved: HashMap<u32, (At, B256, Account)>,
 }
 
 fn keep(step: Step) -> Vec<u8> {
@@ -268,8 +270,9 @@ pub extern "C" fn s1_origin(h: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn s1_drop(h: u32) -> i32 {
     finish(STEPS.with(|c| {
-        c.borrow_mut()
-            .live
+        let mut c = c.borrow_mut();
+        c.proved.remove(&h);
+        c.live
             .remove(&h)
             .map(|_| Vec::new())
             .ok_or_else(|| anyhow::anyhow!("no state1 step {h}"))
@@ -342,8 +345,9 @@ pub unsafe extern "C" fn s1v_read(
 /// and bucket, the version's crown, a chunk of each section of each slice of its cover, part
 /// 0 of a chunk in parts; its one further part follows as `s1_next` asks for it).
 /// The caller may fetch them at once; it still feeds each when [`s1_next`] asks for it.
-/// Of a slot read at a version: the companion and each slice's section-7 chunk; of one at
-/// the base, an empty list.
+/// Of a slot read at a version: the companion and each slice's section-7 chunk, and, once
+/// those are fed and the contract is large, the records of it they name; of one at the
+/// base, an empty list.
 #[unsafe(no_mangle)]
 pub extern "C" fn s1v_wave(h: u32) -> i32 {
     finish(with_step(h, |s| match s {
@@ -376,6 +380,27 @@ pub extern "C" fn s1v_storage(h: u32) -> i32 {
     }))
 }
 
+/// The records a slot read of the account that version read `h` is of starts with
+/// (`OpenVersion::storage_wave`), as [`s1v_wave`] lists them: empty until the version record
+/// is fed, and at a version that publishes no storage. They hang on the address alone, so a
+/// caller that will read slots may fetch them beside the account's.
+#[unsafe(no_mangle)]
+pub extern "C" fn s1v_storage_wave(h: u32) -> i32 {
+    finish(with_step(h, |s| match s {
+        Step::Version(v) => json_out(Value::from(
+            v.version()
+                .map(|o| o.storage_wave(&v.key()))
+                .unwrap_or_default()
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>(),
+        )),
+        _ => Err(anyhow::anyhow!(
+            "state1 step {h} is not a read at a version"
+        )),
+    }))
+}
+
 /// Where a read proved its account.
 #[derive(Clone)]
 enum At {
@@ -384,8 +409,13 @@ enum At {
 }
 
 /// The account a read `read` proved, which must be done and present, with its key and where.
+/// Proved once per read, not per slot.
 fn proved(read: u32) -> anyhow::Result<(At, B256, Account)> {
-    with_step(read, |s| {
+    let known = STEPS.with(|c| c.borrow().proved.get(&read).cloned());
+    if let Some(p) = known {
+        return Ok(p);
+    }
+    let p = with_step(read, |s| {
         let (need, key) = match s {
             Step::Read(r) => (r.next()?, r.key()),
             Step::Version(r) => (r.next()?, r.key()),
@@ -404,7 +434,9 @@ fn proved(read: u32) -> anyhow::Result<(At, B256, Account)> {
             _ => unreachable!("matched above"),
         };
         Ok((at, key, account))
-    })
+    })?;
+    STEPS.with(|c| c.borrow_mut().proved.insert(read, p.clone()));
+    Ok(p)
 }
 
 /// New reads of storage slots (the 32-byte positions, not their hashes; the input is
