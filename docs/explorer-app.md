@@ -176,17 +176,18 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 
 - **Block times** (owner's request, 2026-12-22): a block number has its block's time beside
   it, an age within a day ("5 min ago"), else the date and time in the browser's language and
-  time zone, with the exact UTC time in the tooltip where it is an element of its own. It
-  comes from the block's verified header, or for the light client's block from its slot
-  (consensus sets a block's timestamp to its slot's time; a Gloas header names no number,
-  and the page then says the time is the slot's). The ages are kept current while
-  a page is open; those of the head's line, the upload progress and the loading steps are
-  as of when they were drawn; the publisher's upload progress
-  keeps its own, unverified, as marked there, and so is the time of the slot the settings
-  name for the newest starting record: the slot is read from the record, not verified, and
-  the sentence sends the reader to a source they trust for its root. No read is made for a time alone: an address
-  row gets its time with its check, and a number whose header the page does not read (the
-  first blocks of the index and of the blocks, an index claim not checked) has none.
+  time zone, mostly with the exact UTC time in a tooltip. The block page's time and the
+  funding proof's give the date and the age together. The time comes from the block's
+  verified header, or for the light client's block from its slot (consensus sets a block's
+  timestamp to its slot's time; a Gloas header names no number, and the page then says the
+  time is the slot's). Ages are kept current while a page is open, but for those of the upload
+  progress and the loading steps, which are as of when they were drawn. Two times are not
+  verified: the publisher's upload progress, which the page marks, and in the settings the
+  time of the newest starting record's slot, which is read from that record; the page does
+  not mark it, but sends the reader to a source they trust for the block's root. No read is
+  made for a time alone: an address row gets its time with its check, and a number whose
+  header the page does not read (the first blocks of the index and of the blocks, an index
+  claim not checked) has none.
 
 ## Files
 
