@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
+import { when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -808,7 +808,7 @@ function drawFunding() {
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     if (f.read.proven) {
       out.push(h('p', { class: 'muted' }, h('strong', {}, 'Verified: '),
-        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}, ${age(f.read.at / 1000)}), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
+        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleTimeString()}, `, timeOf(f.read.at / 1000), `), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
         refresh(), ' ',
         h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep the proof' : 'Read newer figures through an RPC')));
     } else {
@@ -1708,14 +1708,16 @@ const timeOf = (unix) => {
   const iso = new Date(unix * 1000).toISOString();
   return h('time', { datetime: iso, title: iso }, when(unix));
 };
-// The ages on the page kept current, so rows filled in at different moments agree.
-setInterval(() => {
+// The ages `timeOf` drew kept current, so rows filled in at different moments agree.
+const tickTimes = () => {
   if (document.hidden) return;
   for (const el of document.querySelectorAll('time[datetime]')) {
     const text = when(Date.parse(el.dateTime) / 1000);
     if (el.textContent !== text) el.textContent = text;
   }
-}, 10_000);
+};
+setInterval(tickTimes, 10_000);
+document.addEventListener('visibilitychange', tickTimes);
 // A block's number linked with its time beside it: "26,651,700 (19 Dec 2026, 14:03)". Without
 // one (`unix` null: its header is not read here), the number alone; no read is made for it.
 const blockAt = (n, unix) => (unix == null ? blockLink(n) : h('span', {}, blockLink(n), ' (', timeOf(unix), ')'));
@@ -1993,7 +1995,7 @@ const pages = {
       fields([
         ['Hash', copyable(x.hash)],
         ['Parent', copyable(x.parentHash, x.number > (b.firstBlock ?? 0) ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : undefined)],
-        ['Time', `${new Date(x.timestamp * 1000).toISOString()} (${age(x.timestamp)})`],
+        ['Time', [`${new Date(x.timestamp * 1000).toISOString()} (`, timeOf(x.timestamp), ')']],
         ['Fee recipient', addrLink(x.beneficiary)],
         ['Gas used', `${count(x.gasUsed)} of ${count(x.gasLimit)}`],
         x.baseFeePerGas !== null && ['Base fee', gwei(x.baseFeePerGas)],
