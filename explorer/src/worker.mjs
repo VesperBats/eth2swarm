@@ -363,6 +363,11 @@ const ops = {
     return onChain((c) => c.baseBlock());
   },
 
+  /** The newest block the RPC subset's logs reach (`Chain.newestLogBlock`). */
+  newestLogBlock() {
+    return onChain((c) => c.newestLogBlock());
+  },
+
   /** What an address page row's transaction moved for the address (`Chain.movement`). */
   movement({ address, entry }) {
     return onChain((c) => c.movement(address, entry));

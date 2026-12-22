@@ -318,6 +318,10 @@ Nothing in it asks an RPC node.
   before the history starts (`data.firstBlock`) are `-32001`; a request past its read limit
   `-32005`; a call field the module cannot honour (a value, a gas limit below its 30,000,000,
   an override) `-32602`. A revert is code 3 with its output.
+- **Logs after the state's block.** `latest` is the state's block for logs too, but a filter
+  may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
+  verified and that addr1 covers. An app that shows them must say that they are newer than
+  the state beside them.
 - **Logs** are found through addr1 (`EMITTER`) and taken from verified receipts. A log cannot
   be forged, but one would be missing if addr1 left its block out: that no block is left out
   is its publisher's word, not proved.

@@ -210,11 +210,21 @@ test('logs: found through addr1, taken from verified receipts, oldest first', as
   assert.equal((await rpc.request(c, 'eth_getLogs', [{ address: CONTRACT, fromBlock: '0x3c', topics: [hash(5)] }])).result.length, 0);
 });
 
+test('logs after the state\'s block are read when they are asked for, up to the newest one', async () => {
+  const c = chain({ entries: [{ block: 95, slot: 1, roles: EMITTER }, { block: 80, slot: 1, roles: EMITTER }] });
+  const blocks = async (toBlock) => [...new Set((await ask(c, 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c', toBlock })).result.map((l) => Number(l.blockNumber)))];
+  assert.deepEqual(await c.newestLogBlock(), { block: 100, blockHash: hash(100), timestamp: 1100 });
+  assert.deepEqual(await blocks('0x64'), [80, 95]);
+  assert.deepEqual(await blocks('latest'), [80], 'latest is the state\'s block');
+  assert.equal((await chain({ indexed: 97 }).newestLogBlock()).block, 97, 'as far as the index goes');
+});
+
 test('logs that would be a part of the answer are errors', async () => {
   const c = chain();
   const e = (await ask(c, 'eth_getLogs', { address: CONTRACT, fromBlock: '0x0', toBlock: 'latest' })).error;
   assert.deepEqual([e.code, e.data], [CODE.unavailable, { name: 'OutOfWindow', firstBlock: FIRST }], 'and says where the history starts');
-  assert.equal(await code(c, 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c', toBlock: '0x5b' }), CODE.unavailable, 'after the state\'s block');
+  assert.equal(await code(c, 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c', toBlock: '0x65' }), CODE.unavailable, 'after the newest verified block');
+  assert.equal(await code(chain({ indexed: BASE + 1 }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c', toBlock: '0x5c' }), CODE.unavailable, 'after the index');
   assert.equal(await code(c, 'eth_getLogs', { fromBlock: '0x3c' }), CODE.params, 'every contract\'s logs');
   assert.equal(await code(c, 'eth_getLogs', { address: CONTRACT, blockHash: hash(80) }), CODE.params);
   assert.equal(await code(chain({ roles: 0x03 }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.unavailable, 'an index without the role');

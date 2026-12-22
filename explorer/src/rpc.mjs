@@ -307,11 +307,10 @@ export class Rpc {
       if (typeof of !== 'string') throw invalid('logs are read for one contract address: a filter without one is not supported');
       const a = address(of);
       const topics = topicFilter(filter.topics);
-      const { n: from, base } = await blockNumber(chain, filter.fromBlock);
+      const { n: from } = await blockNumber(chain, filter.fromBlock);
       const { n: to } = await blockNumber(chain, filter.toBlock);
       if (from > to) throw invalid(`fromBlock ${from} is after toBlock ${to}`);
-      // One state on a screen: no history of blocks after the state's.
-      if (to > base.block) throw new RpcError(CODE.unavailable, `no logs after block ${base.block}, the block whose state is read`);
+      // Blocks after the state's are read when they are named: `latest` is the state's.
       const found = await chain.logs({ address: a, from, to });
       for (const l of found) {
         this.hints.delete(l.txHash);

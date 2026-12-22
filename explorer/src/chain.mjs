@@ -1200,6 +1200,17 @@ export class Chain {
     });
   }
 
+  /**
+   * The newest block `logs` reads up to: the newest one that is both verified and covered by
+   * the address index, `{block, blockHash, timestamp}`. Later than the state's block.
+   */
+  async newestLogBlock() {
+    if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so logs cannot be looked up');
+    const n = await this.#use(async ({ lc, head }) => Math.min((await this.#indexHead(this.segs.addr1.at(-1), lc, head)).lastBlock, head.trusted.number));
+    const header = await this.#header(n);
+    return { block: n, blockHash: header.hash, timestamp: header.timestamp };
+  }
+
   /** Block `n`'s verified header, whole, and its transactions' hashes: `{header, hashes}`. */
   async headerOf(n) {
     const b = await this.#block(n, { receipts: false });
