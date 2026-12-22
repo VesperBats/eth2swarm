@@ -52,7 +52,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
 | On mainnet | **whole base with storage and code**, block 26,651,700, and account versions from 26,651,701 (2026-12-22); before, nibble 0 of block 26,573,507 | [mainnet-run.md](mainnet-run.md) |
 | Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
-| Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, run on mainnet blocks to disk only (2026-12-22), nothing published yet: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs`, `sslice.rs`, `svread.rs` |
+| Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, run on mainnet blocks to disk only (2026-12-22); the base's storage and code are on mainnet (row *On mainnet*), no storage slice published yet: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs`, `sslice.rs`, `svread.rs` |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
 | Reads at the head through BALs | **planned** | — |
 
@@ -616,7 +616,7 @@ not split.
 | | Pages by node hash (the note) | Leaf buckets and slices (this document) |
 |---|---|---|
 | Verified against | state root | state root |
-| Base snapshot | 0.76 B chunks, 18 % of Swarm | about 45–55 M chunks (the published one: 80.8 M), a little over 1 % |
+| Base snapshot | 0.76 B chunks, 18 % of Swarm | about 45–55 M chunks, a little over 1 % (the published one: 80.8 M, about 1.9 %) |
 | Upload | 24.7 M chunks a day (per epoch) | about 2.6 M chunks a day (per block); 3.0 M or more from 362 mainnet blocks |
 | Stored over time | grows with every published root that is kept | one base plus the live slices; the rest expires |
 | Account read, cold | about 5 fetches, one after another | about 30 chunks in 2 round trips |

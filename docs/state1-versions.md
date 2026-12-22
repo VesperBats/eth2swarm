@@ -48,7 +48,8 @@ it, and prices storage tries and code alongside.
   2026-12-20 to 22 is 80.8 M chunks (mainnet-run.md), which needs depth 27, so neither the
   567 nor the two-batch figure holds; and the writes are about 3.0 M a day or more,
   extrapolated from 362 mainnet blocks with merges up to level 9 (state1-storage.md, *Cost*).
-  Neither is recomputed here or under *Cost*.
+  The upper figure, about 937 xBZZ per 14 days, is the one to budget from, as a lower bound.
+  No full-state figure in this document is recomputed, *Owner decisions* included.
 - **One batch for everything, 14 days** (the coordinator's model, with a new base every
   14 days): at 90 % fill accounts 173 xBZZ (depth 25), full state 692 (depth 27), as the
   coordinator estimated; at the half-full default 346 and 1,383. It keeps everything
