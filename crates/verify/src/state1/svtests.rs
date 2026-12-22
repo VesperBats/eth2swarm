@@ -613,13 +613,24 @@ fn an_overfull_bucket_is_split_and_joined_again() {
         .collect();
     let lie = storage_chunk_record(of, &groups).unwrap();
     let acc = account(&h.states[1][&A].1);
-    let e = v
-        .slot_by_key(&A, &acc, &keys[3], &mut |id| match id == at {
+    let mut said = BTreeSet::new();
+    for k in &keys {
+        let got = v.slot_by_key(&A, &acc, k, &mut |id| match id == at {
             true => Ok(lie.clone()),
             false => h.fetch(id),
-        })
-        .unwrap_err();
-    assert!(e.is::<StorageMismatch>(), "{e:#}");
+        });
+        match got {
+            // The base's record is still the node.
+            Ok(got) => assert_eq!(got, h.states[1][&A].1.get(k).copied().unwrap_or_default()),
+            Err(e) => {
+                assert!(e.is::<StorageMismatch>(), "{e:#}");
+                said.insert(format!("{e:#}"));
+            }
+        }
+    }
+    // Refused by the stale node itself, not for want of a record.
+    let what = "is not the node its parent names";
+    assert!(said.iter().any(|e| e.contains(what)), "{said:?}");
 }
 
 #[test]
