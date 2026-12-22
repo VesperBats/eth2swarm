@@ -310,12 +310,13 @@ reorganized away is never named again.
 | `generation_start` | u64 | `S` |
 | `generation_bits` | u8 | 16, 18 or 20 (*Owner decisions*) |
 | `bucket_bits`, `crown_depth`, `path_depth` | u8 × 3 | as in `HeadRecord` |
-| `count` | u8 | the cover's entries, at most 64 |
+| `count` | u8 | the cover's entries, at most 64 (62 with storage) |
 | `cover` | `count` entries | newest first |
 
 A cover entry is `level` (u8), the last block's number (u64) and hash `h` (32 bytes), and
 per section the number of ranges `m` it is cut into (u32 each, five sections for the
-account trie, seven with storage): 61 or 69 bytes, so 64 entries fit one chunk.
+account trie, one more in kind 43): 61 or 65 bytes, so 64 entries fit one chunk, or 62 with
+storage.
 
 The record names no block: it describes the state `R`, and the reader takes `N` from the
 header it holds. The reader checks that the entries tile `(S, M]` exactly for some `M` at

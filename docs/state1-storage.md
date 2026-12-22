@@ -416,16 +416,18 @@ As built, `ethswarm state1-storage-backfill --db <copy at the base block> --slic
 slices of the cover of `n` only (a slice inside another is never read), with the codes of
 the blocks. The switch: stop the account follower at its finalized block `n`, run the
 backfill to that `n` (it goes on from an earlier run, so the bulk is done while the follower
-runs), upload the backfill's export to the follower's node and check it is stored (a version
-is sent only after everything it names), then start the follower with the backfill's
-database as `--storage` and its directory as `--storage-slices`. The blocks above `n` it had
-published keep their versions. The form listing is one step of about 8 minutes on mainnet
-that starts over if stopped.
+runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
+stored (a version is sent only after everything it names), then start the follower with the
+backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
+`n` it had published keep their versions. The form listing is one step of about 8 minutes on
+mainnet that starts over if stopped.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10
-million slots the slice builder stops with the contract's name instead: its sections then have
-to be streamed as the base's are, which is not built for slices. Any re-cut of a
-contract with more slots than that at the slice's end meets this limit.
+million slots the slice builder stops with the contract's name instead: its sections then
+have to be streamed as the base's are, which is not built for slices. Any re-cut of a
+contract with more slots than that at the slice's end meets this limit. On 2026-12-22 no
+mainnet contract was near it: of the 1.05 M large ones, each has to grow at least fivefold
+before a re-cut for size above it.
 
 ## Cost
 
