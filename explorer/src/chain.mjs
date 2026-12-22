@@ -852,7 +852,15 @@ export class Chain {
           indexFirst = head.firstBlock;
           continue;
         }
-        const r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
+        let r;
+        try {
+          r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
+        } catch (e) {
+          // What the newer segments gave first: the next page starts in this one, and fails there.
+          if (!found.length || e?.name !== 'Missing') throw e;
+          more = true;
+          break;
+        }
         found.push(...r.entries);
         if (Number.isInteger(r.roles)) indexRoles = (indexRoles ?? 0xff) & r.roles;
         indexFirst = r.firstBlock;

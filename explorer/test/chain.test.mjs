@@ -705,6 +705,19 @@ test('segments: an older index this node does not have ends the history there, w
   assert.deepEqual([b.entries, b.more, b.indexFirst], [[], false, 89]);
 });
 
+test('segments: a record missing in an older index does not take the newer one\'s entries with it', async () => {
+  const r = segmentReaders([]);
+  const { entries } = r.Addr1.prototype;
+  r.Addr1.prototype.entries = async function (...args) {
+    if (this.owner === addr(0xa0)) throw named('Missing', 'bucket');
+    return entries.apply(this, args);
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  const a = await c.addressEntries(addr(7), { limit: 10 });
+  assert.deepEqual([a.entries.map((e) => e.block), a.more], [[99, 95], true]);
+  await assert.rejects(c.addressEntries(addr(7), { before: { block: 95, slot: 2 }, limit: 10 }), { name: 'Missing' });
+});
+
 test('how far the history reaches: an older segment that is still being uploaded', async () => {
   const reach = async (there) => {
     const r = segmentReaders([]);
