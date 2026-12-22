@@ -45,7 +45,7 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | Index | Batch | Depth | Lifetime at purchase |
 |---|---|---|---|
 | webapp and its feed (since 2026-12-21) | `21ff25cb23817e216ba19a063240132020990ac4e38b150ed31e6fa96f8f659e` | 18 | 30 days |
-| lc1 | `f372e245cd3f8bcb62273a97e6bdaadf8cb380c86af585c7cfe520708c43e094` | 19 | 14 days |
+| lc1 | `f372e245cd3f8bcb62273a97e6bdaadf8cb380c86af585c7cfe520708c43e094` | 19 | 14 days, topped up by about 30.7 days on 2026-12-21 |
 | blocks1 (since 2026-12-21) | `ded6e51d55d00ef6bb5dd7b2e6bbaf7bbc2f17f3206b684404a4108ebdc88445` | 25 | 30 days |
 | tx1 (since 2026-12-21) | `968935ec9806b2794c78d67623226b953d48279ee5c52c0d143a331349ff9c37` | 22 | 30 days |
 | addr1 (since 2026-12-21) | `d213e797858e2982516e4da5604695b651ee004b3b57b27d1e3c11ffe21b3464` | 24 | 30 days |
@@ -62,7 +62,9 @@ Replaced on 2026-12-21, all run out (issue 215): webapp
 `2fb42a43ed88c9eebce237c55870ee116222b223de6f5fa54bfaefc402e5907e` (22), head
 `9950cb114cc08eae35a3da413f2d199cd4201475b4512e0ef9d7d767722c1923` (23). The webapp's, blocks1's, tx1's and
 addr1's data is uploaded again from the start onto the new batches by the user unit
-`e2s-mainnet-reupload` on devcon1.
+`e2s-mainnet-reupload` on devcon1 (not in this repository; log
+`/data/e2s/eth2swarm-mainnet/reupload-20261221/reupload.log`). The Gnosis writer stopped on
+2026-12-17, so it proved only the batches of before.
 
 Replaced on 2026-12-12 09:15 UTC and left to expire with what they hold (`batch-<index>.1`
 on the nuc): tx1 `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a` (depth
@@ -98,7 +100,7 @@ of this table, verified from the Gnosis writer's postage records (`funding.proof
 writer's signed batch list (`--lc1-postage-list`, [lc1-postage.md](lc1-postage.md), *Batch
 lists*) replaced it once read.
 
-Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
+For the batches up to 2026-12-21: depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
 expected to fill in about ten days of following. tx1's and addr1's first batches were
 nearly full on 2026-12-12 (fullest bucket 14 of 16 and 29 of 32): their second batches are
