@@ -107,8 +107,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   or a list of those): the account at the base's block, proved against that block's
   verified header; an address outside the part, or a state not readable yet, is said so.
   A list names bases tried in order for each address: the first that holds the address's
-  key and whose origin record the node has (2026-12-14, the owner's request: mainnet's
-  release reads the whole base on Wasp, which holds it, and the nibble-0 part elsewhere).
+  key and whose origin record the node has (2026-12-14, the owner's request; since 2026-12-22 mainnet's
+  config names one whole base and no list).
   Whether the node has a base that is not the last is asked of the node itself, past the
   cache (which keeps what any node served), as the app starts and off the page's path. A
   base not there is left out for 10 minutes, one whose probe failed otherwise for a minute,

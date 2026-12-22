@@ -28,10 +28,10 @@ Importer of Ethereum blocks into Ethereum Swarm.
   `state1-build`, `state1-upload`, `state-get`); contract storage and code, written and read
   at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`), at a
   version planned ([docs/state1-storage.md](docs/state1-storage.md), whose status line still
-  calls the base writers "not yet"); storage and code are not published yet; and the versions follower `ethswarm state1-follow`, account changes
-  only ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-17: on mainnet
-  Swarm one sixteenth of the base's account records (nibble 0) is published; all 16 nibbles
-  of the base's account records, and the follower's versions, are on a Wasp node only
+  calls the base writers "not yet"); and the versions follower `ethswarm state1-follow`, account changes
+  only ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-22: on mainnet
+  Swarm the whole base of block 26,651,700 (accounts, storage, code) and the follower's
+  account versions since are published
   ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design:
   [docs/state-on-swarm.md](docs/state-on-swarm.md) (its status lines lag).
 - One-week explorer dataset with a block follower (on `main` since 2026-12-17, Berlin): one
