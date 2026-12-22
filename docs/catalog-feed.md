@@ -55,7 +55,8 @@ catalog of the same form under their own key, and an app can ship several.
 
 ## `catalog.json`
 
-UTF-8 JSON, at most 64 KiB. An example with the coordinates of `webapp-v0.4.0`
+UTF-8 JSON, at most 64 KiB: a reader refuses a larger file, or a larger manifest node, by the
+span of its root chunk, before it reads below it. An example with the coordinates of `webapp-v0.4.0`
 (2026-12-22); `paidUntil` is what the batches' balances on Gnosis Chain gave that day:
 
 ```json
@@ -158,7 +159,8 @@ where several fit:
 - **an address** (addr1): all entries, their results joined and each transaction kept once
   ([explorer-live.md](explorer-live.md), *What the app changes*);
 - **state at block `n`** (state1): the entry with the newest `base` at or below `n`; for the
-  newest state, the `live` entry with the newest `base`.
+  newest state, the `live` entry with the newest `base`;
+- **`lc1` and `head`**: the `live` entry, the first listed if there are several.
 
 Where an entry and the dataset's own origin record disagree, the origin record counts.
 
@@ -205,7 +207,8 @@ checked on Gnosis Chain; that a dataset's data is really on the batches named ca
 3. Refuse another `schema` or a file that does not parse. Ignore unknown fields, and skip an
    entry whose `dataset` or `status` is unknown; the rest of the file stands.
 4. If no update can be read, go on with the kept file, else with a copy shipped in the app.
-5. Read it again once a day, and when a dataset's records are not found.
+5. Read it again once a day, and when a dataset's records are not found, then at most once an
+   hour: single misses are routine (a skipped slot, a hash tx1 does not hold).
 
 ## Versions
 
@@ -218,8 +221,8 @@ There are three, each with its own job:
 | Catalog | the topic and `schema` | a field is removed or changes its meaning |
 
 New optional fields, dataset names and `status` values do not change the catalog's version
-(*Reading it*, step 3). A new major
-version is a new feed (`eth2swarm-catalog/2`); the old one is kept up for a while beside it,
+(*Reading it*, step 3). A new major version is a new feed (`eth2swarm-catalog/2`); the old one
+is kept up for a while beside it,
 and its last update names the new one in `movedTo`. A reader follows `movedTo` only to a
 topic whose version it knows, and only one step, so while an old feed is kept up, its newest
 update names the current feed, not one replaced since. A planned change of key works the same
@@ -243,8 +246,8 @@ entry it cannot read back.
 index and its exact bytes: the chunks of the file and the manifest, and the signed update.
 After a crash or a failed put it puts those same bytes again, and it makes update `n + 1`,
 with a later `updated`, only once `n` reads back through another node or a gateway (its own
-node answers from its store, whether or not the chunks reached the network). It never relies on the node to say which index is the
-newest: Bee answers a chunk it cannot reach as a missing one, and a second version of an index
+node answers from its store, whether or not the chunks reached the network). It never relies on
+the node to say which index is the newest: Bee answers a chunk it cannot reach as a missing one, and a second version of an index
 would split the readers (`publish` in `src/site_publish.rs`, which for that reason writes a
 feed only on a test stack).
 
@@ -258,7 +261,7 @@ A test stack (Wasp, bee-factory) has a catalog under another key, never this one
 
 ## The recovery manifest
 
-The recovery manifest was proposed on 2026-12-21, to rebuild the publisher's setup from
+The recovery manifest was proposed on 2026-12-21 in the project thread, to rebuild the publisher's setup from
 Swarm and the chain. The chain gives a batch's ID, depth and balance, but not which dataset it
 serves. This catalog is the public part of that manifest: datasets, owners, bases and
 batches. What only the publisher needs to run again (hosts, paths, where keys are kept) is
@@ -271,7 +274,7 @@ For the owner to confirm before the first update; none changes the format.
 | Setting | Proposal |
 |---|---|
 | ENS name | a subname of the explorer's, `data.ethonswarm.eth`, set once to the feed manifest |
-| Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager |
+| Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager. The alternative: a key kept off that host, used only for a real change, without the weekly update. A stolen key cannot be taken back from the apps that ship it |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
 | Batch | immutable, depth 18 (4 chunks a bucket, for an estimated 300 to 600 chunks a year; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
