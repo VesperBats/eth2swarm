@@ -217,7 +217,8 @@ There are three, each with its own job:
 | Dataset | the number in its name (`blocks1`) | its identifiers or layout change; the new one is an entry of its own |
 | Catalog | the topic and `schema` | a field is removed or changes its meaning |
 
-New optional fields and new dataset names do not change the catalog's version. A new major
+New optional fields, dataset names and `status` values do not change the catalog's version
+(*Reading it*, step 3). A new major
 version is a new feed (`eth2swarm-catalog/2`); the old one is kept up for a while beside it,
 and its last update names the new one in `movedTo`. A reader follows `movedTo` only to a
 topic whose version it knows, and only one step, so while an old feed is kept up, its newest
@@ -239,9 +240,10 @@ The publisher reads each origin record and each batch before it lists them, and 
 entry it cannot read back.
 
 **One version of each update, and no gap.** Before it puts update `n`, the publisher saves its
-index and its exact bytes: `catalog.json`, from which the rest follows, as the timestamp is
-its `updated`. After a crash or a failed put it puts those same bytes again, and it makes
-update `n + 1` only once `n` reads back. It never relies on the node to say which index is the
+index and its exact bytes: the chunks of the file and the manifest, and the signed update.
+After a crash or a failed put it puts those same bytes again, and it makes update `n + 1`,
+with a later `updated`, only once `n` reads back through another node or a gateway (its own
+node answers from its store, whether or not the chunks reached the network). It never relies on the node to say which index is the
 newest: Bee answers a chunk it cannot reach as a missing one, and a second version of an index
 would split the readers (`publish` in `src/site_publish.rs`, which for that reason writes a
 feed only on a test stack).
@@ -272,7 +274,7 @@ For the owner to confirm before the first update; none changes the format.
 | Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
-| Batch | immutable, depth 18 (4 chunks a bucket for some hundred chunks a year; at 17 a third chunk in a bucket could block the next update), a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (`.claude/agent/postage.md`, rule 2) follows when it is to be bought |
+| Batch | immutable, depth 18 (4 chunks a bucket, for an estimated 300 to 600 chunks a year; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
 
 ## Not built
 
