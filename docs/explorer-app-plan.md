@@ -327,7 +327,7 @@ miss is a timeout on a real node, so a follower `d` epochs behind costs about
 `2·log2(d)` reads. blocks1 may hold blocks above `F_k`, but none has a verified header above
 it to walk from: while the follower is behind, home shows up to an epoch less than is
 published. If no finality record within reach names a published block, see G1. The home page shows number,
-hash, age, gas used, base fee and fee recipient, all from the header; a transaction count
+hash, time (an age within a day, else the date), gas used, base fee and fee recipient, all from the header; a transaction count
 would need the body and is left out (*Gaps*).
 
 Cost: about 11 chunks in two round trips on a warm light client.

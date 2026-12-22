@@ -399,6 +399,12 @@ export class Chain {
     return out;
   }
 
+  // The time of the block of beacon slot `slot`: consensus sets a block's timestamp to it.
+  #slotTime(slot) {
+    const spec = this.e2s.chain(this.config.chain);
+    return spec.genesisTime + slot * spec.secondsPerSlot;
+  }
+
   #headerOut(h) {
     return {
       number: h.number,
@@ -743,6 +749,8 @@ export class Chain {
       for (const seg of segs) {
         const head = await this.#indexHead(seg, lc, b);
         window = { firstBlock: head.firstBlock, lastBlock: window?.lastBlock ?? head.lastBlock };
+        // Its last block's time where it is the light client's block (null: not known here).
+        window.lastTimestamp = window.lastBlock === lc.state.blockNumber ? this.#slotTime(lc.state.finalizedSlot) : null;
         const r = await this.#withSummaries(b, () => seg.reader.find(hash, head, b.reader, b.trusted));
         if (r?.tx) {
           const { receipts } = await b.reader.receipts(r.header, r.body);
@@ -840,7 +848,7 @@ export class Chain {
    * block whose version is stored (a follower's ready record within 8 slots of the head),
    * proved against that block's verified header, finalized or reached from the head by
    * parent hash; else at the base's block S, proved against S's verified header.
-   * `{block, blockHash, account, head}` (`account` `{nonce, balance}` as bigints, or null:
+   * `{block, blockHash, timestamp, account, head}` (`timestamp` the block's; `account` `{nonce, balance}` as bigints, or null:
    * proved absent; `head` true for a block above the newest finalized one), `{block,
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
    * release names no state1. Each answer names the `owner` of the base it was read from
@@ -1176,7 +1184,7 @@ export class Chain {
   }
 
   // `use(world, read, stop)` in the EVM world at base `state`'s block: `{block, blockHash,
-  // …what use gives}`. The EVM module loads on the first call; one world per base, kept
+  // timestamp, …what use gives}`. The EVM module loads on the first call; one world per base, kept
   // while the base is, so a second read reuses what the first read (a proxy's
   // implementation, the registry, the caller, the coinbase).
   async #inWorld(state, bases, use) {
@@ -1199,7 +1207,7 @@ export class Chain {
     // A chain replaced or a reader swapped meanwhile stops the read at its next step.
     const stop = () => this.disposed || bases !== this.state1;
     try {
-      return { block: base.block, blockHash: base.blockHash, ...(await use(w.world, stateReader(state, header), stop)) };
+      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, stateReader(state, header), stop)) };
     } finally {
       w.uses--;
       if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
@@ -1228,8 +1236,8 @@ export class Chain {
     if (!state.covers(address)) return { block: base.block, blockHash: base.blockHash, outside: true };
     const header = await this.#header(base.block);
     const r = await state.account(address, header);
-    if (r.outside) return { block: r.block, blockHash: r.blockHash, outside: true };
-    return { block: r.block, blockHash: r.blockHash, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+    if (r.outside) return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, outside: true };
+    return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
   }
 
   // The account at the newest block with a stored version, or null: no head publisher, no
@@ -1270,7 +1278,7 @@ export class Chain {
     }
     try {
       const r = await state.accountAt(address, header);
-      return { block: r.block, blockHash: r.blockHash, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+      return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
     } catch (e) {
       if (e?.name === 'Missing') return null;
       throw e;
@@ -1290,7 +1298,7 @@ export class Chain {
    * The address page, step 3: one claim checked against its verified block (header and
    * body, which the block page shares, and the receipts when the claimed roles need them:
    * `needsReceipts`). `{block, slot, roles, verifiedRoles, undecided, txHash, trace}` as
-   * addr1's `verify`.
+   * addr1's `verify`, with the block's `timestamp`.
    */
   async verifyEntry(address, entry) {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet');
@@ -1319,7 +1327,7 @@ export class Chain {
       if (needsReceipts(claim, b.body)) b = await this.#block(entry.block);
       v = detectRoles(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer?.receipts ?? [] });
     }
-    return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
+    return { block: entry.block, timestamp: b.header.timestamp, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
   }
 
   /**

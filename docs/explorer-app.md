@@ -174,6 +174,21 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   (Playwright): a new tab over the kept IndexedDB read nothing for a block or an address
   page seen before. Not run in Freedom yet.
 
+- **Block times** (owner's request, 2026-12-22): a block number has its block's time beside
+  it, an age within a day ("5 min ago"), else the date and time in the browser's language and
+  time zone, mostly with the exact UTC time in a tooltip. The block page's time and the
+  funding proof's give the date and the age together. The time comes from the block's
+  verified header, or for the light client's block from its slot (consensus sets a block's
+  timestamp to its slot's time; a Gloas header names no number, and the page then says the
+  time is the slot's). Ages are kept current while a page is open, but for those of the upload
+  progress and the loading steps, which are as of when they were drawn. Two times are not
+  verified: the publisher's upload progress, which the page marks, and in the settings the
+  time of the newest starting record's slot, which is read from that record; the page does
+  not mark it, but sends the reader to a source they trust for the block's root. No read is
+  made for a time alone: an address row gets its time with its check, and a number whose
+  header the page does not read (the first blocks of the index and of the blocks, an index
+  claim not checked) has none.
+
 ## Files
 
 | File | What |
@@ -198,7 +213,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances and ENS lookups at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
 | `explorer/src/ens.mjs` | ENS names (*ENS names*): the normalized form of a name typed or linked (ENSIP-15, for ASCII names only), whether a primary name is its own normalized form, and which chains have names (`ensOn`, `ensRefusal`). |
 | `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`. |
-| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
+| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; a block's time beside its number (`when`: an age within a day, else its date); role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text; `labelCells`, a table's header as its cells' labels for the phone layout. |

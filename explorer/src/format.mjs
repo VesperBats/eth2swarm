@@ -50,6 +50,20 @@ export function age(unix, now = Date.now() / 1000) {
   return `${Math.round(s / 86400)} days ago`;
 }
 
+/** A day, in seconds: how long `when` writes a time as an age. */
+const DAY = 86400;
+
+/**
+ * A block's time beside its number (the owner's request, 2026-12-22): "3 min ago" within a
+ * day of `now`, else its date and time, "19 Dec 2026, 14:03", as the browser's language and
+ * time zone write it (`locale`, `timeZone`: for the tests). A time more than 90 s ahead (a
+ * device's clock that is behind) gets its date too, not "0 s ago".
+ */
+export function when(unix, now = Date.now() / 1000, { locale, timeZone } = {}) {
+  if (now - unix < DAY && unix - now <= 90) return age(unix, now);
+  return new Date(unix * 1000).toLocaleString(locale, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone });
+}
+
 /** "about 25 min" for a duration of `s` seconds. */
 export function duration(s) {
   if (s < 90) return 'about a minute';
@@ -62,16 +76,18 @@ export function duration(s) {
  * What the home page says while blocks1 does not reach the light client's block yet, from
  * `Chain`'s progress guess (`{published, timestamp, target, firstBlock, perMinute,
  * etaSeconds, stalledSince}`): sentences, newest knowledge first. A guess from the
- * publisher's signed records, not from verified blocks, and it says so.
+ * publisher's signed records, not from verified blocks, and it says so. `targetTime`: the
+ * time of the light client's block `target`, if the caller has it.
  */
-export function progressText(p, now = Date.now() / 1000) {
+export function progressText(p, now = Date.now() / 1000, targetTime = null) {
   if (!p) return [];
+  const target = `${count(p.target ?? 0)}${targetTime === null ? '' : ` (${when(targetTime, now)})`}`;
   const out = [];
   if (p.end) {
     const wait = p.readyAt > now ? `in ${duration(p.readyAt - now)}` : "now due, as soon as lc1's records reach that period";
     out.push(`blocks1's window ended at block ${count(p.end.lastBlock)}, in period ${count(p.end.lastPeriod)}. The light client can verify it once it has finalized a block of the next period: ${wait}.`);
   } else if (p.published !== null && p.published >= p.target) {
-    out.push(`blocks1 has reached the light client's block, ${count(p.target)}; a record it needs was not there, and the page reads it again in a minute.`);
+    out.push(`blocks1 has reached the light client's block, ${target}; a record it needs was not there, and the page reads it again in a minute.`);
   } else if (p.published === null) {
     out.push(p.firstBlock === null
       ? 'Nothing of blocks1 is on this node yet: its origin record is not there, so its upload has not started.'
@@ -80,7 +96,7 @@ export function progressText(p, now = Date.now() / 1000) {
     const done = p.firstBlock !== null && p.target > p.firstBlock
       ? ` (${Math.floor((100 * (p.published - p.firstBlock + 1)) / (p.target - p.firstBlock + 1))} % of the way from its first block, ${count(p.firstBlock)})`
       : '';
-    out.push(`blocks1 has published up to block ${count(p.published)}${p.timestamp === null ? '' : `, a block from ${age(p.timestamp, now)}`}; the light client is at ${count(p.target)}, ${count(p.target - p.published)} blocks further${done}.`);
+    out.push(`blocks1 has published up to block ${count(p.published)}${p.timestamp === null ? '' : `, a block from ${when(p.timestamp, now)}`}; the light client is at ${target}, ${count(p.target - p.published)} blocks further${done}.`);
     if (p.etaSeconds !== null) {
       const r = Math.round(p.perMinute);
       const rate = p.perMinute < 1 ? 'less than one block a minute' : r === 1 ? 'one block a minute' : `${count(r)} blocks a minute`;
