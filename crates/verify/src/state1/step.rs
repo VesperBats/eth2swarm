@@ -18,6 +18,8 @@
 //!   taken from a header the caller verified. Its first record is the version record; once
 //!   that is fed, [`VersionRead::wave`] names the records the read asks for whatever they
 //!   hold, which a caller may fetch at once and feed as `next` asks for them.
+//!   [`SlotRead::at_version`] and [`CodeRead::on`] go on from it to the account's slots and
+//!   code at that block ([`super::svread`]).
 //!
 //! A step keeps only the records it asked for, and runs the reader of [`super::read`] over
 //! them: each run stops at the first record not fed yet, which is what `next` asks for.
@@ -34,6 +36,9 @@
 //!   record from the bucket up was wrong, nor whether it was the base's crown.
 //! - In [`OpenBase`], the origin is not proved until its header is verified, so a head or a
 //!   crown part refused against it may be the origin's fault.
+//! - In a [`SlotRead`] at a version, what the companion and the slices' section 7 say of the
+//!   contract is hashed into nothing either, so every refusal that rests on more than the
+//!   record just fed ends the step.
 //! - In [`SlotRead`], a large contract's bucket or path record that fails any check at the
 //!   bits the companion gives (its format included) may be honest under a wrong companion,
 //!   which is hashed into nothing ([`super::sread::StorageMismatch`]). So a garbled bucket
@@ -45,14 +50,17 @@
 //! may fetch it again elsewhere and feed that copy.
 //!
 //! Each step runs the read from its first record, so a read of n records runs it about 3n
-//! times with the caller's own `next` calls. Reads are short (an open is two to five
-//! records, a mainnet-cut read two and up, about ten at most), so this is kept simple.
+//! times with the caller's own `next` calls. Most reads are short (an open is two to five
+//! records, a mainnet-cut read two and up, about ten at most), so this is kept simple. The
+//! exception is a slot of a large contract at a version: a section-7 chunk and up to `D + 1`
+//! of the contract's own for each slice of the cover, so its work grows with their square.
 
 use super::account::Account;
 use super::read::{Base, RootMismatch};
 use super::records::{MAX_RECORD, Origin, id};
-use super::sread::{Code, StorageMismatch};
-use alloy_primitives::{B256, keccak256};
+use super::sread::{self, Code, StorageMismatch};
+use super::vread::OpenVersion;
+use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Result, bail, ensure};
 use std::collections::HashMap;
 
@@ -297,22 +305,28 @@ impl VersionRead {
     /// The records the read will ask for whatever they hold, once the version record is
     /// fed ([`super::vread::OpenVersion::wave`]); before that, the version record alone.
     pub fn wave(&self) -> Vec<B256> {
-        let id = super::versions::id::version(self.chain, &self.state_root);
-        match self
-            .fed
-            .records
-            .get(&id)
-            .and_then(|p| super::versions::decode_any_version(p).ok())
-        {
-            Some((version, m7)) => super::vread::OpenVersion {
-                chain: self.chain,
-                state_root: self.state_root,
-                version,
-                m7,
-            }
-            .wave(&self.key),
-            None => vec![id],
+        match self.version() {
+            Some(v) => v.wave(&self.key),
+            None => vec![super::versions::id::version(self.chain, &self.state_root)],
         }
+    }
+
+    /// The version, once its record is fed: what a slot read of the account starts from
+    /// ([`SlotRead::at_version`]).
+    pub fn version(&self) -> Option<OpenVersion> {
+        let id = super::versions::id::version(self.chain, &self.state_root);
+        let (version, m7) = super::versions::decode_any_version(self.fed.records.get(&id)?).ok()?;
+        Some(OpenVersion {
+            chain: self.chain,
+            state_root: self.state_root,
+            version,
+            m7,
+        })
+    }
+
+    /// The key hash this read is of.
+    pub fn key(&self) -> B256 {
+        self.key
     }
 
     /// Hands over the payload of the record `next` asked for, as [`StateRead::feed`] does.
@@ -328,14 +342,37 @@ impl VersionRead {
 }
 
 fn vread(chain: u64, root: B256, key: &B256, fed: &Fed) -> Result<Need<Option<Account>>> {
-    fed.run(|fetch| super::vread::OpenVersion::open(chain, root, fetch)?.account(key, fetch))
+    fed.run(|fetch| OpenVersion::open(chain, root, fetch)?.account(key, fetch))
 }
 
-/// Reading one storage slot of an account proven at the base's block, step by step
-/// ([`Base::slot`]).
+/// Where an account was proved, and its slots and code are read: at the base's block, or at
+/// a version.
+#[derive(Debug, Clone)]
+pub enum At {
+    Base(Base),
+    Version(OpenVersion),
+}
+
+impl At {
+    fn slot(
+        &self,
+        key: &B256,
+        account: &Account,
+        slot: &B256,
+        fetch: &mut super::read::Fetch,
+    ) -> Result<U256> {
+        match self {
+            At::Base(b) => b.slot(key, account, slot, fetch),
+            At::Version(v) => v.slot(key, account, slot, fetch),
+        }
+    }
+}
+
+/// Reading one storage slot of an account proven at the base's block or at a version, step
+/// by step ([`Base::slot`], [`OpenVersion::slot`]).
 #[derive(Debug, Clone)]
 pub struct SlotRead {
-    base: Base,
+    at: At,
     key: B256,
     account: Account,
     slot: B256,
@@ -346,8 +383,20 @@ impl SlotRead {
     /// A read of `slot` of the account whose key (the keccak256 of the address) is `key`:
     /// `account` is what a [`StateRead`] of `key` on this base answered.
     pub fn new(base: Base, key: B256, account: Account, slot: B256) -> Self {
+        Self::from(At::Base(base), key, account, slot)
+    }
+
+    /// The same at a version: `version` and `account` are what a done [`VersionRead`] of
+    /// `key` gives. A version that publishes no storage refuses the first `next` with
+    /// [`super::svread::NoStorage`], unless the account has none.
+    pub fn at_version(version: OpenVersion, key: B256, account: Account, slot: B256) -> Self {
+        Self::from(At::Version(version), key, account, slot)
+    }
+
+    /// Either of the two.
+    pub fn from(at: At, key: B256, account: Account, slot: B256) -> Self {
         Self {
-            base,
+            at,
             key,
             account,
             slot,
@@ -355,40 +404,67 @@ impl SlotRead {
         }
     }
 
-    /// The next record to fetch, or the slot's value (zero when it holds none).
-    pub fn next(&self) -> Result<Need<alloy_primitives::U256>> {
-        let (base, key, account, slot) = (&self.base, &self.key, &self.account, &self.slot);
-        self.fed.run(|fetch| base.slot(key, account, slot, fetch))
+    /// The records a read at a version is known to ask for, which a caller may fetch at once
+    /// and feed as `next` asks for them: those it asks for whatever they hold
+    /// ([`OpenVersion::storage_wave`]), and, once they are fed and the contract is large, the
+    /// ones they name behind them ([`OpenVersion::large_wave`]). Empty at the base, and for
+    /// an account without storage.
+    pub fn wave(&self) -> Vec<B256> {
+        let At::Version(v) = &self.at else {
+            return vec![];
+        };
+        if !super::sproof::has_storage(&self.account) {
+            return vec![];
+        }
+        let mut ids = v.storage_wave(&self.key);
+        let sk = keccak256(self.slot);
+        if let Ok(Need::Done(more)) = self.fed.run(|f| v.large_wave(&self.key, &sk, f)) {
+            ids.extend(more);
+        }
+        ids
     }
 
-    /// Hands over the payload of the record `next` asked for. A large contract's records
-    /// that do not fit together ([`super::sread::StorageMismatch`]) end the step
-    /// ([`read_over`]); any other refusal concerns the record fed, provided `key` and
-    /// `account` belong together as [`SlotRead::new`] requires (nothing here checks it).
+    /// The next record to fetch, or the slot's value (zero when it holds none).
+    pub fn next(&self) -> Result<Need<U256>> {
+        let (at, key, account, slot) = (&self.at, &self.key, &self.account, &self.slot);
+        self.fed.run(|fetch| at.slot(key, account, slot, fetch))
+    }
+
+    /// Hands over the payload of the record `next` asked for. Records that do not fit
+    /// together ([`super::sread::StorageMismatch`]) end the step ([`read_over`]): a large
+    /// contract's at the base, any contract's at a version. Any other refusal concerns the
+    /// record fed, provided `key` and `account` belong together as [`SlotRead::new`] requires
+    /// (nothing here checks it). A step that ended at a version starts again from a new
+    /// [`VersionRead`]: the chunk counts in the version record, which an account read does
+    /// not use, may be the wrong ones.
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
-        let (base, key, account, slot) = (&self.base, self.key, &self.account, self.slot);
+        let (at, key, account, slot) = (&self.at, self.key, &self.account, self.slot);
         self.fed.feed(
             id,
             payload,
-            |fed| fed.run(|fetch| base.slot(&key, account, &slot, fetch)),
+            |fed| fed.run(|fetch| at.slot(&key, account, &slot, fetch)),
             |e| e.is::<StorageMismatch>(),
         )
     }
 }
 
-/// Reading the code of an account proven at the base's block, step by step
-/// ([`Base::code`]): at most one record, checked against the code hash on its own.
+/// Reading the code of an account proven at any block, step by step ([`sread::code`]): at most one record, checked against the code hash on its own.
 #[derive(Debug, Clone)]
 pub struct CodeRead {
-    base: Base,
+    chain: u64,
     account: Account,
     fed: Fed,
 }
 
 impl CodeRead {
     pub fn new(base: Base, account: Account) -> Self {
+        Self::on(base.chain, account)
+    }
+
+    /// The code of an account proven at a version on chain `chain`.
+    pub fn on(chain: u64, account: Account) -> Self {
         Self {
-            base,
+            chain,
             account,
             fed: Fed::default(),
         }
@@ -404,18 +480,18 @@ impl CodeRead {
     /// only by that check: if it fails, the code record or a chunk is wrong, and the read
     /// starts again with a new `CodeRead` from another source.
     pub fn next(&self) -> Result<Need<Code>> {
-        let (base, account) = (&self.base, &self.account);
-        self.fed.run(|fetch| base.code(account, fetch))
+        self.fed
+            .run(|fetch| sread::code(self.chain, &self.account, fetch))
     }
 
     /// Hands over the payload of the code record `next` asked for. A refusal concerns that
     /// record only.
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
-        let (base, account) = (&self.base, &self.account);
+        let (chain, account) = (self.chain, &self.account);
         self.fed.feed(
             id,
             payload,
-            |fed| fed.run(|fetch| base.code(account, fetch)),
+            |fed| fed.run(|fetch| sread::code(chain, account, fetch)),
             |_| false,
         )
     }

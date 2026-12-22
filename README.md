@@ -27,8 +27,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   no trust in the publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md);
   `state1-build`, `state1-upload`, `state-get`); contract storage and code, written and read
   at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`); the
-  storage slices' format, with its builder and the slot read at a version, in the
-  verification core only, no command writes them yet
+  storage slices' format, with its builder in the verification core and the slot read at a
+  version there and in the browser module, no command writes them yet
   ([docs/state1-storage.md](docs/state1-storage.md)); storage and code are not published yet; and the versions follower `ethswarm state1-follow`, account changes
   only ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-17: on mainnet
   Swarm one sixteenth of the base's account records (nibble 0) is published; all 16 nibbles
