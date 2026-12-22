@@ -9,13 +9,14 @@ default-members = [".", "crates/verify", "crates/wasm"]
 # Git worktrees of this repository inside a checkout are packages of their own, not members.
 exclude = [".claude"]
 
-# The hashes and the database, optimised in the test build too: the state1 tests spend most
-# of their time there.
+# The hashes, the database and the verification core, optimised in the test build too: the
+# state1 tests spend most of their time there. Checks for overflow and debug assertions stay.
 [profile.dev.package]
 keccak = { opt-level = 3 }
 sha3 = { opt-level = 3 }
 redb = { opt-level = 3 }
 alloy-primitives = { opt-level = 3 }
+ethswarm-verify = { opt-level = 1 }
 
 # The browser's modules, each by a cargo build of its own (one build of both would unify
 # their shared dependencies' features, and the verifier would no longer be built as it
