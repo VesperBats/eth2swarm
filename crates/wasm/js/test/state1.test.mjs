@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { load, bytes, hex, VerifyError } from '../e2s.mjs';
 import { Blocks1 } from '../blocks1.mjs';
-import { Missing, NoParts, State1 } from '../state1.mjs';
+import { Missing, NoParts, NoStorage, State1 } from '../state1.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
@@ -608,6 +608,7 @@ test('a changed code chunk is a VerifyError, a missing one Missing; the base is 
   dropped.state.close();
 });
 
+const EMPTY_ROOT = BigInt('0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421');
 const word = (n) => '0x' + n.toString(16).padStart(64, '0');
 
 test('a changed or missing companion fails storage(); the base is kept', async () => {
@@ -625,5 +626,68 @@ test('a changed or missing companion fails storage(); the base is kept', async (
     await state.account(token.address, header);
     assert.ok(!seen.includes(recordAddress('flat', 0, 0)), 'the base is kept');
     state.close();
+  }
+});
+
+test('versions: slots and code at each block, proved against its header', async () => {
+  const seen = [];
+  const { state, blocks, trusted } = await setup('mainnet', { seen });
+  const { address, slots, code } = meta.vault;
+  const asked = [1, 2, 3, 4].map(word);
+  // The first version publishes accounts only.
+  const first = await blocks.header(meta.mainnetAt + 1, trusted);
+  await assert.rejects(state.storageAt(address, asked, first), NoStorage);
+  // An account without storage has none to publish.
+  const eoa = meta.versions.find((v) => v.block === first.number && v.account && BigInt(v.account.storageRoot) === EMPTY_ROOT);
+  assert.ok(eoa, 'an account without storage');
+  assert.equal((await state.storageAt(eoa.address, [word(1)], first)).slots.get(word(1)), 0n);
+  for (let i = 2; i < slots.length; i++) {
+    const header = await blocks.header(meta.mainnetAt + i, trusted);
+    const want = new Map(slots[i].map(([p, v]) => [p, BigInt(v)]));
+    const got = await state.storageAt(address, asked, header);
+    assert.equal(got.block, meta.mainnetAt + i);
+    assert.equal(got.blockHash, hashOf(meta.mainnetAt + i));
+    for (const p of asked) assert.equal(got.slots.get(p), want.get(p) ?? 0n, `slot ${p} at ${got.block}`);
+  }
+  // The slots differ between the blocks, so the versions were read, not the base.
+  assert.notDeepEqual(slots[2], slots[4]);
+  // The code, at a version that publishes storage and at one that does not.
+  for (const n of [1, 4]) {
+    const got = await state.codeAt(address, await blocks.header(meta.mainnetAt + n, trusted));
+    assert.equal(hex(got.code), code);
+  }
+  // The base's own block still reads its own slots.
+  const base = await state.storage(address, asked, await blocks.header(meta.mainnetAt, trusted));
+  assert.equal(base.slots.get(word(1)), BigInt(slots[0][0][1]));
+  // An absent account has neither.
+  const absent = await state.storageAt(meta.absent.mainnet, asked, first);
+  assert.equal(absent.account, null);
+  assert.equal(absent.slots, undefined);
+  await assert.rejects(state.storageAt(address, asked, { number: 1 }), TypeError);
+  state.close();
+});
+
+test('versions: a changed storage record is a VerifyError, a missing one Missing', async () => {
+  const { address } = meta.vault;
+  const block = meta.mainnetAt + 4;
+  const seen = [];
+  const whole = await setup('mainnet', { seen });
+  const header = await whole.blocks.header(block, whole.trusted);
+  await whole.state.accountAt(address, header);
+  const before = new Set(seen);
+  await whole.state.storageAt(address, [word(1)], header);
+  // What the slot read asked for beyond the account's own records.
+  const own = [...new Set(seen)].filter((a) => !before.has(a));
+  assert.ok(own.length >= 2, 'the companion and a chunk of a slice');
+  whole.state.close();
+  for (const a of own) {
+    for (const [opts, error] of [
+      [{ tamper: [a] }, VerifyError],
+      [{ drop: [a] }, Missing],
+    ]) {
+      const { state, blocks, trusted } = await setup('mainnet', opts);
+      await assert.rejects(state.storageAt(address, [word(1)], await blocks.header(block, trusted)), error);
+      state.close();
+    }
   }
 });

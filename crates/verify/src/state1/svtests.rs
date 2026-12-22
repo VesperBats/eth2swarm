@@ -9,6 +9,7 @@ use super::super::sslice::{
     self, ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change,
     node_reference, section7,
 };
+use super::super::step::{Need, SlotRead, read_over};
 use super::super::storage::{
     Companion, Contract, ContractChange, Place, SBody, Section7Body, Slot, StorageBucket,
     StorageBucketEntry, StorageChunk, StorageNode, StoragePath, StorageSliceNodeBody,
@@ -349,6 +350,7 @@ fn set(s: &mut Slots, p: u64, v: u64) {
 }
 
 const A: B256 = B256::repeat_byte(0xa1);
+const B: B256 = B256::repeat_byte(0xb2);
 
 fn one(a: B256, states: Vec<(Form, Slots)>) -> Vec<State> {
     states.into_iter().map(|s| State::from([(a, s)])).collect()
@@ -988,4 +990,69 @@ fn missed_recut(s: &Slots, end: Slots) {
     let state = State::from([(A, (Form::Large(4), end))]);
     let e = contract_change(of, &delta, &At(&state), &mut |_, _| Ok(())).unwrap_err();
     assert!(format!("{e:#}").contains("is no branch"), "{e:#}");
+}
+
+/// Runs a slot read step by step over the records, fetching the wave ahead. Returns the
+/// value and the records asked for beyond the wave.
+fn by_steps(
+    h: &History,
+    mut r: SlotRead,
+    change: impl Fn(B256, Vec<u8>) -> Vec<u8>,
+) -> Result<(U256, usize)> {
+    let wave = r.wave();
+    let mut later = 0;
+    loop {
+        match r.next()? {
+            Need::Done(v) => return Ok((v, later)),
+            Need::Record(id) => {
+                later += !wave.contains(&id) as usize;
+                r.feed(id, change(id, h.fetch(id)?))?;
+            }
+        }
+    }
+}
+
+/// The step API reads what the reader reads; records that do not fit together end the step,
+/// and a version without storage says so.
+#[test]
+fn a_slot_is_read_step_by_step_at_a_version() {
+    let s0 = slots(0, 400, 5);
+    let s1 = with(s0.clone(), |s| (0..40).for_each(|p| set(s, p, p + 1000)));
+    let small = slots(0, 4, 3);
+    let state = |a: &Slots, b: &Slots| {
+        State::from([
+            (A, (Form::Large(3), a.clone())),
+            (B, (Form::Small, b.clone())),
+        ])
+    };
+    let small1 = with(small.clone(), |s| set(s, 2, 77));
+    let mut h = History::new(Cut::Mainnet, vec![state(&s0, &small), state(&s1, &small1)]);
+    let v = h.version(S + 1, &[0]);
+    for (a, all) in [(A, &s1), (B, &small1)] {
+        for p in [0, 2, 39, 399, 5000] {
+            let r = SlotRead::at_version(v.clone(), a, account(all), pos(p));
+            let (got, later) = by_steps(&h, r, |_, rec| rec).unwrap();
+            let want = all.get(&slot_key(&pos(p))).copied().unwrap_or_default();
+            assert_eq!(got, want, "slot {p}");
+            assert!(a == A || later == 0, "a small contract needs the wave only");
+        }
+    }
+    // A companion that says something else of the contract ends the step.
+    let companion = v.storage_wave(&B)[0];
+    let r = SlotRead::at_version(v.clone(), B, account(&small1), pos(0));
+    let e = by_steps(&h, r, |id, mut rec| {
+        if id == companion {
+            *rec.last_mut().unwrap() ^= 1;
+        }
+        rec
+    })
+    .unwrap_err();
+    assert!(read_over(&e), "{e:#}");
+    // No storage published: refused, but for an account that has none.
+    let bare = OpenVersion { m7: None, ..v };
+    let r = SlotRead::at_version(bare.clone(), B, account(&small1), pos(0));
+    assert!(r.wave().is_empty());
+    assert!(r.next().unwrap_err().is::<NoStorage>());
+    let r = SlotRead::at_version(bare, B, account(&Slots::new()), pos(0));
+    assert_eq!(r.next().unwrap(), Need::Done(U256::ZERO));
 }

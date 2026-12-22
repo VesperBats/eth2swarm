@@ -6,7 +6,8 @@ proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs
 browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
 slices' storage builder (`sslice.rs`) and the slot read at a version (`svread.rs`) are built
 in the verification core, tested on synthetic histories; the follower does not write storage
-yet, and the browser and the step API read slots at the base only. state1 publishes
+yet. The step API and the browser read slots and code at a version too
+(`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`). state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
