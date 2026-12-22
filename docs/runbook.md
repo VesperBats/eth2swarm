@@ -426,13 +426,14 @@ starting over after a machine crash (bee-factory loses its chain at a reboot any
 - **The upload rounds** (`scripts/mainnet/upload-loop.sh`): each resumes from the export's
   `uploaded.json`; the first blocks1 round (980 MB) took about 18 minutes. Not checked as
   above.
-- **The state1 upload** (`state1-upload` of nibble 0, 593,463 records): resumes from
+- **The state1 upload** (`state1-upload`; nibble 0, 593,463 records, in 2026-12-06/07, the whole base of block 26,651,700,
+  9,502,712 records, since 2026-12-20, issue 215): resumes from
   `upload.json` (docs/state1.md). The end-to-end test stops it once in each phase and resumes
   it on the flat cut (state1.md, *Running it*); not covered is the mainnet cut's step from one
   staged file to the next. Estimate from this run on the nuc's Bee: 593,463 records in about
   8 hours (2026-12-06/07, with an RPC outage in between), so one saved group of 4,096
   records is about 3 minutes, and a stop loses about that.
-- **On Wasp, not mainnet: the state1 storage and code upload** (`state1-upload-storage`,
+- **The state1 storage and code upload** (on Wasp first, on mainnet since 2026-12-20; `state1-upload-storage`,
   beside a base whose `state1-upload` is done; PR 167, 2026-12-14): resumes from
   `upload-storage.json`, a group of 4,096 objects at a time. Its unit test stops it after a
   saved group in each phase (stored, fetched back) against an in-process Wasp and resumes it

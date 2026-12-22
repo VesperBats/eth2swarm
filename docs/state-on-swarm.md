@@ -411,8 +411,8 @@ block that is already published.
   mismatch stops it.
 - `state1-select --nibble <n>`, optional: a sixteenth of the done build, for a node that
   cannot hold all of it. Every record is the whole base's, so a key in the part is proved
-  exactly as in the whole. Mainnet ran nibble 0 only until 2026-12-22, and the app names the nibble in
-  its configuration and shows no balance outside it.
+  exactly as in the whole. Mainnet ran nibble 0 only until 2026-12-22; an app that reads a part names
+  the nibble in its configuration and shows no balance outside it.
 - `state1-upload` of the base or the part: through the chunk sink to a Bee node in a
   fixed order, buckets and node records, path records, crown, head, and the origin last.
   Before the origin it fetches every record back and sends one that cannot be fetched
