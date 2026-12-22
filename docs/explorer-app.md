@@ -318,6 +318,10 @@ Nothing in it asks an RPC node.
   before the history starts (`data.firstBlock`) are `-32001`; a request past its read limit
   `-32005`; a call field the module cannot honour (a value, a gas limit below its 30,000,000,
   an override) `-32602`. A revert is code 3 with its output.
+- **State that is still current.** The op `newestAccount({address})` gives the account at the
+  newest block the node has a version for, and `unchanged`: its storage root and code hash
+  are the base's. Then every slot of that one contract read at the base is proved for the
+  newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
 - **Logs after the state's block.** `latest` is the state's block for logs too, but a filter
   may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
   verified and that addr1 covers. An app that shows them must say that they are newer than

@@ -1201,6 +1201,21 @@ export class Chain {
   }
 
   /**
+   * `balance`, with `unchanged`: whether the account's whole storage and its code are, at
+   * that block, what they are at state1's base block. Both storage roots and code hashes are
+   * proved, so every slot read at the base (`call`, `accountAtBase`) is then also right at
+   * the newer block. It says nothing of other contracts: not of a token's balances, nor of
+   * the code a proxy points to. False when either account is not there.
+   */
+  async newestAccount(address) {
+    const newest = await this.balance(address);
+    if (!newest?.account) return newest && { ...newest, unchanged: false };
+    const base = (await this.accountAtBase(address))?.account;
+    const unchanged = Boolean(base) && base.storageRoot === newest.account.storageRoot && base.codeHash === newest.account.codeHash;
+    return { ...newest, unchanged };
+  }
+
+  /**
    * The newest block `logs` reads up to: the newest one that is both verified and covered by
    * the address index, `{block, blockHash, timestamp}`. Later than the state's block.
    */
@@ -1373,7 +1388,7 @@ export class Chain {
     const header = await this.#header(base.block);
     const r = await state.account(address, header);
     if (r.outside) return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, outside: true };
-    return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+    return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
   }
 
   // The account at the newest block with a stored version, or null: no head publisher, no
@@ -1414,7 +1429,7 @@ export class Chain {
     }
     try {
       const r = await state.accountAt(address, header);
-      return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+      return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
     } catch (e) {
       if (e?.name === 'Missing') return null;
       throw e;

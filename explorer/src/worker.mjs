@@ -363,6 +363,11 @@ const ops = {
     return onChain((c) => c.baseBlock());
   },
 
+  /** The address's newest account, and whether its storage and code are the base's (`Chain.newestAccount`). */
+  newestAccount({ address }) {
+    return onChain((c) => c.newestAccount(address));
+  },
+
   /** The newest block the RPC subset's logs reach (`Chain.newestLogBlock`). */
   newestLogBlock() {
     return onChain((c) => c.newestLogBlock());

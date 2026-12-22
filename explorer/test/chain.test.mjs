@@ -814,7 +814,7 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   };
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 4 }] }, trust: trust(), readers: r });
   const b = await c.balance(addr(7));
-  assert.deepEqual(b, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true, storageRoot: hash(0), codeHash: hash(7) }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
   assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
@@ -1099,6 +1099,39 @@ test('a node failure in one ENS record halts the others and keeps the address', 
   await assert.rejects(t.ensProfile('x.eth'), WebAssembly.RuntimeError);
 });
 
+test('newestAccount: unchanged only when the storage root and the code hash are the base\'s', async () => {
+  const BASE = { nonce: 3n, balance: 1n, storageRoot: hash(0x51), codeHash: hash(7) };
+  let version = null;
+  let base = BASE;
+  const r = readers({});
+  r.loadEvm = async () => ({});
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'mainnet' }; }
+    covers() { return true; }
+    async ready() { return version && { slot: 897, block: 99, blockHash: hash(99), stateRoot: hash(0) }; }
+    async accountAt(a, header) { return { block: header.number, blockHash: header.hash, account: version }; }
+    async account() { return { block: 90, blockHash: hash(90), account: base }; }
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = {};
+  let clock = 1000;
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
+  const read = async (v, b = BASE) => {
+    version = v;
+    base = b;
+    clock += 61;
+    const { block, unchanged } = await c.newestAccount(addr(7));
+    return [block, unchanged];
+  };
+  assert.deepEqual(await read({ ...BASE, nonce: 4n, balance: 9n }), [99, true], 'its ether may have moved');
+  assert.deepEqual(await read({ ...BASE, storageRoot: hash(0x52) }), [99, false]);
+  assert.deepEqual(await read({ ...BASE, codeHash: hash(8) }), [99, false]);
+  assert.deepEqual(await read({ ...BASE }, null), [99, false], 'not there at the base');
+  assert.equal((await read(null))[0], 90, 'no version: the base itself');
+});
+
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
   const log = [];
   const r = readers({ log });
@@ -1128,12 +1161,12 @@ test('balance: at the newest block with a stored version, finalized or from the 
   let clock = 1000;
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
-  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
   assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
   // At or below the finalized block: its header from blocks1.
   ready = { ...ready, block: 99, blockHash: hash(99) };
-  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
   assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
   // A version not there, or no ready record: the base.
   ready = { ...ready, block: 101, blockHash: hash(101) };
