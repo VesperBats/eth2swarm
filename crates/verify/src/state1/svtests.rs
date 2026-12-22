@@ -430,7 +430,7 @@ fn every_kind_of_bits_reads_at_every_cover() {
         let s1 = with(s0.clone(), |s| set(s, 1, 42));
         // Many changes: past what an entry holds inline.
         let s2 = with(s1.clone(), |s| {
-            for p in 0..30 {
+            for p in 0..80 {
                 set(s, 2 * p, if p % 3 == 0 { 0 } else { p + 1000 });
             }
         });
@@ -1171,4 +1171,35 @@ fn a_slot_is_read_step_by_step_at_a_version() {
     assert!(r.next().unwrap_err().is::<NoStorage>());
     let r = SlotRead::at_version(bare, B, account(&Slots::new()), pos(0));
     assert_eq!(r.next().unwrap(), Need::Done(U256::ZERO));
+}
+
+#[test]
+fn a_cover_as_long_as_its_version_allows_and_no_longer() {
+    let version = |n: usize| versions::Version {
+        generation_start: S,
+        generation_bits: 0,
+        cut: Cut::Mainnet,
+        cover: (1..=n as u64)
+            .rev()
+            .map(|i| versions::CoverEntry {
+                level: 0,
+                last: S + i,
+                hash: hash(i),
+                m: [1; 5],
+            })
+            .collect(),
+    };
+    for storage in [false, true] {
+        let encode = |n: usize| match storage {
+            true => StorageVersion {
+                version: version(n),
+                m7: vec![1; n],
+            }
+            .encode(),
+            false => version(n).encode(),
+        };
+        let max = versions::max_cover(storage);
+        assert!(encode(max).unwrap().len() <= 4096);
+        assert!(encode(max + 1).is_err());
+    }
 }

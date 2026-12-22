@@ -5,9 +5,11 @@ built (`crates/verify/src/state1/storage.rs`, PR 150), and so are the reader's s
 proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`), and the
 browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
 slices' storage builder (`sslice.rs`) and the slot read at a version (`svread.rs`) are built
-in the verification core, tested on synthetic histories; the follower does not write storage
-yet. The step API and the browser read slots and code at a version too
-(`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`). state1 publishes
+in the verification core, tested on synthetic histories. The follower writes storage and code
+with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), from the block
+`state1-storage-backfill` brought its slices to. The step API and the browser read slots and
+code at a version too (`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`).
+state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
@@ -99,7 +101,22 @@ recomputed would disagree with the slices written before that base is stored. In
   bucket split it, as in the account trie.
 - A contract that shrinks below `T` stays large until a re-cut for another reason.
 
-The follower keeps each contract's current form and `b` with its storage.
+The follower keeps each contract's current form and `b` with its storage, and its slot
+entries' bytes, so the size rule costs nothing at each block. The rule's second half, every
+node above the cut a branch, is not evaluated over a whole contract at every block, but as
+follows (`src/state1/storage_diff.rs`), which is part of the rule: two builders over the same
+blocks must agree on every re-cut. At the end of every block that changed a contract's
+slots, with *the candidate* the `b` its size alone gives:
+
+- On the path of every slot that came or went, the nodes above the cut are checked; if one
+  is there and no branch, the contract is cut again by the whole rule (small if it is at
+  most `T`).
+- A candidate 4 bits or more below `b`: cut again likewise.
+- A candidate 4 bits or more above `b`: the nodes between the two are checked, but only when
+  the candidate passes the highest it was checked at before (kept with the form; at the base
+  the candidate there). If the rule then gives `b` + 4 or more, the contract is cut again.
+- A contract that loses its last slot is small. A contract that was small and passes `T` is
+  cut by the whole rule.
 
 ## Records
 
@@ -236,7 +253,7 @@ above leave open. A decoder refuses every other encoding:
 3. Form 4 (large inline): `b`, the changed slots (count and entries; an empty value is a
    slot set to zero), then the changed children, each the parent's depth (u8, 0 to
    `D − 1`), its position (u32, the first `4 · depth` key bits), a u16 mask and one
-   reference per mask bit, sorted by depth and position. The 512 bytes count everything
+   reference per mask bit, sorted by depth and position. The 2,048 bytes count everything
    after `b`, and the entry holds at least one change.
 4. Form 1's `complete` flag is a byte, 0 or 1.
 5. Split masks: a mainnet bucket's own split has children 0 and 1 only (its two 6-nibble
@@ -279,8 +296,8 @@ bucket, one entry per contract that changed, sorted by account key:
   A slice is complete when the contract's form or `b` differs between its two ends, whatever
   happened between them.
 - **4, large inline**: `b` (u8), then the changed slot entries and the changed children
-  (depth, position, mask and references) of the slice, when together they take at most 512
-  bytes and every changed bucket would be a form-0 group (a list at the start that fits a
+  (depth, position, mask and references) of the slice, when together they take at most
+  2,048 bytes and every changed bucket would be a form-0 group (a list at the start that fits a
   record at the end): a bucket below the cut needs its nodes, so its contract takes form 1.
   A large contract that changes a few slots then costs no records of its own in that
   slice, and a reader no wave 2 for it. Without it, every slice that touches a large
@@ -372,6 +389,14 @@ writes the code of the block's created contracts. It writes kind 43 versions onc
 released reader accepts them, and a release names storage only once the storage base is
 stored.
 
+As built (`state1-follow --storage-slices <dir>`): the blocks' storage diffs hold each
+changed contract's form and changed slots before and after the block, so a slice's storage
+part is made from its blocks' diffs and the storage at its last block, and a sidecar is a
+diff over the slice's range (`src/state1/storage_slices.rs`). Form 3 (gone) is written for a
+contract that holds no slot at the slice's end if one of its blocks removed the account
+while it held slots, and left it none at the block's end. The codes a
+block brings are stored before its version; a code of over 4,088 bytes with its chunks.
+
 ### The slices written before storage
 
 A cover reaches back to `S + 1`, so the first kind-43 version names slices the account-only
@@ -386,6 +411,24 @@ each record a function of the chain alone. The follower writes kind-43 versions 
 the first block after the backfill reaches it; the versions before stay kind 35, account
 reads only, since `version:<R>` is written once.
 
+As built, `ethswarm state1-storage-backfill --db <copy at the base block> --slices <dir>
+--base <S> --to <n>`: it lists the forms at the base block, replays to `n` and writes the
+slices of the cover of `n` only (a slice inside another is never read), with the codes of
+the blocks. The switch: stop the account follower at its finalized block `n`, run the
+backfill to that `n` (it goes on from an earlier run, so the bulk is done while the follower
+runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
+stored (a version is sent only after everything it names), then start the follower with the
+backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
+`n` it had published keep their versions. The form listing is one step of about 8 minutes on
+mainnet that starts over if stopped.
+
+A contract cut differently at a slice's two ends is written whole from memory. Above 10
+million slots the slice builder stops with the contract's name instead: its sections then
+have to be streamed as the base's are, which is not built for slices. Any re-cut of a
+contract with more slots than that at the slice's end meets this limit. On 2026-12-22 no
+mainnet contract was near it: of the 1.05 M large ones, each has to grow at least fivefold
+before a re-cut for size above it.
+
 ## Cost
 
 Chunks on Wasp are free; on Swarm's mainnet they are the postage question.
@@ -397,13 +440,13 @@ Chunks on Wasp are free; on Swarm's mainnet they are the postage question.
 | Large contracts' buckets | about 32 to 45 M | most of the 1.69 B slots, a bucket a third to two thirds full |
 | Large contracts' path records | about 2 to 10 M | a sixteenth, eighth or quarter of the buckets, by `b`'s place in its nibble |
 | Code | about 7 M | 3.2 M distinct codes, 16.4 GB |
-| Storage slices | about 1.7 M a day and up | 913 slots a block at state1-versions.md's 4.0 merge factor, plus the records of the large contracts each slice changes beyond form 4 (*Measurements*, 6) |
+| Storage slices | at least 2.1 M a day | measured on 362 mainnet blocks from 26,652,709 on (2026-12-22), form 4 up to 2,048 bytes: 416 records a block with the accounts' about 119. With 512 bytes the 362 blocks before took about 600. Merges up to level 9 only, so a lower bound |
 
 So a full base is about **59 to 80 M chunks**, and the writes grow from about 0.96 M a day
-(accounts) to about 2.6 M or more. On Wasp: about 330 GB for the base at most and 10 GB a
+(accounts) to about 3.0 M or more. On Wasp: about 330 GB for the base at most and 12 GB a
 day or more, against 1.7 TB free on `/mnt/wasp`. On Swarm's mainnet that is a depth-27 base
-throughout, so state1-versions.md's upper full-state figure (about 937 xBZZ per 14 days)
-applies, not its lower one.
+throughout, so state1-versions.md's upper full-state figure (about 937 xBZZ per 14 days,
+made for 2.6 M a day, so now a lower bound) applies, not its lower one.
 
 **A subset** keeps the format and writes fewer contracts: the companion lists only those of
 an allow-list (a token list), and a reader of a contract not listed gets "not published"
@@ -457,6 +500,11 @@ base block, for the storage base and the backfill; a collapse is a re-cut.
 conversation, on the text of PR 220 at e62b157): a storage chunk that does not fit one
 record continues in parts (*Chunk parts*), form 0 holds at least one slot, a bucket absent
 from a complete contract is empty, and the condition of form 4 as spelled out.
+
+**Answered 2026-12-22** by the owner, in writing ("Approve", in the project's conversation,
+on the text of PR 222 at ac7e3a2): when a block re-cuts a contract, as *The shape of
+storage* spells out for the follower; when form 3 is written (*The follower*, "As built");
+and form 4 up to 2,048 bytes instead of 512.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash

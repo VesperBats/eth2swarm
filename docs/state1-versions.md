@@ -201,7 +201,7 @@ resumes from its work directory.
   tip; a node that is behind is waited for. The highest slice of levels 0 to 6 that ends at
   a head block is built from the diffs (a lower one lies inside it, and no cover reaches
   it); then the crown, the version record and, at a new beacon slot, the ready record. A
-  block whose cover is longer than a version holds (64 slices; not reached while merges
+  block whose cover is longer than a version holds (64 slices, 62 with storage; not reached while merges
   keep up) gets no version and no ready record, with a warning.
 - **Finality**: the oldest head block is written into the copy, its diff kept in a window
   of the last 64; the highest slice of level 7 and up that ends at the copy's block is
@@ -310,12 +310,13 @@ reorganized away is never named again.
 | `generation_start` | u64 | `S` |
 | `generation_bits` | u8 | 16, 18 or 20 (*Owner decisions*) |
 | `bucket_bits`, `crown_depth`, `path_depth` | u8 × 3 | as in `HeadRecord` |
-| `count` | u8 | the cover's entries, at most 64 |
+| `count` | u8 | the cover's entries, at most 64 (62 with storage) |
 | `cover` | `count` entries | newest first |
 
 A cover entry is `level` (u8), the last block's number (u64) and hash `h` (32 bytes), and
 per section the number of ranges `m` it is cut into (u32 each, five sections for the
-account trie, seven with storage): 61 or 69 bytes, so 64 entries fit one chunk.
+account trie, one more in kind 43): 61 or 65 bytes, so 64 entries fit one chunk, or 62 with
+storage.
 
 The record names no block: it describes the state `R`, and the reader takes `N` from the
 header it holds. The reader checks that the entries tile `(S, M]` exactly for some `M` at

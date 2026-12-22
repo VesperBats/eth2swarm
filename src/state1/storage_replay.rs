@@ -21,7 +21,7 @@
 //!
 //! Every read of the node is bounded: one block's trace, single slots, single nonces.
 
-use super::storage::{BlockCommit, Changes, Contract, Layer, Store, depth_for, sub_of};
+use super::storage::{BlockCommit, Changes, Contract, Layer, Store, View, depth_for, sub_of};
 use alloy::primitives::{Address, B256, U256, address, keccak256};
 use alloy::providers::{DynProvider, Provider};
 use anyhow::{Context, Result, bail, ensure};
@@ -415,15 +415,37 @@ pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -
     unreachable!()
 }
 
-/// One block, read: its hash, its parent's, and its storage changes.
-struct Fetched {
-    number: u64,
-    hash: B256,
-    parent: B256,
-    changes: Changes,
+/// One block, read: its hash, its parent's, its storage changes, and, if asked for, the
+/// codes it brought.
+pub struct Fetched {
+    pub number: u64,
+    pub hash: B256,
+    pub parent: B256,
+    pub changes: Changes,
+    pub codes: Vec<(B256, Vec<u8>)>,
 }
 
-async fn fetch(erigon: &DynProvider, number: u64) -> Result<Fetched> {
+/// What a replay does besides, around each block's commit.
+pub trait Hook {
+    /// Before the block's layer, over `below`, is committed.
+    fn before(&mut self, below: &View, layer: &mut Layer, block: &Fetched) -> Result<()>;
+    /// After it.
+    fn after(&mut self, store: &Store, block: &Fetched) -> Result<()>;
+}
+
+/// Nothing besides.
+struct Plain;
+
+impl Hook for Plain {
+    fn before(&mut self, _: &View, _: &mut Layer, _: &Fetched) -> Result<()> {
+        Ok(())
+    }
+    fn after(&mut self, _: &Store, _: &Fetched) -> Result<()> {
+        Ok(())
+    }
+}
+
+async fn fetch(erigon: &DynProvider, number: u64, codes: bool) -> Result<Fetched> {
     let b = call(
         erigon,
         "eth_getBlockByNumber",
@@ -439,12 +461,18 @@ async fn fetch(erigon: &DynProvider, number: u64) -> Result<Fetched> {
             .trim_start_matches("0x"),
         16,
     )?;
-    let (_, changes, _) = block_changes(erigon, number, hash, ts).await?;
+    let (trace, changes, vanished) = block_changes(erigon, number, hash, ts).await?;
+    let codes = if codes {
+        super::rpc_source::new_codes(erigon, hash, &trace, &vanished).await?
+    } else {
+        vec![]
+    };
     Ok(Fetched {
         number,
         hash,
         parent,
         changes,
+        codes,
     })
 }
 
@@ -562,6 +590,20 @@ impl<T> std::future::Future for Abort<T> {
 /// Replays blocks from the database's block + 1 to `to` from `erigon`. Returns whether it
 /// reached `to`; a step ends after `hours`.
 pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> Result<bool> {
+    replay_with(store, erigon, to, hours, AHEAD, false, &mut Plain).await
+}
+
+/// [`replay`], with `ahead` blocks fetched at once, their codes too if `codes`, and `hook` called around each
+/// block's commit. The hook may block: a thread of the caller's own drives this.
+pub async fn replay_with(
+    store: &Store,
+    erigon: DynProvider,
+    to: u64,
+    hours: f64,
+    ahead: usize,
+    codes: bool,
+    hook: &mut dyn Hook,
+) -> Result<bool> {
     let from = store.block()?.context("the storage is not loaded")? + 1;
     if from > to {
         return Ok(true);
@@ -574,9 +616,9 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
     let mut blocks = futures::stream::iter(from..=to)
         .map(|n| {
             let e = erigon.clone();
-            Abort(tokio::spawn(async move { fetch(&e, n).await }))
+            Abort(tokio::spawn(async move { fetch(&e, n, codes).await }))
         })
-        .buffered(AHEAD);
+        .buffered(ahead.max(1));
     // A fetch that failed: the blocks before it are applied first.
     let mut failed: Option<anyhow::Error> = None;
     // Each block is warmed once, when it enters the queue, while the blocks before it are
@@ -614,7 +656,7 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
             }
         };
         let warming: Vec<&Changes> = queue.iter().rev().take(new).map(|b| &b.changes).collect();
-        let layer = std::thread::scope(|s| {
+        let mut layer = std::thread::scope(|s| {
             for changes in warming {
                 warm(s, store, changes);
             }
@@ -636,7 +678,9 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
         } else {
             BlockCommit::Deferred
         };
+        hook.before(&store.view(&[]), &mut layer, &f)?;
         store.commit_block_as(&layer, f.number, f.hash, how)?;
+        hook.after(store, &f)?;
         parent = Some(f.hash);
         if report.elapsed() >= Duration::from_secs(60) {
             eprintln!("storage replay: block {} of {to}", f.number);

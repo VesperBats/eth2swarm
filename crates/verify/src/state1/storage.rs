@@ -751,7 +751,7 @@ fn changes(
 }
 
 /// The most bytes a form-4 entry's changes take, after its `b`.
-pub const MAX_INLINE_CHANGES: usize = 512;
+pub const MAX_INLINE_CHANGES: usize = 2048;
 
 /// Changed children of one node above a large contract's cut, in a form-4 entry: the
 /// parent's depth (0 to `D - 1`), its position (its first `4 · depth` key bits), and each
@@ -2313,6 +2313,29 @@ mod tests {
             StorageChunk::decode(&inline.encode(of).unwrap(), of).unwrap(),
             inline
         );
+        // The limit counts the entries and both counts: 4 + 49 · 41 + 35 = 2,048 bytes fit,
+        // one more does not.
+        let sized = |last: u64| {
+            let mut slots: Vec<_> = (0..49).map(|i| slot(i, u64::MAX)).collect();
+            slots.push(slot(49, last));
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(
+                    a,
+                    ContractChange::LargeInline {
+                        b: 6,
+                        slots,
+                        children: vec![],
+                    },
+                )]),
+            }])
+        };
+        let full = sized(0xffff);
+        assert_eq!(
+            StorageChunk::decode(&full.encode(of).unwrap(), of).unwrap(),
+            full
+        );
+        assert!(sized(0x1_0000).encode(of).is_err());
         let child = |depth, position| ChildChange {
             depth,
             position,
@@ -2320,7 +2343,7 @@ mod tests {
         };
         for bad in [
             // Nothing changed; a child at the cut's depth or past its position's bits; out of
-            // order; more than 512 bytes; a cut of 4D - 3 bits.
+            // order; more than 2,048 bytes; a cut of 4D - 3 bits.
             ContractChange::LargeInline {
                 b: 6,
                 slots: vec![],
@@ -2343,7 +2366,7 @@ mod tests {
             },
             ContractChange::LargeInline {
                 b: 6,
-                slots: (0..16).map(|i| slot(i, u64::MAX)).collect(),
+                slots: (0..64).map(|i| slot(i, u64::MAX)).collect(),
                 children: vec![],
             },
             ContractChange::LargeInline {
