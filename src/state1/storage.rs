@@ -1160,6 +1160,11 @@ impl View<'_> {
     }
 }
 
+/// The most slots of a contract the slice builder reads whole, about 2 GB in memory. A re-cut
+/// contract is: one that grew sixteenfold since its last cut. One that large needs its
+/// sections streamed, as `storage_huge.rs` does for the base, which is not built for slices.
+const MAX_WHOLE: usize = 10_000_000;
+
 /// The storage at the view's block, for the slice builder.
 impl ethswarm_verify::state1::sslice::EndState for View<'_> {
     fn slots(
@@ -1171,6 +1176,18 @@ impl ethswarm_verify::state1::sslice::EndState for View<'_> {
         let Some(c) = self.contract_of(account)? else {
             return Ok(vec![]);
         };
+        if bits == 0 {
+            // A contract whole, in memory: stop with its name, not by running out of memory.
+            let r = self.db.db.begin_read()?;
+            let t = r.open_table(SLOTS)?;
+            let (lo, hi) = (B256::ZERO, B256::repeat_byte(0xff));
+            let all = t.range::<&[u8; 36]>(&slot_key(c.id, &lo)..=&slot_key(c.id, &hi))?;
+            ensure!(
+                all.take(MAX_WHOLE + 1).count() <= MAX_WHOLE,
+                "storage: contract {account} holds more than {MAX_WHOLE} slots, too many to \
+                 write whole (a re-cut) from memory"
+            );
+        }
         Ok(self
             .range(&c, bits, prefix)?
             .into_iter()

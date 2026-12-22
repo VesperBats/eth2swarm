@@ -160,6 +160,7 @@ pub fn run(
              are listed at the base block {base}",
             store.block()?
         );
+        // One transaction: a stop starts it over (about 8 minutes on mainnet, 2026-12-22).
         let n = store.seed_forms()?;
         eprintln!(
             "storage backfill: {} large contracts listed",

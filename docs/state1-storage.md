@@ -417,7 +417,12 @@ slices of the cover of `n` only (a slice inside another is never read), with the
 the blocks. The switch: stop the account follower at its finalized block `n`, run the
 backfill to that `n` (it goes on from an earlier run, so the bulk is done while the follower
 runs), then start the follower with the backfill's database as `--storage` and its directory
-as `--storage-slices`. The blocks above `n` it had published keep their versions.
+as `--storage-slices`. The blocks above `n` it had published keep their versions. The form
+listing is one step of about 8 minutes on mainnet that starts over if stopped.
+
+A re-cut contract is written whole from memory. Above 10 million slots the builder stops with
+the contract's name instead: such a contract has to grow sixteenfold since its last cut, and
+its sections then have to be streamed as the base's are, which is not built for slices.
 
 ## Cost
 
@@ -430,11 +435,11 @@ Chunks on Wasp are free; on Swarm's mainnet they are the postage question.
 | Large contracts' buckets | about 32 to 45 M | most of the 1.69 B slots, a bucket a third to two thirds full |
 | Large contracts' path records | about 2 to 10 M | a sixteenth, eighth or quarter of the buckets, by `b`'s place in its nibble |
 | Code | about 7 M | 3.2 M distinct codes, 16.4 GB |
-| Storage slices | about 1.7 M a day and up | 913 slots a block at state1-versions.md's 4.0 merge factor, plus the records of the large contracts each slice changes beyond form 4 (*Measurements*, 6) |
+| Storage slices | about 2.1 M a day | measured on 362 mainnet blocks from 26,652,709 on (2026-12-22), form 4 up to 2,048 bytes: 416 records a block with the accounts' about 119. With 512 bytes the 362 blocks before took about 600 |
 
 So a full base is about **59 to 80 M chunks**, and the writes grow from about 0.96 M a day
-(accounts) to about 2.6 M or more. On Wasp: about 330 GB for the base at most and 10 GB a
-day or more, against 1.7 TB free on `/mnt/wasp`. On Swarm's mainnet that is a depth-27 base
+(accounts) to about 3.0 M. On Wasp: about 330 GB for the base at most and 12 GB a
+day, against 1.7 TB free on `/mnt/wasp`. On Swarm's mainnet that is a depth-27 base
 throughout, so state1-versions.md's upper full-state figure (about 937 xBZZ per 14 days)
 applies, not its lower one.
 
@@ -490,6 +495,10 @@ base block, for the storage base and the backfill; a collapse is a re-cut.
 conversation, on the text of PR 220 at e62b157): a storage chunk that does not fit one
 record continues in parts (*Chunk parts*), form 0 holds at least one slot, a bucket absent
 from a complete contract is empty, and the condition of form 4 as spelled out.
+
+**Proposed 2026-12-22, not answered yet** (part 3 of the storage follower): when a block
+re-cuts a contract, as *The shape of storage* spells out for the follower; when form 3
+is written (*The follower*, "As built"); and form 4 up to 2,048 bytes instead of 512.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash

@@ -2313,6 +2313,29 @@ mod tests {
             StorageChunk::decode(&inline.encode(of).unwrap(), of).unwrap(),
             inline
         );
+        // The limit counts the entries and both counts: 4 + 49 · 41 + 35 = 2,048 bytes fit,
+        // one more does not.
+        let sized = |last: u64| {
+            let mut slots: Vec<_> = (0..49).map(|i| slot(i, u64::MAX)).collect();
+            slots.push(slot(49, last));
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(
+                    a,
+                    ContractChange::LargeInline {
+                        b: 6,
+                        slots,
+                        children: vec![],
+                    },
+                )]),
+            }])
+        };
+        let full = sized(0xffff);
+        assert_eq!(
+            StorageChunk::decode(&full.encode(of).unwrap(), of).unwrap(),
+            full
+        );
+        assert!(sized(0x1_0000).encode(of).is_err());
         let child = |depth, position| ChildChange {
             depth,
             position,
