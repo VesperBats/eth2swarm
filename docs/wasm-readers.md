@@ -230,14 +230,15 @@ can tell from a record not stored yet, so the reader does not ask.
 | `key(address)` | `Uint8Array` | keccak256 of the address's 20 bytes |
 | `ready(slot, back = 8)` | `{ slot, block, blockHash, stateRoot }` or `null` | the newest ready record at or below beacon slot `slot`, stepping back at most `back` slots ([state1-versions.md](state1-versions.md), *Which versions exist*): the newest block whose version is stored, every version from the base up to it included. Signed by `owner`, not proved: a version is read only from a header the page verified. `null` when none of those slots has one |
 | `accountAt(address, header)` | `{ block, blockHash, account }` | the account at the block of `header`, a header the page verified (taken whole: the state root comes from its RLP), from that block's version ([state1-versions.md](state1-versions.md), *Reading an account at a version*). Ask only for a block from `S + 1` up to a ready record's: a version above it may not be stored, and `S` itself has none (`account()` reads it). The version record, then one wave fetched at once (the base's path record and bucket, the version's three crown records, a chunk of each section of each slice of the cover), then one record per level below a split bucket, and for a chunk in parts the one further part its index names. Every address, whatever `nibble` says: versions stand on the whole base. A record that does not verify is a `VerifyError` (`over` when the records rebuilt another state root), one not there `Missing`, a header without `number` or `rlp` a `TypeError` |
-| `storageAt(address, slots, header)` | `{ block, blockHash, account, slots }` | `accountAt()`'s answer, with `slots` as `storage()` gives them, each proved against the account's storage root at that block ([state1-storage.md](state1-storage.md), *Reading*): after the account one wave (the base's companion and one section-7 chunk of each slice of the cover), which is all a small contract needs; more records for a large one. A version that publishes no storage (kind 35) is `NoStorage` (exported), unless the account has none: no other source helps, and `storage()` still reads at `S`. A record that does not verify is a `VerifyError`, most often with `over`: read again from another source. One not there is `Missing` |
+| `storageAt(address, slots, header)` | `{ block, blockHash, account, slots }` | `accountAt()`'s answer, with `slots` as `storage()` gives them, each proved against the account's storage root at that block ([state1-storage.md](state1-storage.md), *Reading*): the account's wave holds the storage's first records too (the base's companion and one section-7 chunk of each slice of the cover), which is all a small contract needs; for a large one a second wave (its base bucket and path, and its own chunks in the slices that changed it), then a record per level below a split. A version that publishes no storage (kind 35) is `NoStorage` (exported), unless the account has none: no other source helps, and `storage()` still reads at `S`. A record that does not verify is a `VerifyError`, most often with `over`: read again from another source. One not there is `Missing` |
 | `codeAt(address, header)` | `{ block, blockHash, account, code }` | `accountAt()`'s answer, with `code` as `code()` gives it. The code of a contract created after `S` is there only if the block that created it was published with storage: `Missing` otherwise |
 | `close()` | | drops the open base from the module |
 
 The module keeps the records a read was fed until it ends; the reader drops it then.
 With `account()` a balance is at `S` only; with `accountAt()` at any block a follower has
-published a version of. `storage()` and `code()` read at `S`; `storageAt()` and `codeAt()`
-at any version that publishes storage (none on a chain yet, state1-storage.md, *Slices*). The page says which block it is from (`block`).
+published a version of. `storage()` and `code()` read at `S`; `storageAt()` at any version
+that publishes storage (none on a chain yet, state1-storage.md, *Slices*); `codeAt()` at any
+version, where the code's record is stored. The page says which block it is from (`block`).
 
 ## What the module adds
 
@@ -293,7 +294,7 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   record is fed), `s1v_ready_id` and `s1v_ready` (a ready record's identifier by slot, and
   its payload decoded); `s1_next`, `s1_feed`, `s1_over` and `s1_drop` serve them too.
   Storage and code (docs/state1-storage.md), at the base or at a version, wherever the read
-  they start from proved the account: `s1v_storage` (whether a version publishes storage), `s1s_read` (slot reads, one per
+  they start from proved the account: `s1v_storage` (whether a version publishes storage), `s1v_storage_wave` (the records a slot read there starts with, from the version record on), `s1s_read` (slot reads, one per
   32-byte position given, from a read that is done and proved the account present; at a
   version `s1v_wave` names the records each asks for whatever they hold) and `s1c_read` (a code read, the
   same), driven by `s1_next` (a slot's value as `0x` hex; code `{kind: "empty"}`,

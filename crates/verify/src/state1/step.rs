@@ -50,8 +50,10 @@
 //! may fetch it again elsewhere and feed that copy.
 //!
 //! Each step runs the read from its first record, so a read of n records runs it about 3n
-//! times with the caller's own `next` calls. Reads are short (an open is two to five
-//! records, a mainnet-cut read two and up, about ten at most), so this is kept simple.
+//! times with the caller's own `next` calls. Most reads are short (an open is two to five
+//! records, a mainnet-cut read two and up, about ten at most), so this is kept simple. The
+//! exception is a slot of a large contract at a version: a section-7 chunk and up to `D + 1`
+//! of the contract's own for each slice of the cover, so its work grows with their square.
 
 use super::account::Account;
 use super::read::{Base, RootMismatch};
@@ -400,16 +402,24 @@ impl SlotRead {
         }
     }
 
-    /// The records a read at a version asks for whatever they hold
-    /// ([`OpenVersion::storage_wave`]), which a caller may fetch at once and feed as `next`
-    /// asks for them. Empty at the base, and for an account without storage.
+    /// The records a read at a version is known to ask for, which a caller may fetch at once
+    /// and feed as `next` asks for them: those it asks for whatever they hold
+    /// ([`OpenVersion::storage_wave`]), and, once they are fed and the contract is large, the
+    /// ones they name behind them ([`OpenVersion::large_wave`]). Empty at the base, and for
+    /// an account without storage.
     pub fn wave(&self) -> Vec<B256> {
-        match &self.at {
-            At::Version(v) if super::sproof::has_storage(&self.account) => {
-                v.storage_wave(&self.key)
-            }
-            _ => vec![],
+        let At::Version(v) = &self.at else {
+            return vec![];
+        };
+        if !super::sproof::has_storage(&self.account) {
+            return vec![];
         }
+        let mut ids = v.storage_wave(&self.key);
+        let sk = keccak256(self.slot);
+        if let Ok(Need::Done(more)) = self.fed.run(|f| v.large_wave(&self.key, &sk, f)) {
+            ids.extend(more);
+        }
+        ids
     }
 
     /// The next record to fetch, or the slot's value (zero when it holds none).
@@ -418,10 +428,13 @@ impl SlotRead {
         self.fed.run(|fetch| at.slot(key, account, slot, fetch))
     }
 
-    /// Hands over the payload of the record `next` asked for. A large contract's records
-    /// that do not fit together ([`super::sread::StorageMismatch`]) end the step
-    /// ([`read_over`]); any other refusal concerns the record fed, provided `key` and
-    /// `account` belong together as [`SlotRead::new`] requires (nothing here checks it).
+    /// Hands over the payload of the record `next` asked for. Records that do not fit
+    /// together ([`super::sread::StorageMismatch`]) end the step ([`read_over`]): a large
+    /// contract's at the base, any contract's at a version. Any other refusal concerns the
+    /// record fed, provided `key` and `account` belong together as [`SlotRead::new`] requires
+    /// (nothing here checks it). A step that ended at a version starts again from a new
+    /// [`VersionRead`]: the chunk counts in the version record, which an account read does
+    /// not use, may be the wrong ones.
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
         let (at, key, account, slot) = (&self.at, self.key, &self.account, self.slot);
         self.fed.feed(

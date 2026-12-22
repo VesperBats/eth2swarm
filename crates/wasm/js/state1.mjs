@@ -336,12 +336,11 @@ export class State1 {
   }
 
   /** `{slots}` of the account that the done read `read` proved, at the block it is of. */
-  async #slots(read, { asked, unique }) {
+  async #slots(read, { asked, unique }, fetched = new Map()) {
     // One fetch per record the slots share: a small contract's companion, say. At most
     // SLOT_STEPS steps live at once (each holds a copy of the base or version and of every
     // record it is fed), a new one made as soon as one ends; the first failure ends the
     // rest at their next record. `read` is alive for the whole of this function.
-    const fetched = new Map();
     const stop = { failed: false, error: null };
     const values = new Map();
     const todo = [...unique];
@@ -352,11 +351,15 @@ export class State1 {
         let h;
         try {
           h = u32(this.e2s._call([pos], (p, n) => this.#x().s1s_read(read, p, n)));
-          // At a version: the companion and a chunk of every slice, at once.
-          let wave = this.#json([], () => this.#x().s1v_wave(h));
-          const ahead = (_, get) => {
-            for (const id of wave) get(id);
-            wave = [];
+          // At a version two waves, each at once: the companion and a chunk of every slice,
+          // then the records of a large contract that these name.
+          const known = new Set();
+          const ahead = (need, get) => {
+            if (known.has(need)) return;
+            for (const id of this.#json([], () => this.#x().s1v_wave(h))) {
+              known.add(id);
+              get(id);
+            }
           };
           values.set(k, BigInt(await this.#drive(h, ahead, fetched, stop)));
         } catch (e) {
@@ -471,12 +474,12 @@ export class State1 {
    */
   async storageAt(address, slots, header) {
     const asked = this.#asked(slots);
-    return this.#accountAt(address, header, 'storageAt', async (read, { block, account }) => {
+    return this.#accountAt(address, header, 'storageAt', async (read, { block, account }, fetched) => {
       const has = this.e2s._call([], () => this.#x().s1v_storage(read))[0] === 1;
       if (!has && account.storageRoot.toLowerCase() !== EMPTY_ROOT) {
         throw new NoStorage(`the version of block ${block} publishes accounts only, no storage`);
       }
-      return this.#slots(read, asked);
+      return this.#slots(read, asked, fetched);
     });
   }
 
@@ -490,7 +493,10 @@ export class State1 {
     return this.#accountAt(address, header, 'codeAt', (read) => this.#code(read));
   }
 
-  /** `accountAt()`, then `then(h, at)` for a present account, as `#account` does. */
+  /**
+   * `accountAt()`, then `then(h, at, fetched)` for a present account, as `#account` does;
+   * `fetched` holds the records fetched so far, for `storageAt` its first wave among them.
+   */
   async #accountAt(address, header, name, then) {
     if (!Number.isInteger(header?.number) || typeof header.rlp !== 'string') {
       throw new TypeError(`${name}() needs a verified header`);
@@ -504,6 +510,7 @@ export class State1 {
     }
     const h = u32(this.e2s._call([rlp, key], (r, rn, k) => this.#x().s1v_read(BigInt(this.chainId), BigInt(header.number), r, rn, k)));
     try {
+      const fetched = new Map();
       let waved = false;
       const a = await this.#drive(h, (_, get) => {
         if (waved) return;
@@ -512,7 +519,9 @@ export class State1 {
         if (wave.length < 2) return;
         waved = true;
         for (const id of wave) get(id);
-      });
+        // Named by the address alone: in the account's round trip.
+        if (name === 'storageAt') for (const id of this.#json([], () => this.#x().s1v_storage_wave(h))) get(id);
+      }, fetched);
       const result = {
         block: header.number,
         blockHash,
@@ -523,7 +532,7 @@ export class State1 {
           codeHash: a.codeHash,
         },
       };
-      return then && a ? Object.assign(result, await then(h, result)) : result;
+      return then && a ? Object.assign(result, await then(h, result, fetched)) : result;
     } finally {
       this.#drop(h);
     }

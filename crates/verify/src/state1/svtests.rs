@@ -1098,13 +1098,17 @@ fn by_steps(
     mut r: SlotRead,
     change: impl Fn(B256, Vec<u8>) -> Vec<u8>,
 ) -> Result<(U256, usize)> {
-    let wave = r.wave();
+    let mut wave = r.wave();
     let mut later = 0;
     loop {
         match r.next()? {
             Need::Done(v) => return Ok((v, later)),
             Need::Record(id) => {
-                later += !wave.contains(&id) as usize;
+                if !wave.contains(&id) {
+                    // The second wave, once the first is fed.
+                    wave = r.wave();
+                    later += !wave.contains(&id) as usize;
+                }
                 r.feed(id, change(id, h.fetch(id)?))?;
             }
         }
@@ -1133,7 +1137,7 @@ fn a_slot_is_read_step_by_step_at_a_version() {
             let (got, later) = by_steps(&h, r, |_, rec| rec).unwrap();
             let want = all.get(&slot_key(&pos(p))).copied().unwrap_or_default();
             assert_eq!(got, want, "slot {p}");
-            assert!(a == A || later == 0, "a small contract needs the wave only");
+            assert_eq!(later, 0, "the waves name every record here");
         }
     }
     // A companion that says something else of the contract ends the step.
@@ -1146,6 +1150,20 @@ fn a_slot_is_read_step_by_step_at_a_version() {
         rec
     })
     .unwrap_err();
+    assert!(read_over(&e), "{e:#}");
+    // A version record with another chunk count, which no account read notices, is not laid
+    // at the honest chunk's door.
+    let wrong = OpenVersion {
+        m7: v.m7.as_ref().map(|m| m.iter().map(|m| 2 * m).collect()),
+        ..v.clone()
+    };
+    let honest = v.storage_wave(&B)[1];
+    let r = SlotRead::at_version(wrong.clone(), B, account(&small1), pos(0));
+    let asked = wrong.storage_wave(&B)[1];
+    let mut r = r;
+    let companion = v.storage_wave(&B)[0];
+    r.feed(companion, h.fetch(companion).unwrap()).unwrap();
+    let e = r.feed(asked, h.fetch(honest).unwrap()).unwrap_err();
     assert!(read_over(&e), "{e:#}");
     // No storage published: refused, but for an account that has none.
     let bare = OpenVersion { m7: None, ..v };
