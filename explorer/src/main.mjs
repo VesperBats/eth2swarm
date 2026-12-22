@@ -808,7 +808,7 @@ function drawFunding() {
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     if (f.read.proven) {
       out.push(h('p', { class: 'muted' }, h('strong', {}, 'Verified: '),
-        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleTimeString()}, `, timeOf(f.read.at / 1000), `), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
+        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (`, timeOf(f.read.at / 1000), `), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
         refresh(), ' ',
         h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep the proof' : 'Read newer figures through an RPC')));
     } else {
@@ -1265,7 +1265,7 @@ function anchorSettings() {
       ? `Periods with a published starting record (bootstrap): ${r.published.map(String).join(', ')}. The current period is ${r.current}; a checkpoint more than ${r.bound} periods old is too old to start from.`
       : `No period of the last ${r.bound} has a published starting record (bootstrap) on this node.`;
     if (r.newest) {
-      list.append(' ', `The record for period ${r.newest.period} is for the block of slot ${count(r.newest.slot)} (${when(slotTime(r.newest.slot))}): ask a source you trust for that block's root (on a beacon node of your own, GET /eth/v1/beacon/headers/${r.newest.slot}), and write it here as ${r.newest.period}:<root>.`);
+      list.append(' ', `The record for period ${r.newest.period} is for the block of slot ${count(r.newest.slot)} (`, timeOf(slotTime(r.newest.slot)), `): ask a source you trust for that block's root (on a beacon node of your own, GET /eth/v1/beacon/headers/${r.newest.slot}), and write it here as ${r.newest.period}:<root>.`);
     }
   });
   const use = (keep) => guarded(async () => {
@@ -2004,7 +2004,7 @@ const pages = {
         ['Withdrawals', count(b.withdrawals.length)],
         ['State root', copyable(x.stateRoot)],
         ['Verified', b.unfinal
-          ? h('span', { class: 'warn' }, `Not finalized: by its parent hashes down from block ${count(b.unfinal.blockNumber)} (${when(slotTime(b.unfinal.attestedSlot))}), signed by ${b.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`)
+          ? h('span', { class: 'warn' }, `Not finalized: by its parent hashes down from ${b.unfinal.blockNumber === null ? `the head of slot ${count(b.unfinal.attestedSlot)}` : `block ${count(b.unfinal.blockNumber)}`} (`, timeOf(slotTime(b.unfinal.attestedSlot)), `), signed by ${b.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`)
           : x.by === 'period' ? "through its period's record and the light client's historical summaries" : 'by its parent hashes down from the finalized block'],
       ]),
       h('h2', {}, 'Transactions'),
@@ -2026,9 +2026,9 @@ const pages = {
     const out = [h('h1', {}, 'Transaction'), h('p', {}, copyable(r.hash))];
     if (a.hintWrong) out.push(h('p', { class: 'warn' }, 'The link named a block and position that do not hold this transaction; it was looked up by its hash instead.'));
     if (a.unfinal) out.push(h('p', { class: 'warn' }, `In a head block, not finalized: signed by ${a.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`));
-    const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}${a.window.lastTimestamp === null ? '' : `, ${when(a.window.lastTimestamp)}`}` : '';
+    const window = a.window ? [`blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}`, a.window.lastTimestamp === null ? '' : [', ', timeOf(a.window.lastTimestamp)]] : '';
     if (a.missing) {
-      out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes. `, gapsLink('Why a miss is not proven')));
+      out.push(h('p', {}, `Not in this explorer's window (`, window, `). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes. `, gapsLink('Why a miss is not proven')));
       return out;
     }
     const places = (cs) => cs.map((c) => `block ${count(c.block)}, position ${c.position}`).join('; ');
@@ -2037,7 +2037,7 @@ const pages = {
         out.push(h('p', {}, `The index names it in a block newer than the light client has verified yet: ${places(a.unverified)}. Try again in a few minutes.`));
       }
       if (a.outside.length) {
-        out.push(h('p', {}, `The index names it in a block below this explorer's window (${window}), which it cannot verify: ${places(a.outside)}.`));
+        out.push(h('p', {}, `The index names it in a block below this explorer's window (`, window, `), which it cannot verify: ${places(a.outside)}.`));
       }
       return out;
     }
