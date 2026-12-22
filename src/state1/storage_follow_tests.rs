@@ -500,8 +500,6 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
         t.check(S + n);
     }
     // A stop, and one more between the storage database's commit and the working copy's.
-    // One process at a time works in the slices' directory.
-    assert!(StorageSlices::open(&t.dir.join("slices"), CHAIN, S).is_err());
     drop(f.storage);
     let copy = f.copy;
     let next = t.chain.blocks[60].header.clone();
@@ -732,4 +730,27 @@ fn a_removed_contract_merges_the_same_in_any_grouping() {
             .unwrap();
         assert_eq!(two, all, "cut at {cut}");
     }
+}
+
+#[test]
+fn one_process_at_a_time_works_in_the_slices() {
+    let t = Setup::new("lock");
+    let first = t.side("slices");
+    let e = StorageSlices::open(&t.dir.join("slices"), CHAIN, S)
+        .err()
+        .expect("refused");
+    assert!(e.to_string().contains("slices.lock"), "{e:#}");
+    drop(first);
+    t.side("slices");
+}
+
+#[test]
+fn a_backfill_goes_to_final_blocks_only() {
+    use super::storage_backfill::{accept_final, known_final};
+    let t = Setup::new("final");
+    assert_eq!(known_final(&t.dir).unwrap(), 0);
+    assert!(accept_final(&t.dir, 101, 100).is_err());
+    assert_eq!(known_final(&t.dir).unwrap(), 0);
+    accept_final(&t.dir, 100, 100).unwrap();
+    assert_eq!(known_final(&t.dir).unwrap(), 100);
 }

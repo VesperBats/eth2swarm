@@ -638,6 +638,11 @@ test('versions: slots and code at each block, proved against its header', async 
   const first = await blocks.header(meta.mainnetAt + 1, trusted);
   await assert.rejects(state.storageAt(address, asked, first), NoStorage);
   assert.equal((await state.storageAt(address, [], first)).slots.size, 0);
+  // The slots are those of the call, whatever becomes of the array.
+  const mine = [...asked];
+  const read = state.storageAt(address, mine, first);
+  mine.length = 0;
+  await assert.rejects(read, NoStorage);
   // An account without storage has none to publish.
   const eoa = meta.versions.find((v) => v.block === first.number && v.account && BigInt(v.account.storageRoot) === EMPTY_ROOT);
   assert.ok(eoa, 'an account without storage');
