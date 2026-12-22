@@ -49,7 +49,7 @@ struct Handles {
     next: u32,
     live: HashMap<u32, Step>,
     /// The account a read proved, by its handle: slot reads start from it one by one.
-    proved: Option<(u32, (At, B256, Account))>,
+    proved: HashMap<u32, (At, B256, Account)>,
 }
 
 fn keep(step: Step) -> Vec<u8> {
@@ -271,7 +271,7 @@ pub extern "C" fn s1_origin(h: u32) -> i32 {
 pub extern "C" fn s1_drop(h: u32) -> i32 {
     finish(STEPS.with(|c| {
         let mut c = c.borrow_mut();
-        c.proved.take_if(|(of, _)| *of == h);
+        c.proved.remove(&h);
         c.live
             .remove(&h)
             .map(|_| Vec::new())
@@ -411,10 +411,7 @@ enum At {
 /// The account a read `read` proved, which must be done and present, with its key and where.
 /// Proved once per read, not per slot.
 fn proved(read: u32) -> anyhow::Result<(At, B256, Account)> {
-    let known = STEPS.with(|c| match &c.borrow().proved {
-        Some((of, p)) if *of == read => Some(p.clone()),
-        _ => None,
-    });
+    let known = STEPS.with(|c| c.borrow().proved.get(&read).cloned());
     if let Some(p) = known {
         return Ok(p);
     }
@@ -438,7 +435,7 @@ fn proved(read: u32) -> anyhow::Result<(At, B256, Account)> {
         };
         Ok((at, key, account))
     })?;
-    STEPS.with(|c| c.borrow_mut().proved = Some((read, p.clone())));
+    STEPS.with(|c| c.borrow_mut().proved.insert(read, p.clone()));
     Ok(p)
 }
 

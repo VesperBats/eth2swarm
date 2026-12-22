@@ -227,7 +227,8 @@ impl OpenVersion {
     /// The identifiers a read of the slot with key `sk` of a contract that is large at the
     /// version asks for next, once `fetch` has every record of [`Self::storage_wave`]: the
     /// base's bucket and path, if they still count, and from each slice that changed it in
-    /// sections of its own a chunk of each. Empty for a small contract.
+    /// sections of its own a chunk of each (part 0 of one in parts). Empty for a small
+    /// contract.
     pub fn large_wave(&self, key: &B256, sk: &B256, fetch: &mut Fetch) -> Result<Vec<B256>> {
         let Now::Large { b, base, parts } = self.contract_now(key, fetch, &|e| e)? else {
             return Ok(vec![]);

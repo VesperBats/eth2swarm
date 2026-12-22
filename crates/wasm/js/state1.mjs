@@ -354,12 +354,15 @@ export class State1 {
           // At a version two waves, each at once: the companion and a chunk of every slice,
           // then the records of a large contract that these name.
           const known = new Set();
+          let both = false;
           const ahead = (need, get) => {
-            if (known.has(need)) return;
+            if (both || known.has(need)) return;
+            const first = known.size;
             for (const id of this.#json([], () => this.#x().s1v_wave(h))) {
               known.add(id);
               get(id);
             }
+            both = first > 0 && known.size > first;
           };
           values.set(k, BigInt(await this.#drive(h, ahead, fetched, stop)));
         } catch (e) {
@@ -480,7 +483,7 @@ export class State1 {
         throw new NoStorage(`the version of block ${block} publishes accounts only, no storage`);
       }
       return this.#slots(read, asked, fetched);
-    });
+    }, slots.length > 0);
   }
 
   /**
@@ -495,9 +498,10 @@ export class State1 {
 
   /**
    * `accountAt()`, then `then(h, at, fetched)` for a present account, as `#account` does;
-   * `fetched` holds the records fetched so far, for `storageAt` its first wave among them.
+   * `fetched` holds the records fetched so far, with `ahead` the first a slot read asks for
+   * among them.
    */
-  async #accountAt(address, header, name, then) {
+  async #accountAt(address, header, name, then, ahead = false) {
     if (!Number.isInteger(header?.number) || typeof header.rlp !== 'string') {
       throw new TypeError(`${name}() needs a verified header`);
     }
@@ -520,7 +524,7 @@ export class State1 {
         waved = true;
         for (const id of wave) get(id);
         // Named by the address alone: in the account's round trip.
-        if (name === 'storageAt') for (const id of this.#json([], () => this.#x().s1v_storage_wave(h))) get(id);
+        if (ahead) for (const id of this.#json([], () => this.#x().s1v_storage_wave(h))) get(id);
       }, fetched);
       const result = {
         block: header.number,

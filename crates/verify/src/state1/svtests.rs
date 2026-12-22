@@ -1154,13 +1154,12 @@ fn a_slot_is_read_step_by_step_at_a_version() {
     // A version record with another chunk count, which no account read notices, is not laid
     // at the honest chunk's door.
     let wrong = OpenVersion {
-        m7: v.m7.as_ref().map(|m| m.iter().map(|m| 2 * m).collect()),
+        m7: v.m7.as_ref().map(|m| m.iter().map(|m| 4096 * m).collect()),
         ..v.clone()
     };
     let honest = v.storage_wave(&B)[1];
-    let r = SlotRead::at_version(wrong.clone(), B, account(&small1), pos(0));
     let asked = wrong.storage_wave(&B)[1];
-    let mut r = r;
+    let mut r = SlotRead::at_version(wrong, B, account(&small1), pos(0));
     let companion = v.storage_wave(&B)[0];
     r.feed(companion, h.fetch(companion).unwrap()).unwrap();
     let e = r.feed(asked, h.fetch(honest).unwrap()).unwrap_err();
