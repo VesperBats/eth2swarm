@@ -452,6 +452,11 @@ after claude-review, 8971ed0, with the byte layout of 3f4da22): all five as reco
 below. The format as written; every contract; code now; the storage database copied at the
 base block, for the storage base and the backfill; a collapse is a re-cut.
 
+**Answered 2026-12-22** by the owner, in writing ("Approve changes", in the project's
+conversation, on the text of PR 220 at e62b157): a storage chunk that does not fit one
+record continues in parts (*Chunk parts*), form 0 holds at least one slot, a bucket absent
+from a complete contract is empty, and the condition of form 4 as spelled out.
+
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash
    and re-stamped at every base, kind 43 versions, section 7 with an inline form for small
