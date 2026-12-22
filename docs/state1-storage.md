@@ -253,7 +253,7 @@ above leave open. A decoder refuses every other encoding:
 3. Form 4 (large inline): `b`, the changed slots (count and entries; an empty value is a
    slot set to zero), then the changed children, each the parent's depth (u8, 0 to
    `D − 1`), its position (u32, the first `4 · depth` key bits), a u16 mask and one
-   reference per mask bit, sorted by depth and position. The 512 bytes count everything
+   reference per mask bit, sorted by depth and position. The 2,048 bytes count everything
    after `b`, and the entry holds at least one change.
 4. Form 1's `complete` flag is a byte, 0 or 1.
 5. Split masks: a mainnet bucket's own split has children 0 and 1 only (its two 6-nibble
@@ -296,8 +296,8 @@ bucket, one entry per contract that changed, sorted by account key:
   A slice is complete when the contract's form or `b` differs between its two ends, whatever
   happened between them.
 - **4, large inline**: `b` (u8), then the changed slot entries and the changed children
-  (depth, position, mask and references) of the slice, when together they take at most 512
-  bytes and every changed bucket would be a form-0 group (a list at the start that fits a
+  (depth, position, mask and references) of the slice, when together they take at most
+  2,048 bytes and every changed bucket would be a form-0 group (a list at the start that fits a
   record at the end): a bucket below the cut needs its nodes, so its contract takes form 1.
   A large contract that changes a few slots then costs no records of its own in that
   slice, and a reader no wave 2 for it. Without it, every slice that touches a large

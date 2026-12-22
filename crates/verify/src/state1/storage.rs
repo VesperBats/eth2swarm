@@ -751,7 +751,7 @@ fn changes(
 }
 
 /// The most bytes a form-4 entry's changes take, after its `b`.
-pub const MAX_INLINE_CHANGES: usize = 512;
+pub const MAX_INLINE_CHANGES: usize = 2048;
 
 /// Changed children of one node above a large contract's cut, in a form-4 entry: the
 /// parent's depth (0 to `D - 1`), its position (its first `4 · depth` key bits), and each
@@ -2320,7 +2320,7 @@ mod tests {
         };
         for bad in [
             // Nothing changed; a child at the cut's depth or past its position's bits; out of
-            // order; more than 512 bytes; a cut of 4D - 3 bits.
+            // order; more than 2,048 bytes; a cut of 4D - 3 bits.
             ContractChange::LargeInline {
                 b: 6,
                 slots: vec![],
@@ -2343,7 +2343,7 @@ mod tests {
             },
             ContractChange::LargeInline {
                 b: 6,
-                slots: (0..16).map(|i| slot(i, u64::MAX)).collect(),
+                slots: (0..64).map(|i| slot(i, u64::MAX)).collect(),
                 children: vec![],
             },
             ContractChange::LargeInline {

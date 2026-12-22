@@ -430,7 +430,7 @@ fn every_kind_of_bits_reads_at_every_cover() {
         let s1 = with(s0.clone(), |s| set(s, 1, 42));
         // Many changes: past what an entry holds inline.
         let s2 = with(s1.clone(), |s| {
-            for p in 0..30 {
+            for p in 0..80 {
                 set(s, 2 * p, if p % 3 == 0 { 0 } else { p + 1000 });
             }
         });
