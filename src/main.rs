@@ -1429,23 +1429,22 @@ async fn main() -> Result<()> {
             std::fs::create_dir_all(&slices)?;
             anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
             let erigon = chain::http_provider(erigon, rpc_timeout)?.erased();
-            // A block that is reorganized away would stay in the only copy of the database. A
-            // block found final once needs no node to say so again when the run resumes.
-            if state1::storage_backfill::known_final(&slices)? < to {
-                let last = erigon
-                    .get_block(alloy::eips::BlockId::finalized())
-                    .await?
-                    .context("Erigon names no finalized block")?
-                    .header
-                    .number;
-                state1::storage_backfill::accept_final(&slices, to, last)?;
-            }
             // One run per directory and database (redb locks its own file, the slices theirs).
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             // A full repair is a step of its own, as in state1-storage-stage.
             if store.repaired() {
                 println!("stopped after the database repair; run again to go on");
                 return Ok(());
+            }
+            // A block that is reorganized away would stay in the only copy of the database.
+            if store.block()?.is_none_or(|n| n < to) {
+                let last = erigon
+                    .get_block(alloy::eips::BlockId::finalized())
+                    .await?
+                    .context("Erigon names no finalized block yet; run again to go on")?
+                    .header
+                    .number;
+                state1::storage_backfill::check_final(to, last)?;
             }
             let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
             let meta = addr::export::ExportMeta::for_dataset("state1", chain, key.address());
@@ -1517,7 +1516,7 @@ async fn main() -> Result<()> {
             // run started again changes nothing.
             let finished = store.block()? == Some(to) && store.meta("checked")? == Some(to);
             anyhow::ensure!(
-                finished && !wipe_absent || store.meta("forms")?.is_none(),
+                finished || store.meta("forms")?.is_none(),
                 "{} lists the contracts' forms (state1-storage-backfill or state1-follow \
                  works on it): only those two can move it on",
                 db.display()

@@ -27,7 +27,6 @@ use alloy::providers::DynProvider;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::Cut;
 use std::collections::HashSet;
-use std::path::Path;
 
 /// Whether the cover of block `to` names the slice of `level` that ends at `n`: the slice
 /// above it, if there is one after base block `base`, ends after `to`.
@@ -135,25 +134,13 @@ impl Slices<'_> {
     }
 }
 
-const FINAL: &str = "final";
-
-/// The highest block an earlier run in `dir` found final, or 0.
-pub fn known_final(dir: &Path) -> Result<u64> {
-    match std::fs::read_to_string(dir.join(FINAL)) {
-        Ok(s) => Ok(s.trim().parse()?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Records `to` as final in `dir`, or refuses it when the chain's last final block, `last`,
-/// is before it.
-pub fn accept_final(dir: &Path, to: u64, last: u64) -> Result<()> {
+/// Refuses a `to` after the chain's last final block.
+pub fn check_final(to: u64, last: u64) -> Result<()> {
     ensure!(
         to <= last,
         "--to {to} is not final yet: the last final block is {last}"
     );
-    crate::addr::io::write_atomic(&dir.join(FINAL), to.to_string().as_bytes())
+    Ok(())
 }
 
 /// Runs until block `to`, or a step's end after `hours`; returns whether it is at `to`.

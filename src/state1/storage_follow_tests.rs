@@ -746,11 +746,7 @@ fn one_process_at_a_time_works_in_the_slices() {
 
 #[test]
 fn a_backfill_goes_to_final_blocks_only() {
-    use super::storage_backfill::{accept_final, known_final};
-    let t = Setup::new("final");
-    assert_eq!(known_final(&t.dir).unwrap(), 0);
-    assert!(accept_final(&t.dir, 101, 100).is_err());
-    assert_eq!(known_final(&t.dir).unwrap(), 0);
-    accept_final(&t.dir, 100, 100).unwrap();
-    assert_eq!(known_final(&t.dir).unwrap(), 100);
+    use super::storage_backfill::check_final;
+    assert!(check_final(100, 100).is_ok());
+    assert!(check_final(101, 100).is_err());
 }
