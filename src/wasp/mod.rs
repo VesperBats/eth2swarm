@@ -8,6 +8,7 @@
 //! What it serves, and how it differs from Bee, is in `docs/wasp.md`.
 
 pub mod batches;
+mod home;
 pub mod store;
 
 use std::net::SocketAddr;
@@ -53,7 +54,7 @@ pub struct Options {
     /// reads only.
     #[arg(long)]
     pub tailscale: bool,
-    /// A second, read-only listener (chunks, SOCs, bytes, /bzz, stamps and status by GET or HEAD):
+    /// A second, read-only listener (chunks, SOCs, bytes, /bzz, stamps, status and the home page by GET or HEAD):
     /// `0.0.0.0:1834` serves reads on every address. It needs a port of its own when it
     /// covers --listen's address. Writes stay on --listen.
     #[arg(long)]
@@ -563,6 +564,7 @@ async fn shutdown() {
 fn router(app: Shared, read_only: bool) -> Router {
     let max_body = app.max_body;
     let reads = Router::new()
+        .route("/", get(home::home))
         .route("/health", get(health))
         .route("/readiness", get(readiness))
         .route("/node", get(node))

@@ -1774,3 +1774,47 @@ async fn site_publish_writes_a_feed_only_on_a_test_stack() {
     let (code, _, _) = bzz_get(&bee, &format!("bzz/{}/", hex::encode(site.reference))).await;
     assert_eq!(code, 200);
 }
+
+#[tokio::test]
+async fn the_home_page_shows_the_batches_to_a_browser_only() {
+    let dir = tempdir();
+    let (bee, app) = start(options(dir.to_path_buf())).await;
+    let batch = bee.default_batch("test").await.unwrap();
+    bee.upload_chunk(&batch, chunk_wire(5, b"hello"))
+        .await
+        .unwrap();
+    // A label is whatever the buyer sent.
+    let (code, _) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "stamps/500000000/18?label=%3Cimg%20src%3Dx%3E",
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201);
+    // On the read-only listener too.
+    for bee in [&bee, &serve(&app, true).await] {
+        let resp = reqwest::Client::new()
+            .get(bee.base_url().clone())
+            .header("accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "text/html; charset=utf-8");
+        assert_eq!(resp.headers()["vary"], "Accept");
+        let policy = resp.headers()["content-security-policy"].to_str().unwrap();
+        assert!(policy.starts_with("default-src 'none'"), "{policy}");
+        let html = resp.text().await.unwrap();
+        assert!(html.contains("Postage batches (2)"), "{html}");
+        assert!(html.contains(&format!("href=\"stamps/{}\"", hex::encode(batch))));
+        assert!(html.contains("1 of 16"), "{html}");
+        assert!(html.contains("&lt;img src=x&gt;") && !html.contains("<img"));
+        // Any other client gets Bee's line, and nothing is posted here.
+        let (code, body) = raw(bee, reqwest::Method::GET, "", &[], vec![]).await;
+        assert_eq!((code, body), (200, json!("Ethereum Swarm Bee\n")));
+        let (code, _) = raw(bee, reqwest::Method::POST, "", &[], vec![]).await;
+        assert_eq!(code, 405);
+    }
+}
