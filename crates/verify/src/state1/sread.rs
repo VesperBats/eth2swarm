@@ -291,6 +291,22 @@ pub(super) fn check_large_root(
     }
 }
 
+/// The code of `account` on chain `chain`, proven against its code hash when it is inline.
+/// Its record is found by that hash alone, so the block the account was proven at does not
+/// matter.
+pub fn code(chain: u64, account: &Account, fetch: &mut Fetch) -> Result<Code> {
+    let Some(code_hash) = code_needed(account) else {
+        return Ok(Code::Empty);
+    };
+    match CodeRec::decode(&fetch(id::code(chain, &code_hash))?)? {
+        CodeRec::Inline(code) => {
+            check_code(code_hash, &code)?;
+            Ok(Code::Inline(code))
+        }
+        CodeRec::Chunks { length, chunks } => Ok(Code::Chunks { length, chunks }),
+    }
+}
+
 impl Base {
     /// The value of `slot` (zero when it holds none) of the account whose key (the
     /// keccak256 of the address) is `key`, proven against `account.storage_root`.
@@ -319,16 +335,7 @@ impl Base {
 
     /// The code of `account`, proven against its code hash when it is inline.
     pub fn code(&self, account: &Account, fetch: &mut Fetch) -> Result<Code> {
-        let Some(code_hash) = code_needed(account) else {
-            return Ok(Code::Empty);
-        };
-        match CodeRec::decode(&fetch(id::code(self.chain, &code_hash))?)? {
-            CodeRec::Inline(code) => {
-                check_code(code_hash, &code)?;
-                Ok(Code::Inline(code))
-            }
-            CodeRec::Chunks { length, chunks } => Ok(Code::Chunks { length, chunks }),
-        }
+        code(self.chain, account, fetch)
     }
 
     /// The companion's entry of the contract `key`, which has storage.

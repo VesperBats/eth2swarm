@@ -10,7 +10,7 @@
 //! version ([`s1v_read`]: the same at any block from the base up, docs/state1-versions.md,
 //! *Reading an account at a version*), and, from a read that is done, a slot read
 //! ([`s1s_read`]) and a code read ([`s1c_read`], the code's chunks checked with
-//! [`s1c_chunks`]) at the base's block (docs/state1-storage.md, *Reading*). Numbers that can pass 2^53 (a nonce, a balance) are
+//! [`s1c_chunks`]) at the block that read was at (docs/state1-storage.md, *Reading*). Numbers that can pass 2^53 (a nonce, a balance) are
 //! written as `0x` hex strings.
 
 use std::cell::RefCell;
@@ -26,6 +26,7 @@ use ethswarm_verify::state1::step::{
 };
 use ethswarm_verify::state1::storage::CODE_CHUNK;
 use ethswarm_verify::state1::versions::{self, Ready};
+use ethswarm_verify::state1::vread::OpenVersion;
 use serde_json::{Value, json};
 
 use crate::blocks1::header_rlp;
@@ -341,11 +342,16 @@ pub unsafe extern "C" fn s1v_read(
 /// and bucket, the version's crown, a chunk of each section of each slice of its cover, part
 /// 0 of a chunk in parts; its one further part follows as `s1_next` asks for it).
 /// The caller may fetch them at once; it still feeds each when [`s1_next`] asks for it.
+/// Of a slot read at a version: the companion and each slice's section-7 chunk; of one at
+/// the base, an empty list.
 #[unsafe(no_mangle)]
 pub extern "C" fn s1v_wave(h: u32) -> i32 {
     finish(with_step(h, |s| match s {
         Step::Version(v) => json_out(Value::from(
             v.wave().iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        )),
+        Step::Slot(r) => json_out(Value::from(
+            r.wave().iter().map(|id| id.to_string()).collect::<Vec<_>>(),
         )),
         _ => Err(anyhow::anyhow!(
             "state1 step {h} is not a read at a version"
@@ -353,27 +359,57 @@ pub extern "C" fn s1v_wave(h: u32) -> i32 {
     }))
 }
 
-/// The account a read `read` proved, which must be done and present, with its key and base.
-fn proved(read: u32) -> anyhow::Result<(Base, B256, Account)> {
-    with_step(read, |s| match s {
-        Step::Read(r) => match r.next()? {
-            Need::Done(Some(a)) => Ok((r.base().clone(), r.key(), a)),
-            Need::Done(None) => Err(anyhow::anyhow!(
-                "state1 step {read}: the account is absent, it has no storage and no code"
-            )),
-            Need::Record(_) => Err(anyhow::anyhow!(
-                "state1 step {read}: the account is not read yet"
+/// Whether version read `h`, whose version record is fed, is of a version that publishes
+/// storage: one byte, 1 or 0. Slots cannot be read at one that does not.
+#[unsafe(no_mangle)]
+pub extern "C" fn s1v_storage(h: u32) -> i32 {
+    finish(with_step(h, |s| match s {
+        Step::Version(v) => match v.version() {
+            Some(v) => Ok(vec![v.m7.is_some() as u8]),
+            None => Err(anyhow::anyhow!(
+                "state1 step {h}: the version record is not read yet"
             )),
         },
         _ => Err(anyhow::anyhow!(
-            "state1 step {read} is not a read of a base"
+            "state1 step {h} is not a read at a version"
         )),
+    }))
+}
+
+/// Where a read proved its account.
+#[derive(Clone)]
+enum At {
+    Base(Base),
+    Version(OpenVersion),
+}
+
+/// The account a read `read` proved, which must be done and present, with its key and where.
+fn proved(read: u32) -> anyhow::Result<(At, B256, Account)> {
+    with_step(read, |s| {
+        let (need, key) = match s {
+            Step::Read(r) => (r.next()?, r.key()),
+            Step::Version(r) => (r.next()?, r.key()),
+            _ => anyhow::bail!("state1 step {read} is not a read of an account"),
+        };
+        let account = match need {
+            Need::Done(Some(a)) => a,
+            Need::Done(None) => anyhow::bail!(
+                "state1 step {read}: the account is absent, it has no storage and no code"
+            ),
+            Need::Record(_) => anyhow::bail!("state1 step {read}: the account is not read yet"),
+        };
+        let at = match s {
+            Step::Read(r) => At::Base(r.base().clone()),
+            Step::Version(r) => At::Version(r.version().expect("a done read has its version")),
+            _ => unreachable!("matched above"),
+        };
+        Ok((at, key, account))
     })
 }
 
 /// New reads of storage slots (the 32-byte positions, not their hashes; the input is
-/// their concatenation) of the account that read `read` proved at the base's block
-/// (docs/state1-storage.md, *Reading*). `read` must be done and the account present (an
+/// their concatenation) of the account that read `read` proved, at the block it
+/// proved it at: the base's, or a version's (docs/state1-storage.md, *Reading*). `read` must be done and the account present (an
 /// absent one holds no storage: every slot is zero), and it stays as it was. Returns a
 /// handle (`u32` LE) per slot, in order; [`s1_next`] gives each value once done. Either
 /// every handle is made or none.
@@ -390,28 +426,30 @@ pub unsafe extern "C" fn s1s_read(read: u32, ptr: *const u8, len: usize) -> i32 
             "state1: {} bytes are not a list of 32-byte slots",
             slots.len()
         );
-        let (base, key, account) = proved(read)?;
+        let (at, key, account) = proved(read)?;
         Ok(slots
             .chunks(32)
             .flat_map(|s| {
-                keep(Step::Slot(SlotRead::new(
-                    base.clone(),
-                    key,
-                    account.clone(),
-                    B256::from_slice(s),
-                )))
+                let (account, slot) = (account.clone(), B256::from_slice(s));
+                keep(Step::Slot(match at.clone() {
+                    At::Base(b) => SlotRead::new(b, key, account, slot),
+                    At::Version(v) => SlotRead::at_version(v, key, account, slot),
+                }))
             })
             .collect())
     })())
 }
 
-/// A new read of the code of the account that read `read` proved at the base's block, as
+/// A new read of the code of the account that read `read` proved, as
 /// [`s1s_read`] takes it. Returns the handle (`u32` LE).
 #[unsafe(no_mangle)]
 pub extern "C" fn s1c_read(read: u32) -> i32 {
     finish((|| {
-        let (base, _, account) = proved(read)?;
-        Ok(keep(Step::Code(CodeRead::new(base, account))))
+        let (at, _, account) = proved(read)?;
+        Ok(keep(Step::Code(match at {
+            At::Base(b) => CodeRead::new(b, account),
+            At::Version(v) => CodeRead::on(v.chain, account),
+        })))
     })())
 }
 
