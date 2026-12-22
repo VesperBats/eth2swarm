@@ -18,6 +18,8 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 
 Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
 
+How other apps are to find these datasets: [catalog-feed.md](catalog-feed.md) (specification, nothing built).
+
 ## Departures from the plan
 
 Both from the owner's instructions in the project thread on 2026-12-06:
