@@ -1160,10 +1160,15 @@ impl View<'_> {
     }
 }
 
-/// The most slots of a contract the slice builder reads whole, about 2 GB in memory. A re-cut
-/// contract is: one that grew sixteenfold since its last cut. One that large needs its
-/// sections streamed, as `storage_huge.rs` does for the base, which is not built for slices.
-const MAX_WHOLE: usize = 10_000_000;
+/// The most slots of a contract the slice builder reads whole: about 4 GB in memory. It reads
+/// one whole in every slice at whose two ends the contract is cut differently, a merge over
+/// an earlier re-cut included. More than that has to be streamed, as `storage_huge.rs` does
+/// for the base, which is not built for slices: the builder stops with the contract's name.
+const MAX_WHOLE: u64 = 20_000_000;
+
+fn whole_fits(slots: u64) -> bool {
+    slots <= MAX_WHOLE
+}
 
 /// The storage at the view's block, for the slice builder.
 impl ethswarm_verify::state1::sslice::EndState for View<'_> {
@@ -1176,18 +1181,12 @@ impl ethswarm_verify::state1::sslice::EndState for View<'_> {
         let Some(c) = self.contract_of(account)? else {
             return Ok(vec![]);
         };
-        if bits == 0 {
-            // A contract whole, in memory: stop with its name, not by running out of memory.
-            let r = self.db.db.begin_read()?;
-            let t = r.open_table(SLOTS)?;
-            let (lo, hi) = (B256::ZERO, B256::repeat_byte(0xff));
-            let all = t.range::<&[u8; 36]>(&slot_key(c.id, &lo)..=&slot_key(c.id, &hi))?;
-            ensure!(
-                all.take(MAX_WHOLE + 1).count() <= MAX_WHOLE,
-                "storage: contract {account} holds more than {MAX_WHOLE} slots, too many to \
-                 write whole (a re-cut) from memory"
-            );
-        }
+        ensure!(
+            bits > 0 || whole_fits(c.count),
+            "storage: contract {account} holds {} slots, too many to write whole (a re-cut) \
+             from memory",
+            c.count
+        );
         Ok(self
             .range(&c, bits, prefix)?
             .into_iter()
@@ -1220,6 +1219,13 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+
+    #[test]
+    fn a_contract_read_whole_has_a_limit() {
+        assert!(whole_fits(MAX_WHOLE));
+        assert!(!whole_fits(MAX_WHOLE + 1));
+    }
+
     fn tmp(name: &str) -> Tmp {
         let p = std::env::temp_dir().join(format!("e2s-storage-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
