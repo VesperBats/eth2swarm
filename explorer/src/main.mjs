@@ -1439,10 +1439,10 @@ function tokenSection(address, seq) {
     }
     clear(body);
     if (!r) return void body.append(h('p', { class: 'muted' }, 'This release reads no contract state.'));
-    if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold (on mainnet Swarm a sixteenth of the accounts is published; a node such as Wasp holds the whole base).'));
+    if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
-    const at = ['As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'];
+    const at = ['As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance: contract storage is published for that block only, so a transfer since then does not show here.'];
     if (!shown.length) {
       const gotten = r.tokens.filter((t) => !t.missing);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
@@ -1503,7 +1503,7 @@ function ensFailure(e, what) {
 // What a lookup's answer says when there is none to show: no state, no whole base.
 function ensNoAnswer(r) {
   if (!r) return h('p', { class: 'muted' }, 'This release reads no contract state.');
-  if (r.noWholeBase) return h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this node does not hold (on mainnet Swarm a sixteenth of the accounts is published; a node such as Wasp holds the whole base).');
+  if (r.noWholeBase) return h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this node does not hold.');
   return null;
 }
 
@@ -2140,11 +2140,14 @@ const pages = {
         'Head blocks: like tx1, the index reaches the finalized block. Nothing before the index\'s first block is claimed.',
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
       ...part('State (state1)', 'an account, and an account\'s absence, against the block\'s state root.', [
-        'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
+        wholeStateInRelease()
+          ? 'Not always current: a balance is as of the newest block whose account changes the publisher has stored, a few blocks behind the head while it keeps up, and otherwise as of the older base block. The page names the block; it cannot tell whether a newer one was held back.'
+          : 'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
+        ...(wholeStateInRelease() ? ['Token balances and ENS names are as of the base block, named beside them: changes to contract storage since then are not published, so a later transfer or record change does not show.'] : []),
         (app.config.state1Sources ?? []).some((b) => b.nibble === null) && (app.config.state1Sources ?? []).some((b) => b.nibble !== null)
-          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Storage and contract code are not published yet.'
+          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block only, where the node holds them.'
           : (app.config.state1Sources ?? []).length && app.config.state1Sources.every((b) => b.nibble === null)
-            ? 'Coverage: every account at the base block. Storage and contract code are not published yet.'
+            ? 'Coverage: every account. Contract storage and code: at the base block only, where the node holds them.'
             : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
       // Only for a release that names its batches (`funding`): the mainnet config has none

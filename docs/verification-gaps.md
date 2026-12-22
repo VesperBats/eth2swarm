@@ -116,17 +116,16 @@ Verified: an account, and an account's absence, against the block's state root
 ([state1.md](state1.md)). Unlike the indexes, an absence is proven here too: a proof
 that the key is not in the trie.
 
-Not current: the explorer reads one base, at a fixed block that does not follow the
-chain, so a balance is as of that block, behind the head by as long as the base is old, and the page names the
-block. When newer versions are read ([state1-versions.md](state1-versions.md)), whether
-one was withheld will not be provable: an older one would be shown, labelled with its
-block.
+Not always current: an ETH balance is read at the newest block whose version the follower
+has stored ([state1-versions.md](state1-versions.md)), a few blocks behind the head while it
+keeps up; with no version within 8 slots of the head it is read at the base block, which does
+not follow the chain. The page names the block. Whether a newer version was withheld is not
+provable: an older one is shown, labelled with its block.
 
-Not covered yet: on mainnet Swarm the explorer reads one sixteenth of the accounts at the
-base block (one first nibble of the key); an address outside it is said to be outside, not
-absent. On a node that holds the whole base (Wasp), every account is read
-([mainnet-run.md](mainnet-run.md), *state1, whole base*). Storage
-slots and contract code are not published yet ([state-on-swarm.md](state-on-swarm.md)).
+Not covered yet: storage changes after the base block. The mainnet release reads every
+account, and every storage slot and code at the base block
+([mainnet-run.md](mainnet-run.md)), but the follower publishes account versions only, so
+token balances and ENS records stay at the base block, and the page says so.
 
 Token balances, once a release reads a whole base with storage: every account, slot and
 code a token's call reads is proved against the base block's state root, and the balance

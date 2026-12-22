@@ -50,7 +50,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | A sixteenth of the base (one first nibble of the key) | **built** | `ethswarm state1-select`, *A part of the base* in state1.md |
 | Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
-| On mainnet | **nibble 0 only**, block 26,573,507 (2026-12-06/07) | [mainnet-run.md](mainnet-run.md) |
+| On mainnet | **whole base with storage and code**, block 26,651,700, and account versions from 26,651,701 (2026-12-22); before, nibble 0 of block 26,573,507 | [mainnet-run.md](mainnet-run.md) |
 | Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
 | Storage tries and contract code | **format approved** 2026-12-11; codecs and the reader's slot and code proofs (base) built, writers and reads at a version planned: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs` |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |

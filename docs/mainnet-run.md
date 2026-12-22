@@ -9,11 +9,11 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 |---|---|
 | Owner key | `0xf234bf24d08b794704a2ef11d60ffe967a904d16` (`~/eth2swarm-mainnet/key` on the nuc, mode 600) |
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
-| lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
+| lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1943, root `0xfeb7a724…bfc6`, since 2026-12-22 (before: 1930, `0x53b26278…2c18`). The light client refuses an anchor more than 13 periods old, so a first visit needs a release with a newer one before period 1957 (2027-01-06, 04:09 Berlin) |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
 | lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` was period 3852, root `0x1271b27e…1461`, until the config dropped its funding section (2026-12-21; in a release from the next one the owner tags) (*What runs*, `e2s-gnosis-lc1`) |
-| state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
-| state1, whole base (Wasp only) | the same base, all 16 nibbles, 9,494,445 records, under a second key, `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced` (`~/wasp-full/key` on the nuc and zbox, mode 600), on Wasp (zbox, `https://zbox.tail2ab6c8.ts.net:1833`) only, with the state1 follower's versions under the same key. The release lists it before the nibble (`owners.state1` as a list, PR 169): read where the node has it, the nibble elsewhere |
+| state1 | since 2026-12-22 (config; live with the next release the owner tags): the whole base at block 26,651,700, all accounts with storage and code (9,502,712 account chunks, 71,258,446 storage and code objects), and account versions from block 26,651,701 on by `state1-follow`, both on devcon1 under a third key, `0xd942f11e5f5cb9aca57ac15a298e6d478a1cc457`; batches, units and upload state in issue 215. ETH balances are read a few blocks behind the head, token balances and ENS names at the base block (the follower publishes no storage changes) |
+| state1, before | nibble 0 of the base at block 26,573,507 (state root `0xe88861ad…6cfd`, 593,463 records) under the owner key; its batch ran out on 2026-12-21. On Wasp only, all 16 nibbles of that base under `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced`, with the nuc follower's versions. The config names neither any more (until 2026-12-22 it listed both, PR 169). Wasp also holds the base of block 26,651,700, without versions: there every balance is as of that block |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
 
 Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
@@ -28,7 +28,8 @@ Both from the owner's instructions in the project thread on 2026-12-06:
   as decision 6 of [explorer-follower-plan.md](explorer-follower-plan.md) and
   [state1.md](state1.md), *Publishing*, assume: it is the block zbox's geth had finalized
   when the dump ran (26,573,507), inside the window, and balances are as of that block.
-- **One nibble, not the whole base.** The owner asked to "upload the state1 nibble last":
+- **One nibble, not the whole base** (until 2026-12-22, when the config moved to the whole base
+  of block 26,651,700; what follows describes the time before). The owner asked to "upload the state1 nibble last":
   a sixteenth of the base (state1.md, *A part of the base*), about 0.6 M chunks at depth 22
   instead of 9.4 M at depth 25. On mainnet Swarm the app shows a balance for addresses in
   nibble 0 only; on Wasp, which holds the whole base under the second key, for every
@@ -49,7 +50,9 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | tx1 (since 2026-12-12 09:15 UTC) | `a25db92d9f512c6cdc1a0c308ddc90ece70f8259512fb7b11b303dcfbef4a972` | 21 | 9 days |
 | addr1 (since 2026-12-12 09:15 UTC) | `2fb42a43ed88c9eebce237c55870ee116222b223de6f5fa54bfaefc402e5907e` | 22 | 9 days |
 | head (since 2026-12-12 09:15 UTC) | `9950cb114cc08eae35a3da413f2d199cd4201475b4512e0ef9d7d767722c1923` | 23 | 5 days |
-| state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
+| state1 nibble 0 (ran out 2026-12-21, not replaced) | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
+| state1 whole base, block 26,651,700 (bought 2026-12-20, issue 215) | `65f1b9356df6d2bf6b325c3f2728a3c576340b89da9cb2b5ec64c6d2f405dfc1` | 27 | 45 days |
+| state1 versions from block 26,651,701 (bought 2026-12-20, issue 215) | `bc017e96aa2c55be3f21d406fd196a1246419fa8ba1a016a7d21a5a7f38b9295` | 26 | 45 days |
 | lc1 of Gnosis Chain, with the postage proofs (demo, bought 2026-12-09; permanent role, `--state ~/eth2swarm-gnosis/state`, mainnet Bee) | `3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0` | 21 | 70 days |
 
 Replaced on 2026-12-12 09:15 UTC and left to expire with what they hold (`batch-<index>.1`
