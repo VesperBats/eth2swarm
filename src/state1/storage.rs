@@ -1160,11 +1160,11 @@ impl View<'_> {
     }
 }
 
-/// The most slots of a contract the slice builder reads whole: about 4 GB in memory. It reads
+/// The most slots of a contract the slice builder reads whole: about 3 GB in memory. It reads
 /// one whole in every slice at whose two ends the contract is cut differently, a merge over
 /// an earlier re-cut included. More than that has to be streamed, as `storage_huge.rs` does
 /// for the base, which is not built for slices: the builder stops with the contract's name.
-const MAX_WHOLE: u64 = 20_000_000;
+const MAX_WHOLE: u64 = 10_000_000;
 
 fn whole_fits(slots: u64) -> bool {
     slots <= MAX_WHOLE
