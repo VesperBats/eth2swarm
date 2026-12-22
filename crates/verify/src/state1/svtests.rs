@@ -615,13 +615,24 @@ fn an_overfull_bucket_is_split_and_joined_again() {
         .collect();
     let lie = storage_chunk_record(of, &groups).unwrap();
     let acc = account(&h.states[1][&A].1);
-    let e = v
-        .slot_by_key(&A, &acc, &keys[3], &mut |id| match id == at {
+    let mut said = BTreeSet::new();
+    for k in &keys {
+        let got = v.slot_by_key(&A, &acc, k, &mut |id| match id == at {
             true => Ok(lie.clone()),
             false => h.fetch(id),
-        })
-        .unwrap_err();
-    assert!(e.is::<StorageMismatch>(), "{e:#}");
+        });
+        match got {
+            // The base's record is still the node.
+            Ok(got) => assert_eq!(got, h.states[1][&A].1.get(k).copied().unwrap_or_default()),
+            Err(e) => {
+                assert!(e.is::<StorageMismatch>(), "{e:#}");
+                said.insert(format!("{e:#}"));
+            }
+        }
+    }
+    // Refused by the stale node itself, not for want of a record.
+    let what = "is not the node its parent names";
+    assert!(said.iter().any(|e| e.contains(what)), "{said:?}");
 }
 
 #[test]
@@ -961,11 +972,15 @@ fn a_missed_recut_is_refused() {
         .collect();
     // Also one that lost its last slot: it is small.
     for end in [one_child, Slots::new()] {
-        missed_recut(&s, end);
+        let e = missed_recut(&s, end, 4);
+        assert!(e.contains("is no branch"), "{e}");
     }
+    let e = missed_recut(&s, Slots::new(), 0);
+    assert!(e.contains("with no slot"), "{e}");
 }
 
-fn missed_recut(s: &Slots, end: Slots) {
+/// The refusal of a slice that keeps a contract cut at `b` bits from `s` to `end`.
+fn missed_recut(s: &Slots, end: Slots, b: u8) -> String {
     let deltas = s
         .iter()
         .map(|(k, v)| SlotDelta {
@@ -976,8 +991,8 @@ fn missed_recut(s: &Slots, end: Slots) {
         .collect();
     let delta = ContractDelta {
         account: A,
-        start: Form::Large(4),
-        end: Form::Large(4),
+        start: Form::Large(b),
+        end: Form::Large(b),
         gone: false,
         slots: deltas,
     };
@@ -987,9 +1002,93 @@ fn missed_recut(s: &Slots, end: Slots) {
         level: 0,
         hash: &hash(S + 1),
     };
-    let state = State::from([(A, (Form::Large(4), end))]);
-    let e = contract_change(of, &delta, &At(&state), &mut |_, _| Ok(())).unwrap_err();
-    assert!(format!("{e:#}").contains("is no branch"), "{e:#}");
+    let state = State::from([(A, (Form::Large(b), end))]);
+    format!(
+        "{:#}",
+        contract_change(of, &delta, &At(&state), &mut |_, _| Ok(())).unwrap_err()
+    )
+}
+
+/// More contracts ground into one account bucket than a list's count can hold: split, by
+/// their sizes, and every record fits.
+#[test]
+fn section7_splits_a_list_longer_than_its_count() {
+    let mut accounts: Vec<B256> = (0..u16::MAX as u64 + 2)
+        .map(|i| {
+            let mut k = keccak256(i.to_be_bytes());
+            k.0[..2].copy_from_slice(&[0x77, 0x77]);
+            k.0[2] = 0x76 | (k.0[2] & 1);
+            k
+        })
+        .collect();
+    accounts.sort();
+    for cut in [Cut::Mainnet, Cut::Flat] {
+        let h = hash(S + 1);
+        let of = SliceOf {
+            chain: CHAIN,
+            cut,
+            level: 0,
+            hash: &h,
+        };
+        let mut n = 0;
+        section7(
+            of,
+            &mut || {
+                Ok(Box::new(
+                    accounts.iter().map(|a| Ok((*a, ContractChange::Gone))),
+                ))
+            },
+            &mut |_, rec| {
+                assert!(rec.len() <= 4096);
+                n += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(n > accounts.len() / 123, "{n} records");
+    }
+}
+
+/// Storage buckets ground full next to each other: the contract's own section does not fit
+/// one record a chunk, continues in parts, and every slot reads through them.
+#[test]
+fn a_contracts_section_continues_in_parts() {
+    // Dense enough that every node above a cut at 12 bits is a branch.
+    let s0 = slots(0, 6000, 3);
+    let mut keys = Vec::new();
+    for low in 0..4u8 {
+        let mut near = B256::repeat_byte(0x5c);
+        near.0[1] = low << 4 | 0x0c;
+        keys.extend(keys_under(&near, 12, 40, low as u64 + 1));
+    }
+    let s1 = with(s0.clone(), |s| {
+        for (i, k) in keys.iter().enumerate() {
+            s.insert(*k, U256::MAX - U256::from(i as u64));
+        }
+    });
+    let mut h = History::new(
+        Cut::Mainnet,
+        one(
+            A,
+            vec![(Form::Large(12), s0), (Form::Large(12), s1.clone())],
+        ),
+    );
+    let v = h.version(S + 1, &[0]);
+    let Some(ContractChange::Large { m, .. }) = entry(&h, 0, S + 1, A) else {
+        panic!("sections")
+    };
+    let parts = (0..m[0])
+        .filter(|i| {
+            let id = id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, *i, 1);
+            h.records.contains_key(&id)
+        })
+        .count();
+    assert!(parts > 0, "no chunk of section 0 in parts, m {}", m[0]);
+    let acc = account(&s1);
+    for k in keys.iter().chain(s1.keys().step_by(97)) {
+        let got = v.slot_by_key(&A, &acc, k, &mut |id| h.fetch(id)).unwrap();
+        assert_eq!(got, s1[k]);
+    }
 }
 
 /// Runs a slot read step by step over the records, fetching the wave ahead. Returns the
