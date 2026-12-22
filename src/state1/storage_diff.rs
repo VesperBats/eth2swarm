@@ -140,19 +140,12 @@ fn next_form(
         .checked_sub(gone)
         .with_context(|| format!("state1 storage: contract {key} loses more than it holds"))?;
     let cand = bits_for(bytes) as u8;
-    let mut collapsed = false;
-    let depth = row.b.div_ceil(4);
-    'slots: for (k, (s, e)) in slots {
-        if s.is_zero() == e.is_zero() {
-            continue;
-        }
-        for t in 0..depth {
-            if !after.branch_or_none(&c, t, k)? {
-                collapsed = true;
-                break 'slots;
-            }
-        }
-    }
+    // The nodes above the cut on the paths of the slots that came or went.
+    let moved = slots
+        .iter()
+        .filter(|(_, (s, e))| s.is_zero() != e.is_zero())
+        .map(|(k, _)| k);
+    let collapsed = !after.branches_above(&c, row.b.div_ceil(4), moved)?;
     if collapsed || cand + 4 <= row.b {
         if bytes <= SMALL_BYTES {
             return Ok(None);

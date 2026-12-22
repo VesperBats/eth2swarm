@@ -7,8 +7,10 @@
 use super::follow::{Follower, Header, Out, Source};
 use super::follow_tests::{MemCopy, Records};
 use super::storage::{Changes, ContractChange, Store};
+use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
 use super::storage_diff::block_diff;
+use super::storage_replay::{Fetched, Hook};
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
 use super::work::Edit;
@@ -275,8 +277,8 @@ impl Setup {
         let base: State = [
             (0, slots(0, 5, 1)),
             (1, slots(0, 25, 2)),
-            (2, slots(0, 900, 3)),
-            (4, slots(0, 400, 4)),
+            (2, slots(0, 300, 3)),
+            (4, slots(0, 150, 4)),
             (5, Slots::new()),
         ]
         .into();
@@ -354,6 +356,38 @@ impl Setup {
         }
     }
 
+    /// Runs the backfill's own steps over the chain's blocks up to `to`, with a stop after
+    /// each 20th block's commit, before its slices are made.
+    fn backfill(&mut self, store: &Store, side: &mut StorageSlices, to: u64) {
+        let mut stops = 0;
+        loop {
+            let mut hook = Slices::start(store, side, (CHAIN, S), to, &mut self.out).unwrap();
+            let from = store.block().unwrap().unwrap();
+            if from == to {
+                break;
+            }
+            for b in &self.chain.blocks[(from - S) as usize..(to - S) as usize] {
+                let h = &b.header;
+                let block = Fetched {
+                    number: h.number,
+                    hash: h.hash,
+                    parent: h.parent,
+                    changes: b.storage.clone(),
+                    codes: b.codes.clone(),
+                };
+                let mut layer = store.view(&[]).apply(&block.changes).unwrap();
+                hook.before(&store.view(&[]), &mut layer, &block).unwrap();
+                store.commit_block(&layer, h.number, h.hash).unwrap();
+                if h.number.is_multiple_of(20) {
+                    stops += 1;
+                    break;
+                }
+                hook.after(store, &block).unwrap();
+            }
+        }
+        assert!(stops > 1);
+    }
+
     fn run(&mut self, f: &mut Follower<MemCopy>) {
         while f.step(&mut self.chain, &mut self.out).unwrap() {}
     }
@@ -377,7 +411,7 @@ impl Setup {
                 continue;
             };
             let some = s.keys().step_by(s.len() / 9 + 1).copied();
-            for p in some.chain([0, 7, 24, 30, 399, 899, 5000]) {
+            for p in some.chain([0, 7, 24, 30, 149, 299, 5000]) {
                 let want = s
                     .get(&p)
                     .map_or(U256::ZERO, |v| U256::from_be_slice(&word(p, *v)));
@@ -413,7 +447,7 @@ fn evolve(before: &State, n: u64) -> State {
     if n == 40 {
         c.retain(|p, _| *p < 12);
     }
-    c.insert(n * 7 % 900, n);
+    c.insert(n * 7 % 300, n);
     c.insert(5000 + n, n);
     // Created at 10, gone at 50, created again at 100; it holds slots from its second block.
     match n {
@@ -433,11 +467,11 @@ fn evolve(before: &State, n: u64) -> State {
     if n == 90 {
         s.get_mut(&4).unwrap().clear();
     } else if n < 90 {
-        s.get_mut(&4).unwrap().insert(n % 400, n);
+        s.get_mut(&4).unwrap().insert(n % 150, n);
     }
     // Untouched for long, then a lot at once.
     if n == 77 {
-        s.get_mut(&5).unwrap().extend(slots(0, 700, n));
+        s.get_mut(&5).unwrap().extend(slots(0, 250, n));
     }
     s
 }
@@ -486,28 +520,16 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     // bytes under one identifier), the same database, the same forms.
     let other = store(&t.dir.join("b.redb"), &t.chain.base);
     let mut side = t.side("backfill");
-    let out = &mut t.out;
-    let sent = out.0.len();
-    for b in &t.chain.blocks[..200] {
-        let h = &b.header;
-        let mut layer = other.view(&[]).apply(&b.storage).unwrap();
-        let diff = block_diff(&other.view(&[]), &mut layer, &b.storage).unwrap();
-        side.keep(h.number, &diff).unwrap();
-        other.commit_block(&layer, h.number, h.hash).unwrap();
-        side.finalize(
-            Cut::Mainnet,
-            h.number,
-            h.hash,
-            None,
-            |_| true,
-            &other.view(&[]),
-            &mut |id, rec| out.put(id, rec),
-            || Ok(()),
-        )
-        .unwrap();
+    let sent = t.out.0.len();
+    t.backfill(&other, &mut side, S + 200);
+    assert_eq!(t.out.0.len(), sent, "no slice the follower did not write");
+    // Of the follower's slices, those in the cover of the last block.
+    let ours = t.side("slices").stored();
+    let stored = side.stored();
+    assert!(!stored.is_empty());
+    for (at, slice) in &stored {
+        assert_eq!(ours.get(at), Some(slice), "slice {at:?}");
     }
-    assert_eq!(out.0.len(), sent, "no slice the follower did not write");
-    assert_eq!(side.stored(), t.side("slices").stored());
     let ours = t.chain.tries.as_ref().unwrap().store();
     for i in 0..8 {
         assert_eq!(
@@ -546,26 +568,9 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
 
     let mut side = t.side("slices");
     let other = store(&t.dir.join("b.redb"), &t.chain.base);
-    for b in &t.chain.blocks[..100] {
-        let h = &b.header;
-        let mut layer = other.view(&[]).apply(&b.storage).unwrap();
-        let diff = block_diff(&other.view(&[]), &mut layer, &b.storage).unwrap();
-        side.keep(h.number, &diff).unwrap();
-        other.commit_block(&layer, h.number, h.hash).unwrap();
-        let out = &mut t.out;
-        let to = S + 100;
-        side.finalize(
-            Cut::Mainnet,
-            h.number,
-            h.hash,
-            None,
-            |level| super::storage_backfill::in_cover(level, h.number, S, to),
-            &other.view(&[]),
-            &mut |id, rec| out.put(id, rec),
-            || Ok(()),
-        )
-        .unwrap();
-    }
+    // In two runs, the second to a later block.
+    t.backfill(&other, &mut side, S + 63);
+    t.backfill(&other, &mut side, S + 100);
     // Block 164 over base 64: the slices to 128, 160 and 164.
     assert_eq!(
         side.stored().into_keys().collect::<Vec<_>>(),
@@ -595,16 +600,16 @@ fn a_contracts_cut_follows_its_size_and_its_shape() {
     let mut n = S;
     let mut recuts = 0;
     let steps: Vec<(u64, u64)> = [
-        (900, 2600),
-        (2600, 9000),
-        (9000, 12_000),
-        (12_000, 9000),
-        (9000, 500),
-        (500, 20),
+        (300, 1500),
+        (1500, 6000),
+        (6000, 400),
+        (400, 20),
         (20, 10),
-        (10, 700),
-        (700, 0),
+        (10, 500),
+        (500, 0),
         (0, 40),
+        (40, 2000),
+        (2000, 10),
     ]
     .into();
     for (from, to) in steps {

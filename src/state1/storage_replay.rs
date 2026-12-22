@@ -420,7 +420,7 @@ pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -
 pub struct Fetched {
     pub number: u64,
     pub hash: B256,
-    parent: B256,
+    pub parent: B256,
     pub changes: Changes,
     pub codes: Vec<(B256, Vec<u8>)>,
 }

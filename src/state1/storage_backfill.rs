@@ -34,7 +34,7 @@ pub(super) fn in_cover(level: u8, n: u64, base: u64, to: u64) -> bool {
     above > to || !fits(above, base, level + 1)
 }
 
-struct Slices<'a> {
+pub(super) struct Slices<'a> {
     side: &'a mut StorageSlices,
     out: &'a mut dyn Out,
     chain: u64,
@@ -43,7 +43,36 @@ struct Slices<'a> {
     codes: HashSet<B256>,
 }
 
-impl Slices<'_> {
+impl<'a> Slices<'a> {
+    /// The hook of a replay of `store` to block `to`, which goes on where the two stopped.
+    /// Must run on a thread that may block (`out` waits for its sink).
+    pub(super) fn start(
+        store: &Store,
+        side: &'a mut StorageSlices,
+        (chain, base): (u64, u64),
+        to: u64,
+        out: &'a mut dyn Out,
+    ) -> Result<Self> {
+        let (at, hash) = store.at()?.context("the storage has no block")?;
+        let (merged, _) = side.merged();
+        ensure!(
+            at <= merged + 1 && merged <= to,
+            "the storage database is at block {at}, its slices at {merged}, --to is {to}"
+        );
+        let mut hook = Self {
+            side,
+            out,
+            chain,
+            base,
+            to,
+            codes: HashSet::new(),
+        };
+        if at == merged + 1 {
+            hook.finalize(store, at, hash)?;
+        }
+        Ok(hook)
+    }
+
     /// The slices that end at block `n`, which the database is at.
     fn finalize(&mut self, store: &Store, n: u64, hash: B256) -> Result<()> {
         let (base, to) = (self.base, self.to);
@@ -128,23 +157,7 @@ pub fn run(
         store.meta("forms")? == Some(base),
         "the contracts' forms were listed at another block than the base {base}"
     );
-    let (at, hash) = store.at()?.context("the storage has no block")?;
-    let (merged, _) = side.merged();
-    ensure!(
-        at <= merged + 1 && merged <= to,
-        "the storage database is at block {at}, its slices at {merged}, --to is {to}"
-    );
-    let mut hook = Slices {
-        side,
-        out,
-        chain,
-        base,
-        to,
-        codes: HashSet::new(),
-    };
-    if at == merged + 1 {
-        hook.finalize(store, at, hash)?;
-    }
+    let mut hook = Slices::start(store, side, (chain, base), to, out)?;
     let left = hours - started.elapsed().as_secs_f64() / 3600.0;
     rt.block_on(replay_with(store, erigon, to, left, ahead, true, &mut hook))
 }

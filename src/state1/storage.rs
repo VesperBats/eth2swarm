@@ -849,12 +849,40 @@ impl View<'_> {
         Ok(combine(ch))
     }
 
-    /// Whether the node at `depth` on the path of slot key `k` is a branch, or not there.
-    pub fn branch_or_none(&self, c: &Contract, depth: u8, k: &B256) -> Result<bool> {
-        Ok(matches!(
-            self.node(c, depth, prefix_of(k, depth))?,
-            None | Some(Sub::Branch(_))
-        ))
+    /// Whether the node at `depth` and position `prefix` is a branch; `None`: not there.
+    /// Where no subtree is cached the keys tell, and nothing is hashed: the slots of a
+    /// branch at `depth` part at that nibble, so the first and the last of them do.
+    fn is_branch(&self, c: &Contract, depth: u8, prefix: u32) -> Result<Option<bool>> {
+        if c.depth > 0 && depth <= c.depth {
+            let node = self.node(c, depth, prefix)?;
+            return Ok(node.map(|s| matches!(s, Sub::Branch(_))));
+        }
+        let slots = self.range(c, 4 * depth as u32, prefix)?;
+        let nibble = |k: &B256| nibbles(k)[depth as usize];
+        Ok(match (slots.first(), slots.last()) {
+            (Some((a, _)), Some((z, _))) => Some(nibble(a) != nibble(z)),
+            _ => None,
+        })
+    }
+
+    /// Whether each node above `depth` on the paths of these slot keys is a branch, or not
+    /// there. A node many paths share is looked at once.
+    pub fn branches_above<'k>(
+        &self,
+        c: &Contract,
+        depth: u8,
+        keys: impl Iterator<Item = &'k B256>,
+    ) -> Result<bool> {
+        let keys: Vec<&B256> = keys.collect();
+        for t in 0..depth {
+            let at: BTreeSet<u32> = keys.iter().map(|k| prefix_of(k, t)).collect();
+            for p in at {
+                if self.is_branch(c, t, p)? == Some(false) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The cut the rule gives a contract of `bytes` of slot entries, more than a small
@@ -866,10 +894,10 @@ impl View<'_> {
         for depth in 0..cand.div_ceil(4) {
             let mut next = Vec::new();
             for p in level {
-                match self.node(c, depth, p)? {
+                match self.is_branch(c, depth, p)? {
                     None => {}
-                    Some(Sub::Branch(_)) => next.extend((0..16).map(|i| (p << 4) | i)),
-                    Some(_) => return row(cand.min(4 * depth)),
+                    Some(true) => next.extend((0..16).map(|i| (p << 4) | i)),
+                    Some(false) => return row(cand.min(4 * depth)),
                 }
             }
             level = next;
