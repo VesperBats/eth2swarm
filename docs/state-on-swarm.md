@@ -588,7 +588,8 @@ figures are for 32 blocks: the distinct changed accounts are about 52 % of the p
 changes summed, the new trie nodes 57 %. Assuming slices shrink to about half at 32
 blocks, a fifth at one day and a twentieth at a generation, the merges add about 3.3
 times the leaves. With every block's own slice uploaded first, the total is **about
-2.6 M chunks a day**, 30 a second. [state1-versions.md](state1-versions.md) (2026-12-07)
+2.6 M chunks a day**, 30 a second (measured on 2026-12-22: about 3.0 M or more,
+[state1-storage.md](state1-storage.md), *Cost*). [state1-versions.md](state1-versions.md) (2026-12-07)
 computes the same rule with measured slice sizes: about 3.4 times the leaves for the
 account trie, 4.0 with storage. The base adds 45–55 M chunks once per generation, in
 a burst (see *Handover*). Only the cover is live, so old slices expire, in postage
@@ -616,7 +617,7 @@ not split.
 |---|---|---|
 | Verified against | state root | state root |
 | Base snapshot | 0.76 B chunks, 18 % of Swarm | about 45–55 M chunks, a little over 1 % |
-| Upload | 24.7 M chunks a day (per epoch) | about 2.6 M chunks a day (per block) |
+| Upload | 24.7 M chunks a day (per epoch) | about 2.6 M chunks a day (per block); measured 3.0 M or more |
 | Stored over time | grows with every published root that is kept | one base plus the live slices; the rest expires |
 | Account read, cold | about 5 fetches, one after another | about 30 chunks in 2 round trips |
 | ERC-20 balance, cold | about 8 fetches, one after another | about 60 chunks in 3 round trips |

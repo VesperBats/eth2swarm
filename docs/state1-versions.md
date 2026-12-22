@@ -44,7 +44,9 @@ it, and prices storage tries and code alongside.
   1,220 to 2,010 a month**. The spread is the base (47 to 54 M chunks), which falls either
   side of a batch depth; a sink that stamps one base on two batches would bring the upper
   end to about 590. It writes about 2.6 M chunks a day, 30 a second, which one node holds at
-  the measured 108 a second.
+  the measured 108 a second. (Measured on mainnet blocks on 2026-12-22, with merges up to
+  level 9 only: about 3.0 M a day, state1-storage.md, *Cost*. The full-state figures here and
+  under *Cost* are not recomputed for it, so they are lower bounds.)
 - **One batch for everything, 14 days** (the coordinator's model, with a new base every
   14 days): at 90 % fill accounts 173 xBZZ (depth 25), full state 692 (depth 27), as the
   coordinator estimated; at the half-full default 346 and 1,383. It keeps everything
