@@ -57,7 +57,7 @@ impl<'a> Slices<'a> {
         let (at, hash) = store.at()?.context("the storage has no block")?;
         let (merged, _) = side.merged();
         ensure!(
-            at <= merged + 1 && merged <= to,
+            at <= merged + 1 && merged <= to && at <= to,
             "the storage database is at block {at}, its slices at {merged}, --to is {to}"
         );
         // An earlier run to a later block wrote that block's cover, not this one's.

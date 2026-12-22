@@ -359,14 +359,19 @@ impl Setup {
     /// Runs the backfill's own steps over the chain's blocks up to `to`, with a stop after
     /// each 20th block's commit, before its slices are made.
     fn backfill(&mut self, store: &Store, side: &mut StorageSlices, to: u64) {
+        self.backfill_until(store, side, to, to);
+    }
+
+    /// [`Self::backfill`], left at block `end` for good.
+    fn backfill_until(&mut self, store: &Store, side: &mut StorageSlices, to: u64, end: u64) {
         let mut stops = 0;
         loop {
             let mut hook = Slices::start(store, side, (CHAIN, S), to, &mut self.out).unwrap();
             let from = store.block().unwrap().unwrap();
-            if from == to {
+            if from == end {
                 break;
             }
-            for b in &self.chain.blocks[(from - S) as usize..(to - S) as usize] {
+            for b in &self.chain.blocks[(from - S) as usize..(end - S) as usize] {
                 let h = &b.header;
                 let block = Fetched {
                     number: h.number,
@@ -564,6 +569,22 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
         format!("{e:#}").contains("the storage slices are at block 64"),
         "{e:#}"
     );
+    let copy = early.copy;
+
+    // Nor over slices of a backfill to a later block, left here: that one's cover holds
+    // block 160's slice in another. A backfill to here refuses to go on from them too.
+    let mut late = t.side("late");
+    let other = store(&t.dir.join("late.redb"), &t.chain.base);
+    t.backfill_until(&other, &mut late, S + 150, S + 100);
+    let e = Slices::start(&other, &mut late, (CHAIN, S), S + 100, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(
+        e.contains("level 5 that ends at block 160 was left out"),
+        "{e}"
+    );
+    let mut early = Follower::open(&dir, copy, Some(late), &mut t.out).unwrap();
+    let e = early.step(&mut t.chain, &mut t.out).unwrap_err();
+    assert!(format!("{e:#}").contains("has no storage"), "{e:#}");
     let copy = early.copy;
 
     let mut side = t.side("slices");

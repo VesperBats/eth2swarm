@@ -657,6 +657,7 @@ impl<C: WorkCopy> Follower<C> {
         let Some(side) = &mut self.storage else {
             return Ok(());
         };
+        // Where the slices stood before this block's.
         let (merged, merged_hash) = side.merged();
         if merged == n && merged_hash.is_none_or(|h| h == hash) {
             if self
@@ -702,7 +703,8 @@ impl<C: WorkCopy> Follower<C> {
                 ensure!(
                     s.m7.is_some() || !in_cover(*level, *last, self.copy.base(), n),
                     "state1 follow: the slice of level {level} that ends at block {last} has \
-                     no storage: the backfill did not end at block {n}"
+                     no storage: the backfill that reached block {merged} was run to a later \
+                     one"
                 );
             }
         }

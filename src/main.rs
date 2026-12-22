@@ -1766,7 +1766,9 @@ async fn main() -> Result<()> {
             // published again without a new backfill.
             anyhow::ensure!(
                 storage_slices.is_some() || store.meta("forms")?.is_none(),
-                "the storage in {} publishes storage: --storage-slices is missing",
+                "the storage in {} lists the contracts' forms, as state1-storage-backfill \
+                 leaves it: --storage-slices is missing (to follow accounts only, take a copy \
+                 without them)",
                 storage.display()
             );
             let tries = match storage_slices {

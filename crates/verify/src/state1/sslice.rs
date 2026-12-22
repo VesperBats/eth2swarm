@@ -8,7 +8,8 @@
 //! ([`EndState`]). So a merge writes byte for byte what a build from every block would.
 //!
 //! What a contract's entry is:
-//! - Its account is gone at the end: form 3.
+//! - Its account was removed with its slots in the slice, and it holds none at the end: form
+//!   3. The one thing not read off the two states: the caller says it ([`ContractDelta::gone`]).
 //! - Small at the end: form 0, the changed slots, when it was small with at least one slot
 //!   at the start and the changes take at most [`SMALL_BYTES`]; otherwise form 2, every slot.
 //! - Large at the end with another form or other bucket bits at the start (a re-cut): form 1,
@@ -65,7 +66,8 @@ pub struct ContractDelta {
     pub account: B256,
     pub start: Form,
     pub end: Form,
-    /// Whether the account does not exist at the end.
+    /// Whether the account was removed with its slots in the slice, and holds none at the end
+    /// (it may exist again).
     pub gone: bool,
     pub slots: Vec<SlotDelta>,
 }

@@ -393,7 +393,8 @@ As built (`state1-follow --storage-slices <dir>`): the blocks' storage diffs hol
 changed contract's form and changed slots before and after the block, so a slice's storage
 part is made from its blocks' diffs and the storage at its last block, and a sidecar is a
 diff over the slice's range (`src/state1/storage_slices.rs`). Form 3 (gone) is written for a
-contract whose account was removed in the slice and that holds no slot at its end. The codes a
+contract that holds no slot at the slice's end if one of its blocks removed the account
+while it held slots, and left it none at the block's end. The codes a
 block brings are stored before its version; a code of over 4,088 bytes with its chunks.
 
 ### The slices written before storage

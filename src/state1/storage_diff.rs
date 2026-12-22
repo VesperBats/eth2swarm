@@ -33,9 +33,9 @@ use std::path::{Path, PathBuf};
 pub struct ContractDiff {
     pub start: Form,
     pub end: Form,
-    /// The account was removed in one of the blocks. It may hold slots again at the end: the
-    /// slice's writer looks (`storage_slices.rs`), so that the flag is the same however the
-    /// blocks are grouped.
+    /// One of the blocks removed the account with the slots it held, and left it none. It may
+    /// hold slots again at the end: the slice's writer looks (`storage_slices.rs`), so that
+    /// the flag is the same however the blocks are grouped.
     pub gone: bool,
     /// The slots that differ: their values before and after.
     pub slots: BTreeMap<B256, (U256, U256)>,
