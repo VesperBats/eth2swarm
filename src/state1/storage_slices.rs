@@ -14,6 +14,7 @@
 use super::follow::{HEAD_LEVELS, fits, read_at};
 use super::storage_backfill::in_cover;
 use super::storage_diff::{self as sd, ContractDiff, DiffFile, StorageDiff, Stream};
+use crate::addr::export::DirLock;
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
@@ -59,6 +60,7 @@ pub struct StorageSlices {
     state: State,
     /// The last finalized blocks' diffs, oldest first, at most `2^HEAD_LEVELS`.
     window: VecDeque<(u64, StorageDiff)>,
+    _lock: DirLock,
 }
 
 /// The highest level whose slice ends at `n` after the base `s`.
@@ -72,6 +74,7 @@ impl StorageSlices {
         for d in ["diffs", "sidecars"] {
             std::fs::create_dir_all(dir.join(d))?;
         }
+        let lock = DirLock::acquire(dir, "slices.lock", "state1-follow or backfill")?;
         let path = dir.join("slices.json");
         let state: State = match std::fs::read(&path) {
             Ok(b) => {
@@ -102,6 +105,7 @@ impl StorageSlices {
             dir: dir.to_path_buf(),
             state,
             window,
+            _lock: lock,
         };
         s.prune()?;
         Ok(s)

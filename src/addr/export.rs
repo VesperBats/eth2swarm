@@ -92,10 +92,10 @@ const FORMATS: [u32; 3] = [1, 2, 3];
 const SAVE_EVERY: u64 = 2048;
 
 /// An exclusive lock on `dir/name`, held while the value lives.
-struct DirLock(#[allow(dead_code)] File);
+pub(crate) struct DirLock(#[allow(dead_code)] File);
 
 impl DirLock {
-    fn acquire(dir: &Path, name: &str, who: &str) -> Result<Self> {
+    pub(crate) fn acquire(dir: &Path, name: &str, who: &str) -> Result<Self> {
         let path = dir.join(name);
         let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         f.try_lock()

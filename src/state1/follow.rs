@@ -218,7 +218,7 @@ pub struct Follower<C: WorkCopy> {
     pub state: FollowState,
     /// The storage side, if this follower publishes storage: its slices, and the storage
     /// diffs of the blocks in `head`.
-    storage: Option<StorageSlices>,
+    pub(super) storage: Option<StorageSlices>,
     storage_head: Vec<StorageDiff>,
     /// The codes stored in this run: many contracts share one.
     codes: std::collections::HashSet<B256>,

@@ -500,6 +500,9 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
         t.check(S + n);
     }
     // A stop, and one more between the storage database's commit and the working copy's.
+    // One process at a time works in the slices' directory.
+    assert!(StorageSlices::open(&t.dir.join("slices"), CHAIN, S).is_err());
+    drop(f.storage);
     let copy = f.copy;
     let next = t.chain.blocks[60].header.clone();
     assert_eq!(next.number, copy.block.0 + 1);
@@ -529,6 +532,7 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     t.backfill(&other, &mut side, S + 200);
     assert_eq!(t.out.0.len(), sent, "no slice the follower did not write");
     // Of the follower's slices, those in the cover of the last block.
+    drop(f.storage);
     let ours = t.side("slices").stored();
     let stored = side.stored();
     assert!(!stored.is_empty());

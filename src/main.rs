@@ -1428,7 +1428,16 @@ async fn main() -> Result<()> {
             let chain = 1;
             std::fs::create_dir_all(&slices)?;
             anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
-            // One run per directory and database (redb locks its own file).
+            let erigon = chain::http_provider(erigon, rpc_timeout)?.erased();
+            // A block that is reorganized away would stay in the only copy of the database.
+            let last = erigon
+                .get_block(alloy::eips::BlockId::finalized())
+                .await?
+                .context("Erigon names no finalized block")?
+                .header
+                .number;
+            anyhow::ensure!(to <= last, "--to {to} is not final yet: the last is {last}");
+            // One run per directory and database (redb locks its own file, the slices theirs).
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             // A full repair is a step of its own, as in state1-storage-stage.
             if store.repaired() {
@@ -1442,7 +1451,6 @@ async fn main() -> Result<()> {
                 .and_then(|s| s.trim().parse().ok());
             let log = addr::export::ExportLog::open(&out.join("state1"), &meta, resume)?;
             let sink = sink::Sink::dir(log, key.clone());
-            let erigon = chain::http_provider(erigon, rpc_timeout)?.erased();
             let rt = tokio::runtime::Handle::current();
             let done = tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt.clone(), sink, &slices);
@@ -1502,6 +1510,13 @@ async fn main() -> Result<()> {
             };
             let before = "this run ends before the check";
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // Its replay does not keep the forms, which storage slices are cut by.
+            anyhow::ensure!(
+                store.meta("forms")?.is_none(),
+                "{} lists the contracts' forms (state1-storage-backfill or state1-follow \
+                 works on it): only those two can move it on",
+                db.display()
+            );
             // At the replay's end already, without a repair first: this run is the check's.
             let check_run = store.block()? == Some(to) && !store.repaired();
             // Only after a repair: it saves the allocator state, so the next open is quick
