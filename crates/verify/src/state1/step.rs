@@ -302,12 +302,13 @@ impl VersionRead {
             .fed
             .records
             .get(&id)
-            .and_then(|p| super::versions::decode_any_version(p).ok().map(|(v, _)| v))
+            .and_then(|p| super::versions::decode_any_version(p).ok())
         {
-            Some(version) => super::vread::OpenVersion {
+            Some((version, m7)) => super::vread::OpenVersion {
                 chain: self.chain,
                 state_root: self.state_root,
                 version,
+                m7,
             }
             .wave(&self.key),
             None => vec![id],

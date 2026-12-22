@@ -123,8 +123,8 @@ below, this section holds:
     this rule can rebuild a slice with another `m`, so a dataset written before it starts
     anew (no head slice was published on mainnet before it). Storage slices
     (docs/state1-storage.md, section 7 and the contract sections) use section 0's
-    placement rule and `m` search; they take this rule, kind 47 included, when their
-    writer lands, and that document is changed with it.
+    placement rule and `m` search, and this rule, kind 47 included
+    (state1-storage.md, *Chunk parts*).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:

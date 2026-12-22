@@ -414,7 +414,15 @@ pub const MAX_PARTS: usize = 1023;
 /// every later part holding at least one. `None`: more than [`MAX_PARTS`] parts, or a group
 /// larger than a record's room (which no writer makes: `chunk_records` refuses it first).
 pub fn chunk_split(sizes: &[usize]) -> Option<Vec<usize>> {
-    let room = MAX_RECORD - crate::format::HEADER_LEN;
+    chunk_split_in(sizes, CHUNK_ROOM)
+}
+
+/// The bytes a kind-36 chunk holds for its groups: a record less the header.
+pub const CHUNK_ROOM: usize = MAX_RECORD - crate::format::HEADER_LEN;
+
+/// [`chunk_split`] for chunks whose records hold `room` bytes of groups (one less in the
+/// storage sections, `storage::STORAGE_CHUNK_ROOM`).
+pub fn chunk_split_in(sizes: &[usize], room: usize) -> Option<Vec<usize>> {
     if sizes.iter().sum::<usize>() <= room {
         return Some(vec![sizes.len()]);
     }
