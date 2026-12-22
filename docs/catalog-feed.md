@@ -155,8 +155,16 @@ UTF-8 JSON, at most 64 KiB. An example with the coordinates of `webapp-v0.4.0`
 | `batches` | optional: the permanent batches, for whoever wants to check them on Gnosis Chain or top them up |
 
 A dataset may have several entries: blocks1 in segments (an ended part and a live one), or an
-old and a new state1 base. For a block `n`, a reader takes the entries whose range holds `n`,
-`live` before `ended` before `retiring`; for state, the `live` entry with the newest `base`.
+old and a new state1 base. Which one a reader takes, `live` before `ended` before `retiring`
+where several fit:
+
+- **a block `n`** (blocks1): the entry whose range holds `n`;
+- **a transaction hash** (tx1): one entry after the other; it is missing only when all miss;
+- **an address** (addr1): all entries, their results joined and each transaction kept once
+  ([explorer-live.md](explorer-live.md), *What the app changes*);
+- **state at block `n`** (state1): the entry with the newest `base` at or below `n`; for the
+  newest state, the `live` entry with the newest `base`.
+
 Where an entry and the dataset's own origin record disagree, the origin record counts.
 
 An entry whose data has run out is removed; earlier feed updates keep the history for as
@@ -197,7 +205,8 @@ checked on Gnosis Chain; that a dataset's data is really on the batches named ca
    manifest and the file against its address. With one's own Bee node, `/bzz` does that.
 2. Refuse an update older than the newest seen before: keep that index (through `/bzz`, its
    `updated`) and the file. A node that withholds a newer update cannot be told from there
-   being none.
+   being none. The index belongs to one feed (owner and topic): one reached through `movedTo`
+   starts at 0 again.
 3. Refuse another `schema` or a file that does not parse; ignore unknown fields.
 4. If no update can be read, go on with the kept file, else with a copy shipped in the app.
 5. Read it again once a day, and when a dataset's records are not found.
@@ -215,7 +224,8 @@ There are three, each with its own job:
 New optional fields and new dataset names do not change the catalog's version. A new major
 version is a new feed (`eth2swarm-catalog/2`); the old one is kept up for a while beside it,
 and its last update names the new one in `movedTo`. A reader follows `movedTo` only to a
-topic whose version it knows, and only one step, so a planned change of key works the same
+topic whose version it knows, and only one step, so while an old feed is kept up, its newest
+update names the current feed, not one replaced since. A planned change of key works the same
 way. For a stolen key it does not help (the thief can write `movedTo` too): the ENS name is
 pointed at a new feed, and apps ship the new owner.
 
@@ -236,7 +246,9 @@ the same index would split the readers (`publish` in `src/site_publish.rs`, whic
 reason writes a feed only on a test stack).
 
 An update is a handful of chunks. The feed has an immutable batch of its own, which outlives
-every dataset's: when it runs out, all apps lose the way in. The batch is proposed to and
+every dataset's: when it runs out, all apps lose the way in. A reader without a saved index
+starts at update 0, so the batch is topped up, or every update from 0 on is stamped again on
+its successor before it runs out. The batch is proposed to and
 bought by the owner (`.claude/agent/postage.md`).
 
 A test stack (Wasp, bee-factory) has a catalog under another key, never this one.
