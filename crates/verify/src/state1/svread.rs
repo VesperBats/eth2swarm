@@ -492,7 +492,9 @@ impl OpenVersion {
         joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<StorageChunk> {
         let i = chunk_of(want, m, contract_group_bits(b, t)?);
-        // A record that is not there (or, in a step, not fed yet) stays as `fetch` says it.
+        // A record that is not there (or, in a step, not fed yet) stays as `fetch` says it:
+        // only the caller can tell the two apart. One that no node has puts the entry in
+        // doubt too, since a wrong `m` can name a chunk that was never written.
         let mut unfetched = false;
         read_storage_chunk(
             &mut |id| fetch(id).inspect_err(|_| unfetched = true),
@@ -649,12 +651,17 @@ impl OpenVersion {
                 NodeRef::Hash(h) => h,
             };
             let mut found = None;
+            let mut from = 0;
             for (i, (src, _)) in cands.iter().enumerate() {
                 found = self.held_at(account, src, i, &k, top.len(), at, &mut held, fetch)?;
                 if found.is_some() {
+                    from = i;
                     break;
                 }
             }
+            // An older source's record that is not the node may be an honest one that a newer
+            // source's mask should have replaced.
+            let blame = |e: anyhow::Error| if from > 0 { joint(e) } else { e };
             match found {
                 // Which masks were wrong, nothing says.
                 None => {
@@ -672,18 +679,20 @@ impl OpenVersion {
                         !ext || nibbles(&slots[0].0)[at] != nibbles(&slots[slots.len() - 1].0)[at],
                         "state1: an extension to a storage node that is not a branch"
                     );
-                    ensure!(
-                        hashed(subtree_rlp(&leaves(&slots)?, at)?.as_deref())? == expect,
-                        "state1: storage node record's slots do not rebuild the node its \
-                         parent names"
-                    );
+                    if hashed(subtree_rlp(&leaves(&slots)?, at)?.as_deref())? != expect {
+                        return Err(blame(anyhow!(
+                            "state1: storage node record's slots do not rebuild the node its \
+                             parent names"
+                        )));
+                    }
                     return Ok(lookup(&slots, key));
                 }
                 Some(Held::Node(n, _)) => {
-                    ensure!(
-                        keccak256(&n) == expect,
-                        "state1: storage node record is not the node its parent names"
-                    );
+                    if keccak256(&n) != expect {
+                        return Err(blame(anyhow!(
+                            "state1: storage node record is not the node its parent names"
+                        )));
+                    }
                     (node, d, below_extension) = (n, at, ext);
                 }
             }
