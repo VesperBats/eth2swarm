@@ -480,7 +480,7 @@ export class State1 {
     const asked = this.#asked(slots);
     return this.#accountAt(address, header, 'storageAt', async (read, { block, account }, fetched) => {
       const has = this.e2s._call([], () => this.#x().s1v_storage(read))[0] === 1;
-      if (!has && account.storageRoot.toLowerCase() !== EMPTY_ROOT) {
+      if (!has && slots.length > 0 && account.storageRoot.toLowerCase() !== EMPTY_ROOT) {
         throw new NoStorage(`the version of block ${block} publishes accounts only, no storage`);
       }
       return this.#slots(read, asked, fetched);

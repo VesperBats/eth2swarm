@@ -637,6 +637,7 @@ test('versions: slots and code at each block, proved against its header', async 
   // The first version publishes accounts only.
   const first = await blocks.header(meta.mainnetAt + 1, trusted);
   await assert.rejects(state.storageAt(address, asked, first), NoStorage);
+  assert.equal((await state.storageAt(address, [], first)).slots.size, 0);
   // An account without storage has none to publish.
   const eoa = meta.versions.find((v) => v.block === first.number && v.account && BigInt(v.account.storageRoot) === EMPTY_ROOT);
   assert.ok(eoa, 'an account without storage');

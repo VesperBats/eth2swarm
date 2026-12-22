@@ -47,7 +47,8 @@ thread_local! {
 struct Handles {
     next: u32,
     live: HashMap<u32, Step>,
-    /// The account a read proved, by its handle: slot reads start from it one by one.
+    /// The accounts live reads proved, by handle: slot reads start from them one by one.
+    /// [`s1_drop`] removes an entry with its read, whose number may be given again.
     proved: HashMap<u32, (At, B256, Account)>,
 }
 
