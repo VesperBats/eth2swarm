@@ -2,8 +2,9 @@
 
 Status (2026-12-09): **built** on 2026-12-05: the dump, the builder, the upload and `state-get account` are
 in the tool, and the end-to-end test publishes the flat cut on bee-factory. On mainnet
-(M9, 2026-12-06/07) only nibble 0 of the base at block 26,573,507 is published
-([mainnet-run.md](mainnet-run.md)); the whole base is not. Part 1 of milestone M5 of the
+the whole base at block 26,651,700 is published, with storage and code (2026-12-22;
+[mainnet-run.md](mainnet-run.md)); from 2026-12-07 to 21 it was nibble 0 of the base at
+block 26,573,507. Part 1 of milestone M5 of the
 [explorer plan](explorer-follower-plan.md), option C of
 [explorer-state-options.md](explorer-state-options.md) (owner's choice, 2026-12-05): the
 account trie at one finalized block, with no slices, no storage tries and no contract code.

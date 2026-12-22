@@ -50,7 +50,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | A sixteenth of the base (one first nibble of the key) | **built** | `ethswarm state1-select`, *A part of the base* in state1.md |
 | Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
-| On mainnet | **nibble 0 only**, block 26,573,507 (2026-12-06/07) | [mainnet-run.md](mainnet-run.md) |
+| On mainnet | **whole base with storage and code**, block 26,651,700, and account versions from 26,651,701 (2026-12-22); before, nibble 0 of block 26,573,507 | [mainnet-run.md](mainnet-run.md) |
 | Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
 | Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, run on mainnet blocks to disk only (2026-12-22), nothing published yet: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs`, `sslice.rs`, `svread.rs` |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
@@ -411,8 +411,8 @@ block that is already published.
   mismatch stops it.
 - `state1-select --nibble <n>`, optional: a sixteenth of the done build, for a node that
   cannot hold all of it. Every record is the whole base's, so a key in the part is proved
-  exactly as in the whole. Mainnet runs nibble 0 only, and the app names the nibble in
-  its configuration and shows no balance outside it.
+  exactly as in the whole. Mainnet ran nibble 0 only until 2026-12-22; an app that reads a part names
+  the nibble in its configuration and shows no balance outside it.
 - `state1-upload` of the base or the part: through the chunk sink to a Bee node in a
   fixed order, buckets and node records, path records, crown, head, and the origin last.
   Before the origin it fetches every record back and sends one that cannot be fetched
@@ -561,7 +561,7 @@ Amsterdam is not live on mainnet.
 
 That is a little over 1 % of Swarm. The slot size and the split between small and large
 storage tries are guesses. The account rows are what state1 builds: about 9.5 M chunks,
-extrapolated from nibble 0 (*measured*, above). Only nibble 0's 593,463 are on Swarm today.
+extrapolated from nibble 0 (*measured*, above). Since 2026-12-22 the whole base of block 26,651,700 is on mainnet Swarm (9,502,712 account chunks).
 
 The slice and upload figures below are for the planned slices. state1-versions.md
 recomputes them for its own layout, accounts only and with storage, and prices them.

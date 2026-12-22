@@ -27,14 +27,13 @@ Importer of Ethereum blocks into Ethereum Swarm.
   no trust in the publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md);
   `state1-build`, `state1-upload`, `state-get`); contract storage and code, written and read
   at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`); the
-  storage slices' format, with its builder in the verification core and the slot read at a
-  version there and in the browser module, written by `state1-follow --storage-slices` after
-  `state1-storage-backfill` (run on mainnet blocks to disk only)
-  ([docs/state1-storage.md](docs/state1-storage.md)); storage and code are not published yet; and the versions follower `ethswarm state1-follow`, account changes
-  by default ([docs/state1-versions.md](docs/state1-versions.md)), storage and code with
-  `--storage-slices` ([docs/state1-storage.md](docs/state1-storage.md)). As of 2026-12-17: on mainnet
-  Swarm one sixteenth of the base's account records (nibble 0) is published; all 16 nibbles
-  of the base's account records, and the follower's versions, are on a Wasp node only
+  storage slices, built in the verification core, and the slot read at a version, there and
+  in the browser module ([docs/state1-storage.md](docs/state1-storage.md)); and the versions
+  follower `ethswarm state1-follow`, account changes by default
+  ([docs/state1-versions.md](docs/state1-versions.md)), storage and code with
+  `--storage-slices` after `state1-storage-backfill` (run on mainnet blocks to disk only). As
+  of 2026-12-22: on mainnet Swarm the whole base of block 26,651,700 (accounts, storage,
+  code) and the follower's account versions since are published
   ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design:
   [docs/state-on-swarm.md](docs/state-on-swarm.md) (its status lines lag).
 - One-week explorer dataset with a block follower (on `main` since 2026-12-17, Berlin): one
@@ -52,6 +51,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - Tip index for the address index (design sketch, not implemented): the blocks not final
   yet, in slices named by block hash so that a reorg replaces nothing, without `TRACE` —
   see *Tip index* in [docs/address-index.md](docs/address-index.md).
+- Catalog feed (specification, nothing built): the Swarm feed through which other apps find the
+  datasets, their owners and ranges — see [docs/catalog-feed.md](docs/catalog-feed.md).
 - `ethswarm serve` — local web UI to inspect SOCs, blocks, epochs, references and the address
   index on the Swarm nodes, and a node's wallet, chequebook and postage batches (read only);
   see [docs/inspector.md](docs/inspector.md).
