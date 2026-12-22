@@ -591,7 +591,7 @@ impl<C: WorkCopy> Follower<C> {
         let keys = self.state.stored.keys().copied().collect();
         let c =
             cover(s, n, &keys).with_context(|| format!("state1 follow: no cover of ({s}, {n}]"))?;
-        if c.len() > versions::MAX_COVER {
+        if c.len() > versions::max_cover(self.storage.is_some()) {
             return Ok(None);
         }
         let m7 = self

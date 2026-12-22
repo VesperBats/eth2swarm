@@ -52,7 +52,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
 | On mainnet | **nibble 0 only**, block 26,573,507 (2026-12-06/07) | [mainnet-run.md](mainnet-run.md) |
 | Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
-| Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, none run on a chain yet: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs`, `sslice.rs`, `svread.rs` |
+| Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, run on mainnet blocks to disk only (2026-12-22), nothing published yet: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs`, `sslice.rs`, `svread.rs` |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
 | Reads at the head through BALs | **planned** | — |
 

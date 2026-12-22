@@ -29,9 +29,10 @@ Importer of Ethereum blocks into Ethereum Swarm.
   at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`); the
   storage slices' format, with its builder in the verification core and the slot read at a
   version there and in the browser module, written by `state1-follow --storage-slices` after
-  `state1-storage-backfill` (not run on a chain yet)
+  `state1-storage-backfill` (run on mainnet blocks to disk only)
   ([docs/state1-storage.md](docs/state1-storage.md)); storage and code are not published yet; and the versions follower `ethswarm state1-follow`, account changes
-  by default, storage and code with `--storage-slices` ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-17: on mainnet
+  by default ([docs/state1-versions.md](docs/state1-versions.md)), storage and code with
+  `--storage-slices` ([docs/state1-storage.md](docs/state1-storage.md)). As of 2026-12-17: on mainnet
   Swarm one sixteenth of the base's account records (nibble 0) is published; all 16 nibbles
   of the base's account records, and the follower's versions, are on a Wasp node only
   ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design:
