@@ -3,8 +3,10 @@
 **Status: approved by the owner on 2026-12-11** (*Owner decisions*). The record codecs are
 built (`crates/verify/src/state1/storage.rs`, PR 150), and so are the reader's slot and code
 proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`), and the
-browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*); the
-writers and the reads at a version (kinds 43 to 45) are not yet. state1 publishes
+browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
+slices' storage builder (`sslice.rs`) and the slot read at a version (`svread.rs`) are built
+in the verification core, tested on synthetic histories; the follower does not write storage
+yet, and the browser and the step API read slots at the base only. state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
@@ -118,6 +120,8 @@ digits; `<q>` a prefix as its bits' value in decimal; `<P>` a nibble path in low
 | Slice `(k, h)`, contract `a`, section `t`, chunk `i` | `keccak256("eth:<chain>:state1:slice:<k>:<h>:storage:<a>:<t>:<i>")` | kind 44 |
 | Below the cut of such a section-0 chunk, path `P` | `keccak256("eth:<chain>:state1:slice:<k>:<h>:storage:<a>:0:<i>:<P>")` | `StorageSliceNodeRecord` (kind 45) |
 | Below a split section-7 group, account path `P` | `keccak256("eth:<chain>:state1:slice:<k>:<h>:7:<i>:<P>")` | kind 44 |
+| Part `p ≥ 1` of a section-7 chunk in parts (*Chunk parts*) | `keccak256("eth:<chain>:state1:slice:<k>:<h>:7:<i>:part:<p>")` | kind 44 |
+| Part `p ≥ 1` of a contract's chunk in parts | `keccak256("eth:<chain>:state1:slice:<k>:<h>:storage:<a>:<t>:<i>:part:<p>")` | kind 44 |
 
 ### `CompanionRecord` (kind 38)
 
@@ -210,6 +214,14 @@ contracts below it; 3 a split record there, followed by the path and the u16 mas
 children that hold a record. Kind 45 is kind 37 with slot entries in place of accounts.
 Their content is under *Slices*.
 
+**Chunk parts.** A chunk of section 7 or of a contract's own section whose groups do not fit
+one record is written in parts, by the rule of state1-versions.md (*As built*, *Chunk
+parts*) with 4,090 bytes of room a record instead of 4,091: part 0, at the chunk's own
+identifier, is a `SliceMoreRecord` (kind 47) whose header is followed by the part byte (0 or
+1, as kind 44's), then the part count, the first group key of each later part, and its own
+groups; every later part is a kind-44 record. The `m` search stops at `4·lo` as section 0's
+does. No storage slice was published before this rule.
+
 ### Byte layout
 
 The record codecs (`crates/verify/src/state1/storage.rs`, PR 150) settle what the fields
@@ -250,8 +262,8 @@ bucket, one entry per contract that changed, sorted by account key:
 
 - **0, small changes**: `count` and the changed slot entries, an empty value for a slot set
   to zero. Written when the contract was small at the slice's first block and still is at
-  its last, and the changed entries take at most `T` bytes. The form follows from the two
-  states alone, as in `slice.rs`.
+  its last, with at least one slot at the first, and the changed entries take at most `T`
+  bytes. The form follows from the two states alone, as in `slice.rs`.
 - **2, small complete**: every slot at the slice's last block. Written for a small
   contract otherwise (created in the slice, re-cut to small, or more than `T` bytes of
   changes).
@@ -261,10 +273,15 @@ bucket, one entry per contract that changed, sorted by account key:
   `4(t − 1)`-bit position). These follow the account sections' forms and rules, with slot
   entries for accounts and no crown, in kind-44 records (`part` 1) and kind-45 records below
   the cut. `complete` is set in the slice of a re-cut: every bucket complete and every group
-  of the trie, so no older slice or base record of it is needed.
+  of the trie, so no older slice or base record of it is needed. A bucket without a slot
+  and a node that is not there have no group: absent from a complete contract means empty.
+  A slice is complete when the contract's form or `b` differs between its two ends, whatever
+  happened between them.
 - **4, large inline**: `b` (u8), then the changed slot entries and the changed children
   (depth, position, mask and references) of the slice, when together they take at most 512
-  bytes. A large contract that changes a few slots then costs no records of its own in that
+  bytes and every changed bucket would be a form-0 group (a list at the start that fits a
+  record at the end): a bucket below the cut needs its nodes, so its contract takes form 1.
+  A large contract that changes a few slots then costs no records of its own in that
   slice, and a reader no wave 2 for it. Without it, every slice that touches a large
   contract costs at least `D + 1` records however little changed.
 - **3, gone**: the account was removed, and its storage with it.
