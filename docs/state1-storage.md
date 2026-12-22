@@ -501,9 +501,10 @@ conversation, on the text of PR 220 at e62b157): a storage chunk that does not f
 record continues in parts (*Chunk parts*), form 0 holds at least one slot, a bucket absent
 from a complete contract is empty, and the condition of form 4 as spelled out.
 
-**Proposed 2026-12-22, not answered yet** (part 3 of the storage follower): when a block
-re-cuts a contract, as *The shape of storage* spells out for the follower; when form 3
-is written (*The follower*, "As built"); and form 4 up to 2,048 bytes instead of 512.
+**Answered 2026-12-22** by the owner, in writing ("Approve", in the project's conversation,
+on the text of PR 222 at ac7e3a2): when a block re-cuts a contract, as *The shape of
+storage* spells out for the follower; when form 3 is written (*The follower*, "As built");
+and form 4 up to 2,048 bytes instead of 512.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash
