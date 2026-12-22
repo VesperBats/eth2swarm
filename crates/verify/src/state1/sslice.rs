@@ -75,8 +75,9 @@ pub trait EndState {
     /// The slots of `account` whose keys start with the `bits` bits of `prefix`, by key.
     fn slots(&self, account: &B256, bits: u32, prefix: u32) -> Result<Vec<Slot>>;
     /// The reference to the node at depth `depth` (1 to 7) and position `position` (its
-    /// first `4 · depth` key bits) of a trie whose nodes above are all branches: zero for
-    /// none.
+    /// first `4 · depth` key bits): of the subtree of the slots under it, zero if there are
+    /// none. Answered for any trie, also one whose nodes above are not all branches: the
+    /// builder finds that out from these.
     fn child(&self, account: &B256, depth: u8, position: u32) -> Result<B256>;
 }
 
@@ -402,8 +403,9 @@ fn incremental(
                 }),
             }
         }
-        // A node above the cut is a branch or nothing: one that lost all children but one is
-        // a re-cut the caller missed, and no reader could rebuild it.
+        // A node above the cut is a branch or nothing, and the root is there: one left with a
+        // single child (all others gone, or its first one new) is a re-cut the caller
+        // missed, and no reader could rebuild it.
         for g in &groups {
             let mut left = 0;
             for n in 0..16u8 {
@@ -418,9 +420,9 @@ fn incremental(
                 }
             }
             ensure!(
-                left != 1,
+                left > 1 || (left == 0 && t > 1),
                 "state1: contract {account} cut at {b} bits, whose node {} at depth {} is no \
-                 branch any more",
+                 branch",
                 g.parent,
                 t - 1
             );

@@ -12,7 +12,8 @@ use super::super::sslice::{
 use super::super::storage::{
     Companion, Contract, ContractChange, Place, SBody, Section7Body, Slot, StorageBucket,
     StorageBucketEntry, StorageChunk, StorageNode, StoragePath, StorageSliceNodeBody,
-    StorageVersion, id, key_prefix, slot_entries_len, top_depth,
+    StorageVersion, id, key_prefix, slot_entries_len, storage_bucket_group_bytes,
+    storage_chunk_record, top_depth,
 };
 use super::super::testkit::{keys_under, small_storage};
 use super::super::trie::streamed_root;
@@ -583,6 +584,42 @@ fn an_overfull_bucket_is_split_and_joined_again() {
     ] {
         read(&mut h, S + n, levels);
     }
+
+    // A slice whose masks leave its node records out: the base's older record, honest, is
+    // not the node any more, and must not be blamed alone.
+    let v = h.version(S + 1, &[0]);
+    let Some(ContractChange::Large { m, .. }) = entry(&h, 0, S + 1, A) else {
+        panic!("sections")
+    };
+    let of = ChunkOf::Contract {
+        b: 4,
+        t: 0,
+        i: chunk_of(5, m[0], 4),
+        m: m[0],
+    };
+    let at = id::contract_section(CHAIN, 0, &hash(S + 1), &A, 0, chunk_of(5, m[0], 4));
+    let StorageChunk::Buckets(mut gs) = StorageChunk::decode(&h.fetch(at).unwrap(), of).unwrap()
+    else {
+        panic!("buckets")
+    };
+    for g in &mut gs {
+        if let StorageBucketEntry::Nodes(t) = &mut g.entry {
+            t.iter_mut().for_each(|(_, mask)| *mask = 0);
+        }
+    }
+    let groups: Vec<Vec<u8>> = gs
+        .iter()
+        .map(|g| storage_bucket_group_bytes(g).unwrap())
+        .collect();
+    let lie = storage_chunk_record(of, &groups).unwrap();
+    let acc = account(&h.states[1][&A].1);
+    let e = v
+        .slot_by_key(&A, &acc, &keys[3], &mut |id| match id == at {
+            true => Ok(lie.clone()),
+            false => h.fetch(id),
+        })
+        .unwrap_err();
+    assert!(e.is::<StorageMismatch>(), "{e:#}");
 }
 
 #[test]
@@ -915,11 +952,18 @@ fn a_wrong_chunk_count_is_a_joint_refusal() {
 fn a_missed_recut_is_refused() {
     let s = slots(0, 900, 5);
     let first = nibbles(s.first_key_value().unwrap().0)[0];
-    let end: Slots = s
+    let one_child: Slots = s
         .iter()
         .filter(|(k, _)| nibbles(k)[0] == first)
         .map(|(k, v)| (*k, *v))
         .collect();
+    // Also one that lost its last slot: it is small.
+    for end in [one_child, Slots::new()] {
+        missed_recut(&s, end);
+    }
+}
+
+fn missed_recut(s: &Slots, end: Slots) {
     let deltas = s
         .iter()
         .map(|(k, v)| SlotDelta {
@@ -943,5 +987,5 @@ fn a_missed_recut_is_refused() {
     };
     let state = State::from([(A, (Form::Large(4), end))]);
     let e = contract_change(of, &delta, &At(&state), &mut |_, _| Ok(())).unwrap_err();
-    assert!(format!("{e:#}").contains("no branch any more"), "{e:#}");
+    assert!(format!("{e:#}").contains("is no branch"), "{e:#}");
 }
