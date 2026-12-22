@@ -9,7 +9,7 @@ use super::follow_tests::{MemCopy, Records};
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
-use super::storage_diff::block_diff;
+use super::storage_diff::{ContractDiff, StorageDiff, block_diff, merged, stream, union};
 use super::storage_replay::{Fetched, Hook};
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
@@ -576,6 +576,9 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
         side.stored().into_keys().collect::<Vec<_>>(),
         [(2, 164), (5, 160), (6, 128)]
     );
+    // The cover of an earlier block names slices that a run to this one leaves out.
+    assert_eq!(side.missing(S + 100), None);
+    assert!(side.missing(S + 90).is_some());
     t.chain.tries = Some(Tries::with_slices(other).unwrap());
     let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
     t.grow(S + 200, "");
@@ -674,4 +677,34 @@ fn a_contracts_cut_follows_its_size_and_its_shape() {
         }
     }
     assert!(seen.len() >= 3 && recuts >= 6, "{seen:?}, {recuts} re-cuts");
+}
+
+/// Whether a contract was removed in a range does not hang on how its blocks were grouped:
+/// here removed at 1, created again with the same slot at 5 and cleared at 6.
+#[test]
+fn a_removed_contract_merges_the_same_in_any_grouping() {
+    let k = B256::repeat_byte(7);
+    let block = |gone, s: u64, e: u64| {
+        let slots = [(B256::repeat_byte(1), (U256::from(s), U256::from(e)))];
+        let (start, end) = (Form::Small, Form::Small);
+        StorageDiff::from([(
+            k,
+            ContractDiff {
+                start,
+                end,
+                gone,
+                slots: slots.into(),
+            },
+        )])
+    };
+    let b = [block(true, 3, 0), block(false, 0, 3), block(false, 3, 0)];
+    let all = union(&b);
+    assert!(all[&k].gone);
+    for cut in [1, 2] {
+        let (x, y) = (union(&b[..cut]), union(&b[cut..]));
+        let two: StorageDiff = merged(stream(&x), stream(&y))
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(two, all, "cut at {cut}");
+    }
 }

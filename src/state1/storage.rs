@@ -645,12 +645,12 @@ impl Store {
             }
             w.open_table(META)?.insert("forms", block)?;
         }
-        w.commit()?;
         ensure!(
             n == rows.len() as u64,
             "storage: {} contracts with slots are not listed",
             rows.len() as u64 - n
         );
+        w.commit()?;
         Ok(Some(n))
     }
 

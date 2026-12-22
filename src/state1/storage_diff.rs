@@ -33,7 +33,9 @@ use std::path::{Path, PathBuf};
 pub struct ContractDiff {
     pub start: Form,
     pub end: Form,
-    /// The account was removed, and has held no slot since.
+    /// The account was removed in one of the blocks. It may hold slots again at the end: the
+    /// slice's writer looks (`storage_slices.rs`), so that the flag is the same however the
+    /// blocks are grouped.
     pub gone: bool,
     /// The slots that differ: their values before and after.
     pub slots: BTreeMap<B256, (U256, U256)>,
@@ -166,7 +168,7 @@ impl ContractDiff {
     /// This diff, then `newer`, the next blocks' of the same contract.
     fn then(&mut self, newer: ContractDiff) {
         self.end = newer.end;
-        self.gone = newer.gone;
+        self.gone |= newer.gone;
         for (k, (s, e)) in newer.slots {
             self.slots
                 .entry(k)
@@ -176,8 +178,9 @@ impl ContractDiff {
         self.slots.retain(|_, (s, e)| s != e);
     }
 
+    /// Whether it says nothing, to a merge with another range's diff either.
     fn nothing(&self) -> bool {
-        self.slots.is_empty() && self.start == self.end
+        self.slots.is_empty() && self.start == self.end && !self.gone
     }
 
     pub fn delta(self, account: B256) -> ContractDelta {

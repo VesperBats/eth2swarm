@@ -13,7 +13,8 @@
 //! each name the block they are at. The database may be behind (a commit that was not
 //! durable, lost in a crash): the blocks between are replayed again without output. It is
 //! ahead by one block at most: that block's slices are made then. A later run with a higher
-//! `to` goes on from the last.
+//! `to` goes on from the last; a lower one is refused where the slices of its cover were
+//! left out.
 
 use super::code_stage::code_objects;
 use super::follow::{Out, fits, read_at};
@@ -23,7 +24,7 @@ use super::storage_replay::{Fetched, Hook, replay_with};
 use super::storage_slices::StorageSlices;
 use alloy::primitives::B256;
 use alloy::providers::DynProvider;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::Cut;
 use std::collections::HashSet;
 
@@ -59,6 +60,14 @@ impl<'a> Slices<'a> {
             at <= merged + 1 && merged <= to,
             "the storage database is at block {at}, its slices at {merged}, --to is {to}"
         );
+        // An earlier run to a later block wrote that block's cover, not this one's.
+        if let Some((level, last)) = side.missing(to) {
+            bail!(
+                "the slice of level {level} that ends at block {last} was left out by an \
+                 earlier run to a block after {to}: go on to that block, or start over from a \
+                 copy at the base block"
+            );
+        }
         let mut hook = Self {
             side,
             out,
@@ -140,6 +149,10 @@ pub fn run(
     out: &mut dyn Out,
 ) -> Result<bool> {
     let started = std::time::Instant::now();
+    ensure!(
+        store.meta("checked")? == Some(base),
+        "the storage database has not passed state1-storage's root check at block {base}"
+    );
     if store.meta("forms")?.is_none() {
         ensure!(
             store.block()? == Some(base),

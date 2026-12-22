@@ -30,6 +30,7 @@
 use super::code_stage::code_objects;
 use super::disk::Disk;
 use super::sidecar::{self, Sidecar};
+use super::storage_backfill::in_cover;
 use super::storage_diff::StorageDiff;
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
@@ -697,6 +698,12 @@ impl<C: WorkCopy> Follower<C> {
         for ((level, last), s) in &mut self.state.stored {
             if *last <= n && s.m7.is_none() {
                 s.m7 = side.m7(*level, *last, &s.hash);
+                // Now, not at the next version, which would need the count.
+                ensure!(
+                    s.m7.is_some() || !in_cover(*level, *last, self.copy.base(), n),
+                    "state1 follow: the slice of level {level} that ends at block {last} has \
+                     no storage: the backfill did not end at block {n}"
+                );
             }
         }
         self.save()

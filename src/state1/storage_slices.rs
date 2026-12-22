@@ -12,12 +12,13 @@
 //! finalized slices a cover may name with their section-7 chunk counts.
 
 use super::follow::{HEAD_LEVELS, fits, read_at};
+use super::storage_backfill::in_cover;
 use super::storage_diff::{self as sd, ContractDiff, DiffFile, StorageDiff, Stream};
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use ethswarm_verify::state1::records::Cut;
-use ethswarm_verify::state1::sslice::{EndState, Entry, SliceOf, contract_change, section7};
+use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
 use ethswarm_verify::state1::storage::{
     Place, Section7Body, decode_section7_below, key_prefix, section7_below_record,
 };
@@ -120,6 +121,22 @@ impl StorageSlices {
             .map(|b| b.m7)
     }
 
+    /// The first slice in the cover of block `to`, among those up to [`Self::merged`], that
+    /// is not stored, as (level, last block): a backfill to a later block leaves out those
+    /// that its own cover does not name.
+    pub fn missing(&self, to: u64) -> Option<(u8, u64)> {
+        let s = self.state.base;
+        let stored: std::collections::BTreeSet<_> = self
+            .state
+            .slices
+            .iter()
+            .map(|b| (b.level, b.last))
+            .collect();
+        (s + 1..=self.state.merged.min(to))
+            .filter_map(|n| Some((top_level(n, s)?, n)))
+            .find(|(level, n)| in_cover(*level, *n, s, to) && !stored.contains(&(*level, *n)))
+    }
+
     fn diff_path(&self, n: u64) -> PathBuf {
         self.dir.join("diffs").join(n.to_string())
     }
@@ -192,7 +209,9 @@ impl StorageSlices {
             File::create(&path).with_context(|| format!("creating {}", path.display()))?,
         );
         for c in diffs {
-            let (account, c): (B256, ContractDiff) = c?;
+            let (account, mut c): (B256, ContractDiff) = c?;
+            // Removed in the slice, and created again with slots: a contract like any other.
+            c.gone = c.gone && c.end == Form::Small && end.slots(&account, 0, 0)?.is_empty();
             if let Some(change) = contract_change(of, &c.delta(account), end, sink)? {
                 let rec = spool_entry(&(account, change))?;
                 spool.write_all(&u16::try_from(rec.len())?.to_be_bytes())?;

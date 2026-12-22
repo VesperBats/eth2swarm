@@ -1427,8 +1427,14 @@ async fn main() -> Result<()> {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             let chain = 1;
             std::fs::create_dir_all(&slices)?;
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
             // One run per directory and database (redb locks its own file).
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // A full repair is a step of its own, as in state1-storage-stage.
+            if store.repaired() {
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
             let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
             let meta = addr::export::ExportMeta::for_dataset("state1", chain, key.address());
             let resume = std::fs::read_to_string(slices.join("export.len"))
@@ -1756,6 +1762,13 @@ async fn main() -> Result<()> {
                     storage.display()
                 ),
             }
+            // Its forms and diffs would not follow the blocks, and storage could not be
+            // published again without a new backfill.
+            anyhow::ensure!(
+                storage_slices.is_some() || store.meta("forms")?.is_none(),
+                "the storage in {} publishes storage: --storage-slices is missing",
+                storage.display()
+            );
             let tries = match storage_slices {
                 Some(_) => state1::storage_tries::Tries::with_slices(store)?,
                 None => state1::storage_tries::Tries::new(store),
