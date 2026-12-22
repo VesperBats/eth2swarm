@@ -411,7 +411,7 @@ block that is already published.
   mismatch stops it.
 - `state1-select --nibble <n>`, optional: a sixteenth of the done build, for a node that
   cannot hold all of it. Every record is the whole base's, so a key in the part is proved
-  exactly as in the whole. Mainnet runs nibble 0 only, and the app names the nibble in
+  exactly as in the whole. Mainnet ran nibble 0 only until 2026-12-22, and the app names the nibble in
   its configuration and shows no balance outside it.
 - `state1-upload` of the base or the part: through the chunk sink to a Bee node in a
   fixed order, buckets and node records, path records, crown, head, and the origin last.
@@ -561,7 +561,7 @@ Amsterdam is not live on mainnet.
 
 That is a little over 1 % of Swarm. The slot size and the split between small and large
 storage tries are guesses. The account rows are what state1 builds: about 9.5 M chunks,
-extrapolated from nibble 0 (*measured*, above). Only nibble 0's 593,463 are on Swarm today.
+extrapolated from nibble 0 (*measured*, above). Since 2026-12-22 the whole base of block 26,651,700 is on mainnet Swarm (9,502,712 account chunks).
 
 The slice and upload figures below are for the planned slices. state1-versions.md
 recomputes them for its own layout, accounts only and with storage, and prices them.

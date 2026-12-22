@@ -127,7 +127,7 @@ account, and every storage slot and code at the base block
 ([mainnet-run.md](mainnet-run.md)), but the follower publishes account versions only, so
 token balances and ENS records stay at the base block, and the page says so.
 
-Token balances, once a release reads a whole base with storage: every account, slot and
+Token balances (mainnet's release reads a whole base with storage since 2026-12-22): every account, slot and
 code a token's call reads is proved against the base block's state root, and the balance
 is what the EVM shipped with the release computes from them ([wasm-evm.md](wasm-evm.md)).
 Not proved: that the token list is complete for an address (the release ships the list),
