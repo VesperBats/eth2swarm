@@ -178,7 +178,9 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   it, an age within a day ("5 min ago"), else the date and time in the browser's language and
   time zone, with the exact UTC time in the tooltip where it is an element of its own. It
   comes from the block's verified header, or for the light client's block from its slot
-  (consensus sets a block's timestamp to its slot's time); the publisher's upload progress
+  (consensus sets a block's timestamp to its slot's time; a Gloas header names no number,
+  and the page then says the time is the slot's). The ages are kept current while a page is
+  open; the publisher's upload progress
   keeps its own, unverified, as marked there. No read is made for a time alone: an address
   row gets its time with its check, and a number whose header the page does not read (the
   first blocks of the index and of the blocks, an index claim not checked) has none.

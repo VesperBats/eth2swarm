@@ -56,11 +56,11 @@ const DAY = 86400;
 /**
  * A block's time beside its number (the owner's request, 2026-12-22): "3 min ago" within a
  * day of `now`, else its date and time, "19 Dec 2026, 14:03", as the browser's language and
- * time zone write it (`locale`, `timeZone`: for the tests). A time more than a day ahead (a
- * device's clock that is behind) gets its date too.
+ * time zone write it (`locale`, `timeZone`: for the tests). A time more than 90 s ahead (a
+ * device's clock that is behind) gets its date too, not "0 s ago".
  */
 export function when(unix, now = Date.now() / 1000, { locale, timeZone } = {}) {
-  if (Math.abs(now - unix) < DAY) return age(unix, now);
+  if (now - unix < DAY && unix - now <= 90) return age(unix, now);
   return new Date(unix * 1000).toLocaleString(locale, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone });
 }
 

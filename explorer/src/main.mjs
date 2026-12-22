@@ -808,7 +808,7 @@ function drawFunding() {
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     if (f.read.proven) {
       out.push(h('p', { class: 'muted' }, h('strong', {}, 'Verified: '),
-        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (`, timeOf(f.read.at / 1000), `), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
+        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}, ${age(f.read.at / 1000)}), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
         refresh(), ' ',
         h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep the proof' : 'Read newer figures through an RPC')));
     } else {
@@ -1708,18 +1708,29 @@ const timeOf = (unix) => {
   const iso = new Date(unix * 1000).toISOString();
   return h('time', { datetime: iso, title: iso }, when(unix));
 };
+// The ages on the page kept current, so rows filled in at different moments agree.
+setInterval(() => {
+  if (document.hidden) return;
+  for (const el of document.querySelectorAll('time[datetime]')) {
+    const text = when(Date.parse(el.dateTime) / 1000);
+    if (el.textContent !== text) el.textContent = text;
+  }
+}, 10_000);
 // A block's number linked with its time beside it: "26,651,700 (19 Dec 2026, 14:03)". Without
 // one (`unix` null: its header is not read here), the number alone; no read is made for it.
 const blockAt = (n, unix) => (unix == null ? blockLink(n) : h('span', {}, blockLink(n), ' (', timeOf(unix), ')'));
-// The time of the block of beacon slot `slot`, which consensus sets its timestamp to.
+// The time of beacon slot `slot`, which consensus sets its block's timestamp to. Beside a block
+// number only where the light-client header names that number (before Gloas).
 const slotTime = (slot) => app.chain.genesisTime + slot * app.chain.secondsPerSlot;
 
 function lightClientLine(t) {
   const s = t.state;
   return [
     h('p', { class: 'muted' }, 'Finalized by the light client: ',
-      // A Gloas light-client header carries the execution block's hash, not its number.
-      s.blockNumber === null ? h('code', {}, short(s.blockHash)) : blockLink(s.blockNumber),
+      // A Gloas light-client header carries an execution block's hash, not its number, and
+      // that block is an earlier slot's (crates/verify/src/blocks1/beacon.rs): the time is
+      // said to be the slot's.
+      s.blockNumber === null ? [h('code', {}, short(s.blockHash)), `, as of slot ${count(s.finalizedSlot)}`] : blockLink(s.blockNumber),
       ', ', timeOf(slotTime(s.finalizedSlot)), '. ',
       t.from === 'saved' ? 'Resumed from the state kept in this browser.' : `Synced from ${app.anchor ? 'your' : 'the'} anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
     t.refreshError

@@ -64,7 +64,7 @@ test('formats', () => {
   assert.equal(when(day - 86399, day, berlin), '24 h ago');
   assert.equal(when(day - 86400, day, berlin), '21 Dec 2026, 20:10');
   assert.equal(when(day + 5, day, berlin), '0 s ago', 'a clock a little behind');
-  assert.equal(when(day + 86400, day, berlin), '23 Dec 2026, 20:10', 'a clock a day behind: no "0 s ago"');
+  assert.equal(when(day + 3600, day, berlin), '22 Dec 2026, 21:10', 'a clock an hour behind: no "0 s ago"');
   assert.deepEqual([300, 512 * 1024, 1023.6 * 1024, 5 << 20, 1.25 * (1 << 20)].map(size), ['300 B', '512 KiB', '1 MiB', '5 MiB', '1.3 MiB']);
 });
 
