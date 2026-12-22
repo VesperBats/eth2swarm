@@ -326,6 +326,14 @@ Nothing in it asks an RPC node.
   may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
   verified and that addr1 covers. An app that shows them must say that they are newer than
   the state beside them.
+- **A Safe's or any address's history, page by page.** The op `addressEntries` names the places,
+  and `txAt({number, index})` gives the transaction at one of them (`index` is the entry's `slot` less
+  one) with its receipt. Its block's files are read at once and checked whole, but only that
+  transaction's sender is recovered, which is most of the cost of a body.
+- **Older segments while they are uploaded.** An older blocks1 segment without an end record is
+  read under the newest segment's trusted block: a closed period verifies through its period
+  record and the summaries, as always. An older addr1 segment that a node does not have ends
+  the history there. `historyReach()` tells what is there, as a hint for the page.
 - **Logs** are found through addr1 (`EMITTER`) and taken from verified receipts. A log cannot
   be forged, but one would be missing if addr1 left its block out: that no block is left out
   is its publisher's word, not proved.

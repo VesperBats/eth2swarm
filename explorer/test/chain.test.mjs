@@ -664,6 +664,61 @@ test('segments: an address\'s history runs from the live index into the old one'
   assert.equal(v.block, 60);
 });
 
+test('a transaction by its place, from the segment that holds its block', async () => {
+  const log = [];
+  const r = segmentReaders(log);
+  r.Blocks1.prototype.transactionAt = async function (h, i) { return { transaction: body(h.number).transactions[i], receipt: receipts(h.number)[i] }; };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  for (const n of [95, 60]) {
+    const got = await c.txAt({ number: n, index: 1 });
+    assert.equal(got.tx.hash, txHash(n, 1));
+    assert.equal(got.header.number, n);
+  }
+  assert.deepEqual(log.filter((x) => x[0] === 'header').map((x) => x[1]), [addr(0xb1), addr(0xb0)]);
+});
+
+test('segments: an older one without an end record is read under the newest trusted block', async () => {
+  const log = [];
+  const r = segmentReaders(log);
+  r.Blocks1.prototype._ended = async () => { throw Object.assign(named('Missing', 'no end'), { noEnd: true }); };
+  r.Blocks1.prototype._under = async function (newer, top, summaries, first) {
+    log.push(['under', this.owner, newer.owner, top.number, summaries, first]);
+    return { reader: this, number: top.number, hash: top.hash, summaries() {}, drop() {} };
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  assert.equal((await c.block(60)).header.number, 60);
+  assert.deepEqual(log.find((x) => x[0] === 'under'), ['under', addr(0xb0), addr(0xb1), 100, ['roots'], 50]);
+});
+
+test('segments: an older index this node does not have ends the history there, with no error', async () => {
+  const r = segmentReaders([]);
+  const { head } = r.Addr1.prototype;
+  r.Addr1.prototype.head = async function (n) {
+    if (this.owner === addr(0xa0)) throw named('Missing', 'no head');
+    return head.call(this, n);
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  const a = await c.addressEntries(addr(7), { limit: 3 });
+  assert.deepEqual(a.entries.map((e) => e.block), [99, 95]);
+  assert.deepEqual([a.more, a.indexFirst], [false, 89], 'the range the page covers starts at the newer index');
+  const b = await c.addressEntries(addr(7), { before: { block: 80, slot: 1 }, limit: 3 });
+  assert.deepEqual([b.entries, b.more, b.indexFirst], [[], false, 89]);
+});
+
+test('how far the history reaches: an older segment that is still being uploaded', async () => {
+  const reach = async (there) => {
+    const r = segmentReaders([]);
+    r.Blocks1.prototype._headerPayload = async (n) => { if (!there(n)) throw named('Missing', `hdr:${n}`); };
+    return new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r }).historyReach();
+  };
+  const newest = { first: 91, last: null };
+  const all = await reach(() => true);
+  assert.deepEqual(all, { blocks: [newest, { first: 50, last: 90 }], index: [{ first: 89, last: null }, { first: 40, last: 88 }] });
+  assert.deepEqual((await reach((n) => n >= 77)).blocks, [newest, { first: 77, last: 90 }], 'newest first');
+  assert.deepEqual((await reach((n) => n <= 61)).blocks, [newest, { first: 50, last: 61 }], 'oldest first');
+  assert.deepEqual((await reach(() => false)).blocks, [newest]);
+});
+
 test('head blocks: the optimistic head, walked down to the newest finalized block', async () => {
   const log = [];
   const r = readers({ log });

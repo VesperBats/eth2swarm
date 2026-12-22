@@ -210,12 +210,21 @@ export class Chain {
     const lc = await this.trust.refresh(this.now());
     const spec = this.e2s.chain(this.config.chain);
     const q = Math.floor(lc.state.finalizedSlot / spec.slotsPerPeriod);
+    const trustedBy = async (summaries) => {
+      try {
+        return await seg.reader._ended(summaries, q);
+      } catch (e) {
+        if (!e?.noEnd || seg.first === null) throw e;
+        // Still being uploaded: its closed periods verify without the end record.
+        return this.#use(({ head }) => (head.reader === seg.reader ? Promise.reject(e) : seg.reader._under(head.reader, head.trusted, summaries, seg.first)));
+      }
+    };
     let trusted;
     try {
-      trusted = await seg.reader._ended(this.summaries ?? (await this.#refreshSummaries()), q);
+      trusted = await trustedBy(this.summaries ?? (await this.#refreshSummaries()));
     } catch (e) {
       if (e?.name !== 'StaleSummaries') throw e;
-      trusted = await seg.reader._ended(await this.#refreshSummaries(), q);
+      trusted = await trustedBy(await this.#refreshSummaries());
     }
     return { epoch: lc.epoch, trusted, reader: seg.reader, behind: true, ended: true, uses: 0, retired: false };
   }
@@ -820,11 +829,21 @@ export class Chain {
       let indexFirst = null;
       let indexRoles = null; // the roles every segment read detects
       let indexLast = null; // the newest block of the newest segment read
+      let cut = false; // an older segment that this node does not have
       for (let i = 0; i < segs.length && found.length < limit; i++) {
         const seg = segs[i];
         // A page that starts below this segment: none of its entries.
         if (before && seg.first !== null && before.block < seg.first) continue;
-        const head = await this.#indexHead(seg, lc, b);
+        let head;
+        try {
+          head = await this.#indexHead(seg, lc, b);
+        } catch (e) {
+          // An older segment another node may have: the history ends above it here.
+          if (i === 0 || e?.name !== 'Missing') throw e;
+          cut = true;
+          indexFirst ??= segs[i - 1].first;
+          break;
+        }
         indexLast ??= head.lastBlock;
         // `before` in a newer segment: this one from its newest entry.
         const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
@@ -841,7 +860,8 @@ export class Chain {
         else if (found.length >= limit && i < segs.length - 1) more = true;
         if (r.more) break;
       }
-      indexFirst = this.segs.addr1[0].first ?? indexFirst;
+      if (!cut) indexFirst = this.segs.addr1[0].first ?? indexFirst;
+      else more = false;
       const firstBlock = await this.#firstBlock();
       const top = b.trusted.number;
       const r = { entries: found, more };
@@ -1224,6 +1244,63 @@ export class Chain {
     const n = await this.#use(async ({ lc, head }) => Math.min((await this.#indexHead(this.segs.addr1.at(-1), lc, head)).lastBlock, head.trusted.number));
     const header = await this.#header(n);
     return { block: n, blockHash: header.hash, timestamp: header.timestamp };
+  }
+
+  /**
+   * The transaction at position `index` of block `number`, both as `addressEntries` names them
+   * (an entry's `block`, and its `slot` less one): `{tx, header}`, all of it from the
+   * block's verified header, body and receipts. `Missing` when this node does not have them.
+   */
+  async txAt({ number, index }) {
+    const kept = this.blocks.get(number);
+    if (kept?.receipts) {
+      const tx = kept.body.transactions[index];
+      if (tx) return { tx: this.#txOut(tx, kept.receipts[index]), header: this.#headerOut(kept.header) };
+    }
+    const header = await this.#header(number);
+    const { transaction, receipt } = await this.blocks1.transactionAt(header, index);
+    return { tx: this.#txOut(transaction, receipt), header: this.#headerOut(header) };
+  }
+
+  /**
+   * How far this node's history goes, segment by segment, newest first: `{blocks, index}`, each
+   * a list of `{first, last}` (`last` null: up to the head). For an older blocks1 segment
+   * the range whose header records are there now, found by bisection from the end that is there,
+   * as an upload runs in one direction; a hint for a page, as nothing proves that a
+   * record between two others is there. A segment this node does not have is left out.
+   */
+  async historyReach() {
+    const newest = async (dataset) => this.segs[dataset].at(-1)?.first ?? (dataset === 'blocks1' ? (await this.blocks1.origin()).firstBlock : null);
+    const has = (seg, n) => seg.reader._headerPayload(n).then(() => true, (e) => (e?.name === 'Missing' ? false : Promise.reject(e)));
+    const blocks = [{ first: await newest('blocks1'), last: null }];
+    for (const seg of this.segs.blocks1.slice(0, -1).reverse()) {
+      const [low, high] = await Promise.all([has(seg, seg.first), has(seg, seg.last)]);
+      if (low && high) blocks.push({ first: seg.first, last: seg.last });
+      else if (low || high) {
+        let there = low ? seg.first : seg.last;
+        let not = low ? seg.last : seg.first;
+        while (Math.abs(there - not) > 1) {
+          const mid = Math.trunc((there + not) / 2);
+          if (await has(seg, mid)) there = mid;
+          else not = mid;
+        }
+        blocks.push(low ? { first: seg.first, last: there } : { first: there, last: seg.last });
+      }
+    }
+    const index = await this.#use(async ({ lc, head }) => {
+      const out = [];
+      for (const seg of [...this.segs.addr1].reverse()) {
+        try {
+          const h = await this.#indexHead(seg, lc, head);
+          out.push({ first: seg.first ?? h.firstBlock, last: seg.last });
+        } catch (e) {
+          if (!out.length || e?.name !== 'Missing') throw e;
+          break;
+        }
+      }
+      return out;
+    });
+    return { blocks, index };
   }
 
   /** Block `n`'s verified header, whole, and its transactions' hashes: `{header, hashes}`. */

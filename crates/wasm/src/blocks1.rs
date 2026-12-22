@@ -159,7 +159,13 @@ pub(crate) fn body_json(body: &Body) -> anyhow::Result<Value> {
     }))
 }
 
-fn receipts_json(header: &Header, body: &Body, rs: &[ReceiptEnvelope]) -> anyhow::Result<Value> {
+/// The receipts as JSON, all of them or `only` the one at that position.
+fn receipts_json(
+    header: &Header,
+    body: &Body,
+    rs: &[ReceiptEnvelope],
+    only: Option<usize>,
+) -> anyhow::Result<Value> {
     anyhow::ensure!(
         rs.len() == body.transactions.len(),
         "{} receipts for {} transactions",
@@ -181,6 +187,10 @@ fn receipts_json(header: &Header, body: &Body, rs: &[ReceiptEnvelope]) -> anyhow
             .checked_sub(prev)
             .ok_or_else(|| anyhow::anyhow!("receipt {i}: cumulative gas goes down"))?;
         prev = cumulative;
+        if only.is_some_and(|o| o != i) {
+            log_index += r.logs().len();
+            continue;
+        }
         let (status, root) = match r.status_or_post_state() {
             Eip658Value::Eip658(ok) => (json!(u8::from(ok)), Value::Null),
             Eip658Value::PostState(root) => (Value::Null, json!(root.to_string())),
@@ -681,6 +691,42 @@ pub unsafe extern "C" fn blocks1_receipts(
         // A checked body says how many receipts there are; more are refused unbuilt.
         let rs = receipts::decode(unsafe { input(file, file_len) }, body.transactions.len())?;
         receipts::check(&header, &rs)?;
-        json_out(receipts_json(&header, &body, &rs)?)
+        json_out(receipts_json(&header, &body, &rs, None)?)
+    })())
+}
+
+/// One transaction of a block and its receipt: the header's RLP, its body and lean receipts
+/// files, both checked against it whole as [`blocks1_body`] and [`blocks1_receipts`] do, and the
+/// position `index`. JSON `{transaction, receipt}`. Only that transaction's sender is
+/// recovered, which is most of what a body costs.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blocks1_tx(
+    rlp: *const u8,
+    rlp_len: usize,
+    body: *const u8,
+    body_len: usize,
+    file: *const u8,
+    file_len: usize,
+    index: u32,
+) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's inputs.
+        let header = header_rlp(unsafe { input(rlp, rlp_len) })?;
+        let body = decode_body(unsafe { input(body, body_len) }, max_transactions(&header))?;
+        check_body(&header, &body)?;
+        let rs = receipts::decode(unsafe { input(file, file_len) }, body.transactions.len())?;
+        receipts::check(&header, &rs)?;
+        let i = index as usize;
+        let tx = body.transactions.get(i).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no transaction {i}, the block has {}",
+                body.transactions.len()
+            )
+        })?;
+        let receipt = receipts_json(&header, &body, &rs, Some(i))?;
+        json_out(json!({ "transaction": tx_json(i, tx)?, "receipt": receipt[0] }))
     })())
 }

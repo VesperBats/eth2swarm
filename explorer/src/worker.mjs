@@ -373,6 +373,16 @@ const ops = {
     return onChain((c) => c.newestLogBlock());
   },
 
+  /** One transaction by its place, with its receipt (`Chain.txAt`). */
+  txAt({ number, index }) {
+    return onChain((c) => c.txAt({ number, index }));
+  },
+
+  /** How far back this node's blocks and address index go (`Chain.historyReach`). */
+  historyReach() {
+    return onChain((c) => c.historyReach());
+  },
+
   /** What an address page row's transaction moved for the address (`Chain.movement`). */
   movement({ address, entry }) {
     return onChain((c) => c.movement(address, entry));

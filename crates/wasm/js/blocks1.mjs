@@ -211,6 +211,25 @@ export class Blocks1 {
     return { trusted: await this._ended(summaries, q), behind: true, ended: true };
   }
 
+  /**
+   * A `Trusted` for this owner's records of closed periods, from the block `{number, hash}` that
+   * another blocks1 reader (`newer`) holds and the light client verified, for a dataset that is
+   * still being uploaded and has no end record yet. Those records are checked as always,
+   * through their period record against `summaries`; the block only says which periods are
+   * closed. `firstBlock`: where the dataset starts, as it may have no origin record yet.
+   */
+  async _under(newer, { number, hash }, summaries, firstBlock) {
+    this._origin ??= { firstBlock, firstBlockHash: null };
+    const tr = await this.#trusted(number, hash, false, await newer._headerPayload(number));
+    keepOrDrop(tr, () => tr.summaries(summaries));
+    return tr;
+  }
+
+  /** Header record `n`'s payload: the owner's (its signature is checked), and no more than that. */
+  _headerPayload(n) {
+    return this.#headerPayload(n);
+  }
+
   /** An ended dataset's last block, through its period record and the summaries. */
   async _ended(summaries, q) {
     const e2s = this.e2s;
@@ -460,6 +479,22 @@ export class Blocks1 {
       this.e2s.x.blocks1_receipts(a, an, b, bn, c, cn),
     ).map(receiptOut);
     return { receipts, file: own(file) };
+  }
+
+  /**
+   * One transaction of a verified header's block and its receipt, `{transaction, receipt}`, as
+   * `body()` and `receipts()` give them: both files are read at once and checked whole, but
+   * no other transaction's sender is recovered.
+   */
+  async transactionAt(header, index) {
+    const [body, receipts] = await Promise.all(
+      ['body', 'receipts'].map(async (name) => {
+        const what = `the ${name} of block ${header.number}`;
+        return unpack(this.e2s, header, name, await readFile(this.e2s, this.src, bytes(header[`${name}Ref`], 32), { max: MAX_FILE }, what));
+      }),
+    );
+    const out = this.#json([bytes(header.rlp), body, receipts], (a, an, b, bn, c, cn) => this.e2s.x.blocks1_tx(a, an, b, bn, c, cn, index));
+    return { transaction: txOut(out.transaction), receipt: receiptOut(out.receipt) };
   }
 }
 

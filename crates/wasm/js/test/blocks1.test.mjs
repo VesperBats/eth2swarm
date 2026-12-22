@@ -248,6 +248,23 @@ test('an ended dataset: its end record, through its period record', async () => 
   await assert.rejects(reader(stores.open)._ended(summaries, PERIOD + 1), (e) => e instanceof Missing && e.noEnd === true);
 });
 
+test('a dataset without an end record yet: closed periods under another reader\'s trusted block', async () => {
+  const newer = reader(stores.closed);
+  const top = await newer._fromFinalized(FIRST + 200, hashes[200]);
+  // Neither an origin, nor an end record, nor the trusted block.
+  const partial = new Map(stores.closed);
+  for (const a of [address(12, 0), address(KIND.header, FIRST + 200)]) partial.delete(a);
+  const b = reader(partial);
+  const h = await b.header(FIRST + 7, await b._under(newer, top, summaries, FIRST));
+  assert.deepEqual([h.hash, h.by], [hashes[7], 'period']);
+  await assert.rejects(b.header(FIRST - 1, await b._under(newer, top, summaries, FIRST)), OutOfWindow);
+  // Not uploaded yet, or summaries that name another root for the period.
+  partial.delete(address(KIND.header, FIRST + 8));
+  await assert.rejects(b.header(FIRST + 8, await b._under(newer, top, summaries, FIRST)), Missing);
+  const lying = await b._under(newer, top, [...summaries.slice(0, -1), hashes[0]], FIRST);
+  await assert.rejects(b.header(FIRST + 7, lying), VerifyError);
+});
+
 // Mainnet block 26,547,105: types 0, 2, 3 and 4, 139 transactions, 16 withdrawals.
 const main = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-mainnet.bin`));
 // Each part its length (u32 LE) first: the header's RLP, the receipts file, the root chunks
@@ -310,6 +327,13 @@ test('a mainnet body and its receipts', async () => {
     logs,
     logs.map((_, i) => i),
   );
+  // One transaction alone: the same as from both lists, a creation's address and log indexes too.
+  const picks = [0, auth.index, 138, ...body.transactions.filter((t) => t.to === null).map((t) => t.index)];
+  for (const i of picks) {
+    const one = await b.transactionAt(header, i);
+    assert.deepEqual(one, { transaction: body.transactions[i], receipt: receipts[i] });
+  }
+  await assert.rejects(b.transactionAt(header, 139), /no transaction 139/);
   // A body file from the cache is checked again: one byte changed is refused.
   const bad = structuredClone(body);
   bad.file[bad.file.length - 1] ^= 1;
@@ -322,6 +346,7 @@ test('a mainnet body and its receipts', async () => {
   );
   await assert.rejects(swapped.body(header), VerifyError);
   await assert.rejects(swapped.receipts(header, body), VerifyError);
+  await assert.rejects(swapped.transactionAt(header, 0), VerifyError);
 });
 
 
