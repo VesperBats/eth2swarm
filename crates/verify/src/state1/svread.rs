@@ -127,7 +127,9 @@ impl OpenVersion {
     /// key (the keccak256 of the address) is `key`: `account` must be the one
     /// [`OpenVersion::account`] proved for `key` at this version. Fails with [`NoStorage`]
     /// for a version that publishes none, and with [`StorageMismatch`] when the records do
-    /// not fit together, which cannot say which of them is wrong.
+    /// not fit together, which cannot say which of them is wrong. A record that `fetch` does
+    /// not find is `fetch`'s own error: if no source has it, a section-7 entry that named a
+    /// chunk never written may be the wrong record.
     pub fn slot(
         &self,
         key: &B256,
@@ -675,16 +677,16 @@ impl OpenVersion {
                         !slots.is_empty(),
                         "state1: storage node record with no slot"
                     );
-                    ensure!(
-                        !ext || nibbles(&slots[0].0)[at] != nibbles(&slots[slots.len() - 1].0)[at],
-                        "state1: an extension to a storage node that is not a branch"
-                    );
                     if hashed(subtree_rlp(&leaves(&slots)?, at)?.as_deref())? != expect {
                         return Err(blame(anyhow!(
                             "state1: storage node record's slots do not rebuild the node its \
                              parent names"
                         )));
                     }
+                    ensure!(
+                        !ext || nibbles(&slots[0].0)[at] != nibbles(&slots[slots.len() - 1].0)[at],
+                        "state1: an extension to a storage node that is not a branch"
+                    );
                     return Ok(lookup(&slots, key));
                 }
                 Some(Held::Node(n, _)) => {

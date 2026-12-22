@@ -1570,6 +1570,22 @@ mod tests {
             id::section7(1, 4, &h, 2),
             named(&format!("eth:1:state1:slice:4:{hh}:7:2"))
         );
+        // Part 0 of a chunk is at the chunk's own identifier.
+        assert_eq!(id::section7_part(1, 4, &h, 2, 0), id::section7(1, 4, &h, 2));
+        assert_eq!(
+            id::section7_part(1, 4, &h, 2, 3),
+            named(&format!("eth:1:state1:slice:4:{hh}:7:2:part:3"))
+        );
+        assert_eq!(
+            id::contract_section_part(1, 4, &h, &a, 3, 7, 0),
+            id::contract_section(1, 4, &h, &a, 3, 7)
+        );
+        assert_eq!(
+            id::contract_section_part(1, 4, &h, &a, 3, 7, 5),
+            named(&format!(
+                "eth:1:state1:slice:4:{hh}:storage:{ah}:3:7:part:5"
+            ))
+        );
         assert_eq!(
             id::section7_at(1, 4, &h, 2, &[1, 2, 3, 4, 5, 6]).unwrap(),
             named(&format!("eth:1:state1:slice:4:{hh}:7:2:123456"))
@@ -1585,6 +1601,78 @@ mod tests {
         assert!(id::node(1, 9, &a, &[]).is_err());
         assert!(id::node(1, 9, &a, &[16]).is_err());
         assert!(id::companion_at(1, 9, 5, &[0; 65]).is_err());
+    }
+
+    /// A storage chunk in parts reads by the one part its index names, and an index or a
+    /// part that does not fit the others is refused.
+    #[test]
+    fn a_storage_chunk_in_parts_refuses_what_does_not_fit() {
+        // Section 3 of a contract cut at 12 bits: 8 bits of group keys, here chunk 0 of 2.
+        let of = ChunkOf::Contract {
+            b: 12,
+            t: 3,
+            i: 0,
+            m: 2,
+        };
+        let groups: Vec<Vec<u8>> = (0..24u32)
+            .map(|parent| {
+                let children = (0..16u8)
+                    .map(|n| (n, keccak256([parent as u8, n])))
+                    .collect();
+                hash_group_bytes(&HashGroup { parent, children }).unwrap()
+            })
+            .collect();
+        let recs = storage_chunk_records(of, &groups).unwrap();
+        assert!(recs.len() >= 3, "{} parts", recs.len());
+        let read = |recs: &[Vec<u8>], want: u32| {
+            read_storage_chunk(
+                &mut |id| {
+                    let p = U256::from_be_bytes(id.0).to::<usize>();
+                    recs.get(p)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("no part"))
+                },
+                |p| B256::from(U256::from(p)),
+                of,
+                want,
+            )
+        };
+        for want in 0..24 {
+            assert!(read(&recs, want).unwrap().keys().contains(&want));
+        }
+        let first: Vec<u32> = recs[1..]
+            .iter()
+            .map(|r| StorageChunk::decode(r, of).unwrap().keys()[0])
+            .collect();
+        // Part 0: the header, the part byte, the count, then each later part's first key.
+        let count = crate::format::HEADER_LEN + 1;
+        let with_count = |n: u16| {
+            let mut r = recs.clone();
+            r[0][count..count + 2].copy_from_slice(&n.to_be_bytes());
+            r
+        };
+        let with_index = |j: usize, key: u32| {
+            let mut r = recs.clone();
+            let at = count + 2 + 4 * j;
+            r[0][at..at + 4].copy_from_slice(&key.to_be_bytes());
+            r
+        };
+        for (bad, want, says) in [
+            (with_count(1), 0, "a storage chunk of 1 parts"),
+            (with_count(MAX_PARTS as u16 + 1), 0, "a storage chunk of"),
+            (with_index(1, first[0]), 0, "parts out of order"),
+            (with_index(recs.len() - 2, 200), 0, "outside chunk 0 of 2"),
+            (
+                with_index(0, first[0] - 1),
+                0,
+                "part 0 of a storage chunk reaches",
+            ),
+            (with_index(0, first[0] + 1), first[0] + 1, "does not start"),
+            (with_index(1, first[1] - 1), first[0], "reaches past part 2"),
+        ] {
+            let e = read(&bad, want).unwrap_err().to_string();
+            assert!(e.contains(says), "{e}, not: {says}");
+        }
     }
 
     #[test]

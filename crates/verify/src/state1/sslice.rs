@@ -370,6 +370,12 @@ fn incremental(
             i + deltas[i..].partition_point(|x| key_prefix(&x.key, b.into()).is_ok_and(|p| p <= q));
         let mine = &deltas[i..next];
         let end = state.slots(account, b.into(), q)?;
+        // Cut at 0 bits, this bucket is all the contract holds; above that the check of the
+        // root below finds a contract without slots.
+        ensure!(
+            d > 0 || !end.is_empty(),
+            "state1: large contract {account} with no slot"
+        );
         let start = at_start(&end, mine)?;
         let (entry, below) = bucket_entry(b, q, Some((&start, mine)), &end)?;
         let diff = matches!(entry, StorageBucketEntry::Diff(_));
@@ -712,14 +718,35 @@ fn groups(
 /// Records below a split group: the path and the payload.
 type GroupBelow = Vec<(Vec<u8>, Vec<u8>)>;
 
+/// The bytes a section-7 list of these entries takes: its count and the entries. `None`
+/// above `room`, found without encoding them all: anyone can grind more contracts into one
+/// account bucket than a list's count can hold.
+fn list_len(list: &[Entry], room: usize) -> Result<Option<usize>> {
+    let mut len = 2;
+    for e in list {
+        // One entry's group: the prefix, the form and the count before it.
+        len += section7_group_bytes(&Section7Group {
+            prefix: 0,
+            body: Section7Body::List(vec![e.clone()]),
+        })?
+        .len()
+            - 7;
+        if len > room {
+            return Ok(None);
+        }
+    }
+    Ok(Some(len))
+}
+
 /// A section-7 group's bytes, split along the account key where its entries do not fit a
 /// chunk alone, and the records below it then.
 fn group(cut: Cut, prefix: u32, list: &[Entry]) -> Result<(Vec<u8>, GroupBelow)> {
-    let bytes = section7_group_bytes(&Section7Group {
-        prefix,
-        body: Section7Body::List(list.to_vec()),
-    })?;
-    if bytes.len() <= STORAGE_CHUNK_ROOM {
+    // The prefix and the form come before the list.
+    if list_len(list, STORAGE_CHUNK_ROOM - 5)?.is_some() {
+        let bytes = section7_group_bytes(&Section7Group {
+            prefix,
+            body: Section7Body::List(list.to_vec()),
+        })?;
         return Ok((bytes, vec![]));
     }
     let mut below = Vec::new();
@@ -756,19 +783,13 @@ fn below_group(
     list: &[Entry],
     out: &mut GroupBelow,
 ) -> Result<()> {
-    // The bucket group's bytes less its prefix and form are the list's. The record: the
-    // header, the part, the path with its length.
-    let entries = section7_group_bytes(&Section7Group {
-        prefix,
-        body: Section7Body::List(list.to_vec()),
-    })?
-    .len()
-        - 5;
-    let body = if crate::format::HEADER_LEN + 1 + 2 + path.len() + entries <= MAX_RECORD {
+    // The record: the header, the part, the path with its length, then the list.
+    let room = MAX_RECORD - (crate::format::HEADER_LEN + 1 + 2 + path.len());
+    let body = if list_len(list, room)?.is_some() {
         Section7Body::List(list.to_vec())
     } else {
         if path.len() == 64 {
-            bail!("state1: a contract's section-7 entry of {entries} bytes");
+            bail!("state1: a contract's section-7 entry of more than {room} bytes");
         }
         let mut mask = 0u16;
         for part in by_nibble(list, path.len() + 1) {
