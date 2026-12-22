@@ -1,24 +1,16 @@
 {
   "chain": 1,
-  "release": "Swarm mainnet: blocks from 26570380 (beacon period 1930 on), head blocks, state1 nibble 0 at block 26573507 (all accounts where the node holds the whole base, as Wasp does)",
+  "release": "Swarm mainnet: blocks from 26570380 (beacon period 1930 on), head blocks, state1 whole base at block 26651700 (accounts, storage, code) with account versions from block 26651701",
   "anchor": {
-    "period": 1930,
-    "root": "0x53b26278f12031cf2d995f9b55dfea60d5ea191a6f4d4f240aee4d6963852c18"
+    "period": 1943,
+    "root": "0xfeb7a724cc80a91910f89353c564fa12053cf21c77cc05ae28d95c847780bfc6"
   },
   "owners": {
     "blocks1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
     "tx1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
     "addr1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
     "lc1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
-    "state1": [
-      {
-        "owner": "0x4d04fa246cee51055cd9bde8cf3def2c144b1ced"
-      },
-      {
-        "owner": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
-        "nibble": 0
-      }
-    ],
+    "state1": "0xd942f11e5f5cb9aca57ac15a298e6d478a1cc457",
     "head": "0xf234bf24d08b794704a2ef11d60ffe967a904d16"
   }
 }
