@@ -362,7 +362,8 @@ export class State1 {
               known.add(id);
               get(id);
             }
-            both = first > 0 && known.size > first;
+            // None at the base; a second time more: the second wave.
+            both = known.size === 0 || (first > 0 && known.size > first);
           };
           values.set(k, BigInt(await this.#drive(h, ahead, fetched, stop)));
         } catch (e) {

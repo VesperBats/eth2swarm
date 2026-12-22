@@ -695,8 +695,22 @@ test('versions: slots take the round trips the format names', async () => {
     taken.push(rounds);
   }
   // The version record, then the account's records with the storage's first: all that a small
-  // contract needs. (The second wave, a large one's, is the Rust test's, svtests.rs.)
-  assert.deepEqual(taken, [2, 2, 2]);
+  // contract needs. The last version makes it large: its own records are a third round trip.
+  assert.deepEqual(taken, [2, 2, 3]);
+  state.close();
+});
+
+test('versions: a signed companion that does not fit ends the read, with over', async () => {
+  const { address, forgedAt } = meta.vault;
+  const { state, blocks, trusted } = await setup('mainnet', { owner: meta.forged.companion });
+  const header = await blocks.header(forgedAt, trusted);
+  // The account reads: its records are the honest ones.
+  assert.notEqual((await state.accountAt(address, header)).account, null);
+  await assert.rejects(state.storageAt(address, [word(1)], header), (e) => {
+    assert.ok(e instanceof VerifyError, String(e));
+    assert.equal(e.over, true);
+    return true;
+  });
   state.close();
 });
 
