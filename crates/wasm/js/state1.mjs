@@ -362,7 +362,8 @@ export class State1 {
               known.add(id);
               get(id);
             }
-            both = first > 0 && known.size > first;
+            // None at the base; a second time more: the second wave.
+            both = known.size === 0 || (first > 0 && known.size > first);
           };
           values.set(k, BigInt(await this.#drive(h, ahead, fetched, stop)));
         } catch (e) {
@@ -479,7 +480,7 @@ export class State1 {
     const asked = this.#asked(slots);
     return this.#accountAt(address, header, 'storageAt', async (read, { block, account }, fetched) => {
       const has = this.e2s._call([], () => this.#x().s1v_storage(read))[0] === 1;
-      if (!has && account.storageRoot.toLowerCase() !== EMPTY_ROOT) {
+      if (!has && slots.length > 0 && account.storageRoot.toLowerCase() !== EMPTY_ROOT) {
         throw new NoStorage(`the version of block ${block} publishes accounts only, no storage`);
       }
       return this.#slots(read, asked, fetched);

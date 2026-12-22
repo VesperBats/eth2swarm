@@ -22,11 +22,10 @@ use ethswarm_verify::state1::read::Base;
 use ethswarm_verify::state1::records::{Cut, id};
 use ethswarm_verify::state1::sread::{Code, check_code_chunks};
 use ethswarm_verify::state1::step::{
-    CodeRead, Need, OpenBase, SlotRead, StateRead, VersionRead, read_over,
+    At, CodeRead, Need, OpenBase, SlotRead, StateRead, VersionRead, read_over,
 };
 use ethswarm_verify::state1::storage::CODE_CHUNK;
 use ethswarm_verify::state1::versions::{self, Ready};
-use ethswarm_verify::state1::vread::OpenVersion;
 use serde_json::{Value, json};
 
 use crate::blocks1::header_rlp;
@@ -48,7 +47,8 @@ thread_local! {
 struct Handles {
     next: u32,
     live: HashMap<u32, Step>,
-    /// The account a read proved, by its handle: slot reads start from it one by one.
+    /// The accounts live reads proved, by handle: slot reads start from them one by one.
+    /// [`s1_drop`] removes an entry with its read, whose number may be given again.
     proved: HashMap<u32, (At, B256, Account)>,
 }
 
@@ -401,13 +401,6 @@ pub extern "C" fn s1v_storage_wave(h: u32) -> i32 {
     }))
 }
 
-/// Where a read proved its account.
-#[derive(Clone)]
-enum At {
-    Base(Base),
-    Version(OpenVersion),
-}
-
 /// The account a read `read` proved, which must be done and present, with its key and where.
 /// Proved once per read, not per slot.
 fn proved(read: u32) -> anyhow::Result<(At, B256, Account)> {
@@ -463,10 +456,7 @@ pub unsafe extern "C" fn s1s_read(read: u32, ptr: *const u8, len: usize) -> i32 
             .chunks(32)
             .flat_map(|s| {
                 let (account, slot) = (account.clone(), B256::from_slice(s));
-                keep(Step::Slot(match at.clone() {
-                    At::Base(b) => SlotRead::new(b, key, account, slot),
-                    At::Version(v) => SlotRead::at_version(v, key, account, slot),
-                }))
+                keep(Step::Slot(SlotRead::from(at.clone(), key, account, slot)))
             })
             .collect())
     })())

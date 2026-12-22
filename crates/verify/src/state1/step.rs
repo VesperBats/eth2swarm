@@ -345,9 +345,10 @@ fn vread(chain: u64, root: B256, key: &B256, fed: &Fed) -> Result<Need<Option<Ac
     fed.run(|fetch| OpenVersion::open(chain, root, fetch)?.account(key, fetch))
 }
 
-/// Where a slot is read: at the base's block, or at a version.
+/// Where an account was proved, and its slots and code are read: at the base's block, or at
+/// a version.
 #[derive(Debug, Clone)]
-enum At {
+pub enum At {
     Base(Base),
     Version(OpenVersion),
 }
@@ -392,7 +393,8 @@ impl SlotRead {
         Self::from(At::Version(version), key, account, slot)
     }
 
-    fn from(at: At, key: B256, account: Account, slot: B256) -> Self {
+    /// Either of the two.
+    pub fn from(at: At, key: B256, account: Account, slot: B256) -> Self {
         Self {
             at,
             key,
