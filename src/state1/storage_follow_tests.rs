@@ -1,0 +1,672 @@
+//! The follower with storage over a synthetic chain: contracts that grow, are cut again,
+//! lose their storage, appear and go, through a reorganization, finality with merges and a
+//! stop; every slot read back at the versions through the version reader. The backfill's
+//! slices are the follower's, byte for byte, and a follower of accounts only takes them
+//! over.
+
+use super::follow::{Follower, Header, Out, Source};
+use super::follow_tests::{MemCopy, Records};
+use super::storage::{Changes, ContractChange, Store};
+use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
+use super::storage_diff::block_diff;
+use super::storage_slices::StorageSlices;
+use super::storage_tries::Tries;
+use super::work::Edit;
+use super::work_tests::{MemBuckets, hash, mem_refs, prefix_of, root_of};
+use alloy::primitives::{B256, U256, keccak256};
+use anyhow::{Result, anyhow, ensure};
+use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
+use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
+use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::sslice::Form;
+use ethswarm_verify::state1::testkit::{self, upper};
+use ethswarm_verify::state1::trie::streamed_root;
+use ethswarm_verify::state1::vread::OpenVersion;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+const CHAIN: u64 = 1;
+const S: u64 = 64;
+
+/// A contract's slots by position.
+type Slots = BTreeMap<u64, u64>;
+/// The contracts, by the number their key is made of; one that is absent has no account.
+type State = BTreeMap<u64, Slots>;
+
+fn key(i: u64) -> B256 {
+    keccak256(format!("contract {i}"))
+}
+
+fn pos(p: u64) -> B256 {
+    B256::from(U256::from(p))
+}
+
+/// Slot `p`'s value: long ones for some positions.
+fn word(p: u64, v: u64) -> Vec<u8> {
+    let v = if p.is_multiple_of(5) {
+        U256::from(v) << 200
+    } else {
+        U256::from(v)
+    };
+    v.to_be_bytes_trimmed_vec()
+}
+
+thread_local! {
+    /// The hashed positions and the storage roots computed before: an unoptimised build
+    /// spends minutes on them otherwise.
+    static HASHED: RefCell<HashMap<u64, B256>> = RefCell::default();
+    static ROOTS: RefCell<HashMap<Slots, B256>> = RefCell::default();
+}
+
+/// The trie key of slot `p`.
+fn hashed(p: u64) -> B256 {
+    HASHED.with_borrow_mut(|m| *m.entry(p).or_insert_with(|| keccak256(pos(p))))
+}
+
+fn sorted(slots: &Slots) -> Vec<(B256, Vec<u8>)> {
+    let m: BTreeMap<B256, Vec<u8>> = slots
+        .iter()
+        .map(|(p, v)| (hashed(*p), word(*p, *v)))
+        .collect();
+    m.into_iter().collect()
+}
+
+fn storage_root(slots: &Slots) -> B256 {
+    if slots.is_empty() {
+        return EMPTY_ROOT;
+    }
+    if let Some(r) = ROOTS.with_borrow(|m| m.get(slots).copied()) {
+        return r;
+    }
+    let root = streamed_root(
+        sorted(slots)
+            .into_iter()
+            .map(|(k, v)| Ok((k, ethswarm_verify::state1::rlp::bytes(&v)))),
+    )
+    .unwrap();
+    ROOTS.with_borrow_mut(|m| m.insert(slots.clone(), root));
+    root
+}
+
+fn code(i: u64) -> Vec<u8> {
+    // One of them longer than a record.
+    vec![i as u8 + 1; if i == 3 { 9000 } else { 40 }]
+}
+
+fn account(i: u64, slots: &Slots, n: u64) -> Account {
+    Account {
+        nonce: 1,
+        balance: U256::from(n),
+        storage_root: storage_root(slots),
+        code_hash: keccak256(code(i)),
+    }
+}
+
+fn accounts(s: &State, n: u64) -> BTreeMap<B256, Account> {
+    s.iter()
+        .map(|(i, x)| (key(*i), account(*i, x, n)))
+        .collect()
+}
+
+struct Block {
+    header: Header,
+    state: State,
+    storage: Changes,
+    edits: Vec<(B256, Edit)>,
+    codes: Vec<(B256, Vec<u8>)>,
+}
+
+struct Chain {
+    base: State,
+    prefixes: BTreeSet<u32>,
+    blocks: Vec<Block>,
+    lag: u64,
+    tries: Option<Tries>,
+    codes: Vec<(B256, Vec<u8>)>,
+}
+
+impl Chain {
+    fn state(&self, n: u64) -> &State {
+        match n {
+            S => &self.base,
+            _ => &self.blocks[(n - S - 1) as usize].state,
+        }
+    }
+
+    fn tip(&self) -> u64 {
+        S + self.blocks.len() as u64
+    }
+
+    fn push(&mut self, state: State, tag: &str) {
+        let n = self.tip() + 1;
+        let before = self.state(n - 1).clone();
+        let mut storage = Changes::new();
+        let mut codes = vec![];
+        let mut edits = vec![];
+        for i in before.keys().chain(state.keys()).collect::<BTreeSet<_>>() {
+            let (x, y) = (before.get(i), state.get(i));
+            edits.push((key(*i), Edit::Set(y.map(|s| account(*i, s, n)))));
+            if x.is_none() {
+                codes.push((keccak256(code(*i)), code(*i)));
+            }
+            let none = Slots::new();
+            let (from, to) = (x.unwrap_or(&none), y.unwrap_or(&none));
+            // A trace also names slots written with the value they had.
+            let named = to.iter().next().map(|(p, _)| *p);
+            let slots = from
+                .keys()
+                .chain(to.keys())
+                .filter(|p| from.get(p) != to.get(p) || Some(**p) == named)
+                .map(|p| (hashed(*p), to.get(p).map(|v| word(*p, *v))))
+                .collect();
+            let wipe = y.is_none() || x.is_none();
+            storage.insert(
+                key(*i),
+                ContractChange {
+                    wipe,
+                    slots: if y.is_none() { BTreeMap::new() } else { slots },
+                },
+            );
+        }
+        let header = Header {
+            number: n,
+            hash: if tag.is_empty() {
+                hash(n)
+            } else {
+                keccak256(format!("{tag} {n}"))
+            },
+            parent: self.blocks.last().map_or(hash(S), |b| b.header.hash),
+            state_root: root_of(&accounts(&state, n), &self.prefixes),
+            slot: n,
+        };
+        self.blocks.push(Block {
+            header,
+            state,
+            storage,
+            edits,
+            codes,
+        });
+    }
+}
+
+impl Source for Chain {
+    fn finalized(&mut self) -> Result<u64> {
+        Ok(self.tip().saturating_sub(self.lag).max(S))
+    }
+    fn head(&mut self) -> Result<u64> {
+        Ok(self.tip())
+    }
+    fn header(&mut self, n: u64) -> Result<Header> {
+        ensure!(n > S, "the base's header");
+        self.blocks
+            .get((n - S - 1) as usize)
+            .map(|b| b.header.clone())
+            .ok_or_else(|| anyhow!("no block {n}"))
+    }
+    fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
+        let b = &self.blocks[(h.number - S - 1) as usize];
+        assert_eq!(b.header, *h);
+        let roots = self.tries.as_mut().unwrap().apply(h, &b.storage)?;
+        for (i, slots) in &b.state {
+            if let Some(r) = roots.get(&key(*i)) {
+                assert_eq!(*r, storage_root(slots), "contract {i} at {}", h.number);
+            }
+        }
+        self.codes = b.codes.clone();
+        Ok(b.edits.clone())
+    }
+    fn finalize(&mut self, n: u64, hash: B256) -> Result<()> {
+        self.tries.as_mut().unwrap().finalize(n, hash)
+    }
+    fn tries(&self) -> Option<&Tries> {
+        self.tries.as_ref()
+    }
+    fn codes(&mut self) -> Vec<(B256, Vec<u8>)> {
+        std::mem::take(&mut self.codes)
+    }
+}
+
+/// The storage database at the base block, its forms listed.
+fn store(path: &Path, base: &State) -> Store {
+    let store = Store::open(path, 1 << 24).unwrap();
+    let changes: Changes = base
+        .iter()
+        .map(|(i, s)| {
+            (
+                key(*i),
+                ContractChange {
+                    wipe: false,
+                    slots: sorted(s).into_iter().map(|(k, v)| (k, Some(v))).collect(),
+                },
+            )
+        })
+        .collect();
+    let layer = store.view(&[]).apply(&changes).unwrap();
+    store.commit_block(&layer, S, hash(S)).unwrap();
+    assert!(store.seed_forms().unwrap().is_some());
+    assert_eq!(store.seed_forms().unwrap(), None, "once");
+    store
+}
+
+struct Setup {
+    dir: PathBuf,
+    chain: Chain,
+    out: Records,
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn slots(from: u64, to: u64, v: u64) -> Slots {
+    (from..to).map(|p| (p, v)).collect()
+}
+
+impl Setup {
+    /// The base: its records, account and storage, and a chain of no blocks.
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("state1-sfollow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base: State = [
+            (0, slots(0, 5, 1)),
+            (1, slots(0, 25, 2)),
+            (2, slots(0, 900, 3)),
+            (4, slots(0, 400, 4)),
+            (5, Slots::new()),
+        ]
+        .into();
+        let prefixes: BTreeSet<u32> = (0..8).map(|i| prefix_of(&key(i))).collect();
+        assert_eq!(prefixes.len(), 8);
+        let all: Vec<Entry> = accounts(&base, S).into_iter().collect();
+        let empty: Vec<u32> = prefixes
+            .iter()
+            .copied()
+            .filter(|p| !all.iter().any(|(k, _)| prefix_of(k) == *p))
+            .collect();
+        let synthetic = testkit::mainnet(CHAIN, S, hash(S), &all, &empty, &[]);
+        let mut out = Records(synthetic.records.into_iter().collect());
+        let store = store(&dir.join("s.redb"), &base);
+        for p in &prefixes {
+            base_objects(&store, *p, p + 1, || true, &mut |o| {
+                let (id, rec) = record(CHAIN, S, &o)?;
+                out.put(id, rec)
+            })
+            .unwrap();
+        }
+        Self {
+            dir,
+            chain: Chain {
+                base,
+                prefixes,
+                blocks: vec![],
+                lag: 70,
+                tries: Some(Tries::with_slices(store).unwrap()),
+                codes: vec![],
+            },
+            out,
+        }
+    }
+
+    fn copy(&self) -> MemCopy {
+        let mut by: BTreeMap<u32, Vec<Entry>> = BTreeMap::new();
+        for (k, a) in accounts(&self.chain.base, S) {
+            by.entry(prefix_of(&k)).or_default().push((k, a));
+        }
+        let tops = self
+            .chain
+            .prefixes
+            .iter()
+            .map(|p| {
+                let b =
+                    bucket(CHAIN, S, Cut::Mainnet, *p, by.get(p).map_or(&[][..], |v| v)).unwrap();
+                (
+                    *p,
+                    [
+                        ref_bytes(&b.tops[0]).unwrap(),
+                        ref_bytes(&b.tops[1]).unwrap(),
+                    ],
+                )
+            })
+            .collect();
+        MemCopy {
+            buckets: MemBuckets(by),
+            refs: mem_refs(&upper(&tops, &[])),
+            base: S,
+            block: (S, hash(S)),
+        }
+    }
+
+    fn side(&self, name: &str) -> StorageSlices {
+        StorageSlices::open(&self.dir.join(name), CHAIN, S).unwrap()
+    }
+
+    /// Blocks up to `to`, by [`evolve`].
+    fn grow(&mut self, to: u64, tag: &str) {
+        while self.chain.tip() < to {
+            let n = self.chain.tip() + 1;
+            let s = evolve(self.chain.state(n - 1), n - S);
+            self.chain.push(s, tag);
+        }
+    }
+
+    fn run(&mut self, f: &mut Follower<MemCopy>) {
+        while f.step(&mut self.chain, &mut self.out).unwrap() {}
+    }
+
+    /// Reads slots of every contract at block `n`: those at the edges of what each held.
+    fn check(&self, n: u64) {
+        let b = &self.chain.blocks[(n - S - 1) as usize];
+        let mut fetch = |id: B256| {
+            self.out
+                .0
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow!("no record {id}"))
+        };
+        let v = OpenVersion::open(CHAIN, b.header.state_root, &mut fetch).unwrap();
+        for i in 0..8 {
+            let got = v.account(&key(i), &mut fetch).unwrap();
+            let want = b.state.get(&i).map(|s| account(i, s, n));
+            assert_eq!(got, want, "contract {i} at {n}");
+            let (Some(a), Some(s)) = (got, b.state.get(&i)) else {
+                continue;
+            };
+            let some = s.keys().step_by(s.len() / 9 + 1).copied();
+            for p in some.chain([0, 7, 24, 30, 399, 899, 5000]) {
+                let want = s
+                    .get(&p)
+                    .map_or(U256::ZERO, |v| U256::from_be_slice(&word(p, *v)));
+                let got = v
+                    .slot(&key(i), &a, &pos(p), &mut fetch)
+                    .unwrap_or_else(|e| panic!("contract {i}, slot {p} at {n}: {e:#}"));
+                assert_eq!(got, want, "contract {i}, slot {p} at {n}");
+            }
+            // The code, once a block brought it.
+            if !self.chain.base.contains_key(&i) {
+                let id = ethswarm_verify::state1::storage::id::code(CHAIN, &a.code_hash);
+                assert!(self.out.0.contains_key(&id), "the code of contract {i}");
+            }
+        }
+    }
+}
+
+/// The state after block `n` (counted from the base) over the one before it.
+fn evolve(before: &State, n: u64) -> State {
+    let mut s = before.clone();
+    // Small, a slot changed or cleared at a time.
+    if n.is_multiple_of(2) {
+        s.get_mut(&0).unwrap().insert(n % 9, n);
+    } else {
+        s.get_mut(&0).unwrap().remove(&(n % 9));
+    }
+    // Grows out of small, and on.
+    s.get_mut(&1)
+        .unwrap()
+        .extend(slots(25 + 6 * n, 31 + 6 * n, n));
+    // Large, two slots a block, and cut down to a few slots at block 40; it grows back.
+    let c = s.get_mut(&2).unwrap();
+    if n == 40 {
+        c.retain(|p, _| *p < 12);
+    }
+    c.insert(n * 7 % 900, n);
+    c.insert(5000 + n, n);
+    // Created at 10, gone at 50, created again at 100; it holds slots from its second block.
+    match n {
+        10 | 100 => {
+            s.insert(3, Slots::new());
+        }
+        50 => {
+            s.remove(&3);
+        }
+        _ => {
+            if let Some(c) = s.get_mut(&3) {
+                c.extend(slots(3 * n, 3 * n + 3, n));
+            }
+        }
+    }
+    // Large, emptied at 90, its account left.
+    if n == 90 {
+        s.get_mut(&4).unwrap().clear();
+    } else if n < 90 {
+        s.get_mut(&4).unwrap().insert(n % 400, n);
+    }
+    // Untouched for long, then a lot at once.
+    if n == 77 {
+        s.get_mut(&5).unwrap().extend(slots(0, 700, n));
+    }
+    s
+}
+
+#[test]
+fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
+    let mut t = Setup::new("all");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 120, "");
+    t.run(&mut f);
+    assert_eq!((f.tip().0, f.copy.block.0), (S + 120, S + 50));
+    // A reorganization of the last four blocks.
+    t.chain.blocks.truncate(116);
+    t.grow(S + 130, "fork");
+    t.run(&mut f);
+    assert_eq!(f.tip().1, t.chain.blocks[129].header.hash);
+    for n in [
+        1, 9, 11, 39, 40, 41, 49, 50, 64, 77, 90, 91, 100, 116, 117, 130,
+    ] {
+        t.check(S + n);
+    }
+    // A stop, and one more between the storage database's commit and the working copy's.
+    let copy = f.copy;
+    let next = t.chain.blocks[60].header.clone();
+    assert_eq!(next.number, copy.block.0 + 1);
+    t.side("slices")
+        .keep(next.number, f_diff(&t, &next))
+        .unwrap();
+    t.chain
+        .tries
+        .as_mut()
+        .unwrap()
+        .finalize(next.number, next.hash)
+        .unwrap();
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 270, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 200);
+    assert!(f.state.stored.contains_key(&(7, 256)));
+    for n in [61, 128, 192, 193, 200, 256, 270] {
+        t.check(S + n);
+    }
+
+    // The backfill over the same final blocks: the same slices (the sink refuses other
+    // bytes under one identifier), the same database, the same forms.
+    let other = store(&t.dir.join("b.redb"), &t.chain.base);
+    let mut side = t.side("backfill");
+    let out = &mut t.out;
+    let sent = out.0.len();
+    for b in &t.chain.blocks[..200] {
+        let h = &b.header;
+        let mut layer = other.view(&[]).apply(&b.storage).unwrap();
+        let diff = block_diff(&other.view(&[]), &mut layer, &b.storage).unwrap();
+        side.keep(h.number, &diff).unwrap();
+        other.commit_block(&layer, h.number, h.hash).unwrap();
+        side.finalize(
+            Cut::Mainnet,
+            h.number,
+            h.hash,
+            None,
+            |_| true,
+            &other.view(&[]),
+            &mut |id, rec| out.put(id, rec),
+            || Ok(()),
+        )
+        .unwrap();
+    }
+    assert_eq!(out.0.len(), sent, "no slice the follower did not write");
+    assert_eq!(side.stored(), t.side("slices").stored());
+    let ours = t.chain.tries.as_ref().unwrap().store();
+    for i in 0..8 {
+        assert_eq!(
+            ours.view(&[]).form(&key(i)).unwrap(),
+            other.view(&[]).form(&key(i)).unwrap(),
+            "contract {i}"
+        );
+    }
+}
+
+/// The diff of a head block, as the follower holds it.
+fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
+    t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()
+}
+
+/// A follower of accounts only stops; the storage of its blocks is made after it, and it
+/// goes on with storage: every new version can be read, slots and all.
+#[test]
+fn an_account_follower_takes_storage_over_from_a_backfill() {
+    let mut t = Setup::new("takeover");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    t.grow(S + 170, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 100);
+    let copy = f.copy;
+
+    // Without the storage of its blocks it does not start.
+    let mut early = Follower::open(&dir, copy, Some(t.side("none")), &mut t.out).unwrap();
+    let e = early.step(&mut t.chain, &mut t.out).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("the storage slices are at block 64"),
+        "{e:#}"
+    );
+    let copy = early.copy;
+
+    let mut side = t.side("slices");
+    let other = store(&t.dir.join("b.redb"), &t.chain.base);
+    for b in &t.chain.blocks[..100] {
+        let h = &b.header;
+        let mut layer = other.view(&[]).apply(&b.storage).unwrap();
+        let diff = block_diff(&other.view(&[]), &mut layer, &b.storage).unwrap();
+        side.keep(h.number, &diff).unwrap();
+        other.commit_block(&layer, h.number, h.hash).unwrap();
+        let out = &mut t.out;
+        let to = S + 100;
+        side.finalize(
+            Cut::Mainnet,
+            h.number,
+            h.hash,
+            None,
+            |level| super::storage_backfill::in_cover(level, h.number, S, to),
+            &other.view(&[]),
+            &mut |id, rec| out.put(id, rec),
+            || Ok(()),
+        )
+        .unwrap();
+    }
+    // Block 164 over base 64: the slices to 128, 160 and 164.
+    assert_eq!(
+        side.stored().into_keys().collect::<Vec<_>>(),
+        [(2, 164), (5, 160), (6, 128)]
+    );
+    t.chain.tries = Some(Tries::with_slices(other).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    t.grow(S + 200, "");
+    t.run(&mut f);
+    // The head blocks it had published keep their versions, without storage.
+    for n in [171, 180, 200] {
+        t.check(S + n);
+    }
+}
+
+/// The re-cut rule against the trie: after every block a listed contract's cut has only
+/// branches above it, and stays within 4 bits of the base's rule unless a hole in the trie
+/// holds it down.
+#[test]
+fn a_contracts_cut_follows_its_size_and_its_shape() {
+    let t = Setup::new("forms");
+    let store = t.chain.tries.as_ref().unwrap().store();
+    let k = key(2);
+    let mut now = t.chain.base[&2].clone();
+    let mut row = store.view(&[]).form(&k).unwrap();
+    let mut seen = BTreeSet::new();
+    let mut n = S;
+    let mut recuts = 0;
+    let steps: Vec<(u64, u64)> = [
+        (900, 2600),
+        (2600, 9000),
+        (9000, 12_000),
+        (12_000, 9000),
+        (9000, 500),
+        (500, 20),
+        (20, 10),
+        (10, 700),
+        (700, 0),
+        (0, 40),
+    ]
+    .into();
+    for (from, to) in steps {
+        let mut at = from;
+        while at != to {
+            let next = if to > at {
+                (at + (at / 3).max(7)).min(to)
+            } else {
+                (at - (at / 3).max(3).min(at)).max(to)
+            };
+            let change: BTreeMap<B256, Option<Vec<u8>>> = if next > at {
+                now.extend(slots(at, next, n));
+                (at..next).map(|p| (hashed(p), Some(word(p, n)))).collect()
+            } else {
+                now.retain(|p, _| *p < next);
+                (next..at).map(|p| (hashed(p), None)).collect()
+            };
+            at = next;
+            n += 1;
+            let changes: Changes = [(
+                k,
+                ContractChange {
+                    wipe: false,
+                    slots: change,
+                },
+            )]
+            .into();
+            let mut layer = store.view(&[]).apply(&changes).unwrap();
+            let diff = block_diff(&store.view(&[]), &mut layer, &changes).unwrap();
+            store.commit_block(&layer, n, hash(n)).unwrap();
+            let all = sorted(&now);
+            let bytes: u64 = all.iter().map(|(_, v)| entry_len(v)).sum();
+            let was = row;
+            row = store.view(&[]).form(&k).unwrap();
+            let form =
+                |r: Option<super::storage::FormRow>| r.map_or(Form::Small, |r| Form::Large(r.b));
+            assert_eq!((diff[&k].start, diff[&k].end), (form(was), form(row)));
+            recuts += (form(was) != form(row)) as usize;
+            match row {
+                None => assert!(bytes <= 1024, "{bytes} bytes are not small"),
+                Some(r) => {
+                    assert_eq!(r.bytes, bytes);
+                    let keys: Vec<B256> = all.iter().map(|(k, _)| *k).collect();
+                    let depth = r.b.div_ceil(4) as usize;
+                    assert_eq!(
+                        super::storage_base::first_non_branch(&keys, depth),
+                        None,
+                        "block {n}: cut at {} bits",
+                        r.b
+                    );
+                    let cand = bits_for(bytes);
+                    assert!((r.b as u32) < cand + 4, "{} bits, by size {cand}", r.b);
+                    let rule = bits_of(&all);
+                    assert!(
+                        rule < r.b as u32 + 4 || cand <= r.cand as u32,
+                        "{} bits, by the rule {rule}",
+                        r.b
+                    );
+                    seen.insert(r.b);
+                }
+            }
+        }
+    }
+    assert!(seen.len() >= 3 && recuts >= 6, "{seen:?}, {recuts} re-cuts");
+}

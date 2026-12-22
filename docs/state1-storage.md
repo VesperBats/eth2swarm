@@ -5,8 +5,10 @@ built (`crates/verify/src/state1/storage.rs`, PR 150), and so are the reader's s
 proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`), and the
 browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
 slices' storage builder (`sslice.rs`) and the slot read at a version (`svread.rs`) are built
-in the verification core, tested on synthetic histories; the follower does not write storage
-yet, and the browser and the step API read slots at the base only. state1 publishes
+in the verification core, tested on synthetic histories. The follower writes storage and code
+with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), from the block
+`state1-storage-backfill` brought its slices to; the browser and the step API read slots at
+the base only. state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
@@ -98,7 +100,22 @@ recomputed would disagree with the slices written before that base is stored. In
   bucket split it, as in the account trie.
 - A contract that shrinks below `T` stays large until a re-cut for another reason.
 
-The follower keeps each contract's current form and `b` with its storage.
+The follower keeps each contract's current form and `b` with its storage, and its slot
+entries' bytes, so the size rule costs nothing at each block. The rule's second half, every
+node above the cut a branch, is not evaluated over a whole contract at every block, but as
+follows (`src/state1/storage_diff.rs`), which is part of the rule: two builders over the same
+blocks must agree on every re-cut. At the end of every block that changed a contract's
+slots, with *the candidate* the `b` its size alone gives:
+
+- On the path of every slot that came or went, the nodes above the cut are checked; if one
+  is there and no branch, the contract is cut again by the whole rule (small if it is at
+  most `T`).
+- A candidate 4 bits or more below `b`: cut again likewise.
+- A candidate 4 bits or more above `b`: the nodes between the two are checked, but only when
+  the candidate passes the highest it was checked at before (kept with the form; at the base
+  the candidate there). If the rule then gives `b` + 4 or more, the contract is cut again.
+- A contract that loses its last slot is small. A contract that was small and passes `T` is
+  cut by the whole rule.
 
 ## Records
 
@@ -371,6 +388,13 @@ writes the code of the block's created contracts. It writes kind 43 versions onc
 released reader accepts them, and a release names storage only once the storage base is
 stored.
 
+As built (`state1-follow --storage-slices <dir>`): the blocks' storage diffs hold each
+changed contract's form and changed slots before and after the block, so a slice's storage
+part is made from its blocks' diffs and the storage at its last block, and a sidecar is a
+diff over the slice's range (`src/state1/storage_slices.rs`). Form 3 (gone) is written for a
+contract whose account was removed in the slice and that has held no slot since. The codes a
+block brings are stored before its version; a code of over 4,088 bytes with its chunks.
+
 ### The slices written before storage
 
 A cover reaches back to `S + 1`, so the first kind-43 version names slices the account-only
@@ -384,6 +408,14 @@ still in a cover, at the follower's own `m` choices. Resumable in steps of at mo
 each record a function of the chain alone. The follower writes kind-43 versions only from
 the first block after the backfill reaches it; the versions before stay kind 35, account
 reads only, since `version:<R>` is written once.
+
+As built, `ethswarm state1-storage-backfill --db <copy at the base block> --slices <dir>
+--base <S> --to <n>`: it lists the forms at the base block, replays to `n` and writes the
+slices of the cover of `n` only (a slice inside another is never read), with the codes of
+the blocks. The switch: stop the account follower at its finalized block `n`, run the
+backfill to that `n` (it goes on from an earlier run, so the bulk is done while the follower
+runs), then start the follower with the backfill's database as `--storage` and its directory
+as `--storage-slices`. The blocks above `n` it had published keep their versions.
 
 ## Cost
 

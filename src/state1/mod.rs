@@ -20,11 +20,17 @@ pub mod rpc_source;
 pub mod select;
 pub mod sidecar;
 pub mod storage;
+pub mod storage_backfill;
 pub mod storage_base;
+pub mod storage_diff;
+#[cfg(test)]
+mod storage_follow_tests;
 pub mod storage_huge;
 pub mod storage_replay;
+pub mod storage_slices;
 pub mod storage_stage;
 pub mod storage_stats;
+pub mod storage_tries;
 pub mod upload;
 pub mod upload_storage;
 #[cfg(test)]

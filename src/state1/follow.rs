@@ -15,6 +15,10 @@
 //! - **Ready.** The ready record of each slot names the newest block whose version is
 //!   written.
 //!
+//! - **Storage**, when the follower has a [`StorageSlices`]: every slice above gets its
+//!   storage sections beside the account ones, from the blocks' storage diffs, and the
+//!   versions name them (kind 43). The code a block brings is stored before its version.
+//!
 //! **Resuming** (the job rule, `.claude/agent/long-jobs.md`). Everything a stop can cut is
 //! redone from disk: the copy's journal, the diff of the block being finalized (written
 //! before it), its merges (`merged` lags the copy by at most one block), the head above the
@@ -23,14 +27,19 @@
 //! stored by then), so their bytes are kept in `follow.json` before they are sent, and sent
 //! again as kept.
 
+use super::code_stage::code_objects;
 use super::disk::Disk;
 use super::sidecar::{self, Sidecar};
+use super::storage_diff::StorageDiff;
+use super::storage_slices::StorageSlices;
+use super::storage_tries::Tries;
 use super::work::{BlockDiff, Buckets, Edit, Refs, View, cover, range_changes};
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
 use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::storage::StorageVersion;
 use ethswarm_verify::state1::versions::{self, CoverEntry, Ready, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -68,11 +77,22 @@ pub trait Source {
     fn finalize(&mut self, _number: u64, _hash: B256) -> Result<()> {
         Ok(())
     }
+    /// The storage tries, for a follower that publishes storage.
+    fn tries(&self) -> Option<&Tries> {
+        None
+    }
+    /// The codes, by hash, that the block last asked for with [`Source::changes`] gave its
+    /// accounts.
+    fn codes(&mut self) -> Vec<(B256, Vec<u8>)> {
+        vec![]
+    }
 }
 
 /// Where records go.
 pub trait Out {
     fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()>;
+    /// A content-addressed chunk in wire form (`span ‖ payload`).
+    fn put_chunk(&mut self, address: B256, wire: Vec<u8>) -> Result<()>;
     /// Returns once everything put so far is stored.
     fn flush(&mut self) -> Result<()> {
         Ok(())
@@ -118,7 +138,7 @@ impl WorkCopy for Disk {
 /// The block whose merge at `level + 1` reads the level-`level` sidecar ending at `last`: `last`
 /// itself for a newer half (a multiple of 2^(level+1)), else 2^level blocks on. The one rule
 /// the merges (which sidecars to write) and `prune_sidecars` (which to keep) share.
-fn read_at(level: u8, last: u64) -> u64 {
+pub(super) fn read_at(level: u8, last: u64) -> u64 {
     let half = 1u64 << level.min(62);
     if last.is_multiple_of(half << 1) {
         last
@@ -128,7 +148,7 @@ fn read_at(level: u8, last: u64) -> u64 {
 }
 
 /// Whether the level-`level` slice that ends at `n` lies after the base `s`.
-fn fits(n: u64, s: u64, level: u8) -> bool {
+pub(super) fn fits(n: u64, s: u64, level: u8) -> bool {
     n.is_multiple_of(1 << level) && n.checked_sub(1u64 << level).is_some_and(|x| x >= s)
 }
 
@@ -137,6 +157,9 @@ fn fits(n: u64, s: u64, level: u8) -> bool {
 pub struct StoredSlice {
     pub hash: B256,
     pub m: [u32; 5],
+    /// Its section 7's chunk count, once its storage is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub m7: Option<u32>,
 }
 
 /// `follow.json`.
@@ -192,6 +215,12 @@ pub struct Follower<C: WorkCopy> {
     /// The last finalized diffs, oldest first, at most `2^HEAD_LEVELS`.
     window: VecDeque<BlockDiff>,
     pub state: FollowState,
+    /// The storage side, if this follower publishes storage: its slices, and the storage
+    /// diffs of the blocks in `head`.
+    storage: Option<StorageSlices>,
+    storage_head: Vec<StorageDiff>,
+    /// The codes stored in this run: many contracts share one.
+    codes: std::collections::HashSet<B256>,
 }
 
 fn diff_path(dir: &Path, n: u64) -> PathBuf {
@@ -205,7 +234,16 @@ fn side_path(dir: &Path, level: u8, last: u64) -> PathBuf {
 impl<C: WorkCopy> Follower<C> {
     /// Opens the follower in `dir` over `copy`, redoing what a stop cut, and sending again
     /// the version and ready records it kept.
-    pub fn open(dir: &Path, copy: C, out: &mut dyn Out) -> Result<Self> {
+    ///
+    /// With `storage`, the slices' storage sections of the blocks up to the copy's (or the
+    /// one before it, when a stop came between), it publishes storage too; its source must
+    /// have the tries.
+    pub fn open(
+        dir: &Path,
+        copy: C,
+        storage: Option<StorageSlices>,
+        out: &mut dyn Out,
+    ) -> Result<Self> {
         std::fs::create_dir_all(dir.join("diffs"))?;
         std::fs::create_dir_all(dir.join("sidecars"))?;
         let state: FollowState = match std::fs::read(dir.join("follow.json")) {
@@ -230,6 +268,9 @@ impl<C: WorkCopy> Follower<C> {
             head: vec![],
             window,
             state,
+            storage,
+            storage_head: vec![],
+            codes: Default::default(),
         };
         ensure!(
             f.state.merged == n || f.state.merged + 1 == n,
@@ -329,6 +370,7 @@ impl<C: WorkCopy> Follower<C> {
     /// One step toward the source: a block finalized, a block added at the head, or a
     /// reorganization undone. `false` when there was nothing to do.
     pub fn step(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<bool> {
+        self.merge_storage(src, out)?;
         let finalized = src.finalized()?;
         let (copy_n, _) = self.copy.block();
         if finalized > copy_n && !self.head.is_empty() {
@@ -381,6 +423,7 @@ impl<C: WorkCopy> Follower<C> {
     /// A reorganization: drops the newest head block and the head slices that end at it.
     fn drop_tip(&mut self) -> Result<()> {
         let d = self.head.pop().expect("a head block");
+        self.storage_head.pop();
         self.state.stored.retain(|(_, last), _| *last < d.number);
         self.save()
     }
@@ -402,11 +445,20 @@ impl<C: WorkCopy> Follower<C> {
 
     fn add(&mut self, src: &mut dyn Source, out: &mut dyn Out, h: Header) -> Result<()> {
         let edits = src.changes(&h)?;
+        let codes = src.codes();
         let view = self.view();
         let changes = view.resolve(&edits)?;
         let d = view.apply(h.number, h.hash, h.parent, h.state_root, &changes)?;
-        self.head.push(d);
         let n = h.number;
+        if let Some(side) = &self.storage {
+            let tries = src.tries().context("state1 follow: no storage tries")?;
+            self.storage_head.push(match tries.diff(&h.hash) {
+                Some(d) => d.clone(),
+                // The storage database's own block: a stop came before the copy took it.
+                None => side.kept(n)?,
+            });
+        }
+        self.head.push(d);
         let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
         // Only the highest slice that ends here: a lower one lies inside it, and no cover
         // reaches it (aligned slices nest).
@@ -418,13 +470,44 @@ impl<C: WorkCopy> Follower<C> {
             for (id, rec) in built.records {
                 out.put(id, rec)?;
             }
+            let m7 = match &self.storage {
+                None => None,
+                Some(side) => {
+                    let above: Vec<(u64, &StorageDiff)> = self
+                        .head
+                        .iter()
+                        .map(|d| d.number)
+                        .zip(&self.storage_head)
+                        .collect();
+                    let tries = src.tries().context("state1 follow: no storage tries")?;
+                    let end = tries.view(n, h.hash)?;
+                    Some(
+                        side.slice(cut, level, n, &h.hash, &above, &end, &mut |id, rec| {
+                            out.put(id, rec)
+                        })?,
+                    )
+                }
+            };
             self.state.stored.insert(
                 (level, n),
                 StoredSlice {
                     hash: h.hash,
                     m: built.m,
+                    m7,
                 },
             );
+        }
+        if self.storage.is_some() {
+            for (hash, code) in codes {
+                if !self.codes.insert(hash) {
+                    continue;
+                }
+                let ((id, rec), chunks) = code_objects(chain, &hash, &code)?;
+                for (address, wire) in chunks {
+                    out.put_chunk(address, wire)?;
+                }
+                out.put(id, rec)?;
+            }
         }
         // The version, over the stored slices, and its crown.
         let view = self.view();
@@ -510,7 +593,20 @@ impl<C: WorkCopy> Follower<C> {
         if c.len() > versions::MAX_COVER {
             return Ok(None);
         }
-        Version {
+        let m7 = self
+            .storage
+            .as_ref()
+            .map(|_| {
+                c.iter()
+                    .map(|k| {
+                        self.state.stored[k].m7.with_context(|| {
+                            format!("state1 follow: the slice {k:?} is stored without storage")
+                        })
+                    })
+                    .collect::<Result<Vec<u32>>>()
+            })
+            .transpose()?;
+        let version = Version {
             generation_start: s,
             generation_bits: GENERATION_BITS,
             cut: self.copy.cut(),
@@ -526,8 +622,11 @@ impl<C: WorkCopy> Follower<C> {
                     }
                 })
                 .collect(),
+        };
+        match m7 {
+            Some(m7) => StorageVersion { version, m7 }.encode(),
+            None => version.encode(),
         }
-        .encode()
         .map(Some)
     }
 
@@ -535,6 +634,9 @@ impl<C: WorkCopy> Follower<C> {
     fn finalize(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<()> {
         let d = self.head.remove(0);
         write_atomic(&diff_path(&self.dir, d.number), &d.encode()?)?;
+        if let Some(side) = &self.storage {
+            side.keep(d.number, &self.storage_head.remove(0))?;
+        }
         src.finalize(d.number, d.hash)?;
         self.copy.commit(&d)?;
         self.window.push_back(d);
@@ -542,7 +644,62 @@ impl<C: WorkCopy> Follower<C> {
             let old = self.window.pop_front().unwrap();
             let _ = std::fs::remove_file(diff_path(&self.dir, old.number));
         }
-        self.merge(out)
+        self.merge(out)?;
+        self.merge_storage(src, out)
+    }
+
+    /// The storage side of the merges that end at the copy's block, unless done, and the
+    /// chunk counts of the slices stored without theirs (by a follower that published no
+    /// storage), from it.
+    fn merge_storage(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<()> {
+        let (n, hash) = self.copy.block();
+        let Some(side) = &mut self.storage else {
+            return Ok(());
+        };
+        let (merged, merged_hash) = side.merged();
+        if merged == n && merged_hash.is_none_or(|h| h == hash) {
+            if self
+                .state
+                .stored
+                .iter()
+                .all(|((_, last), s)| *last > n || s.m7.is_some())
+            {
+                return Ok(());
+            }
+        } else {
+            ensure!(
+                merged + 1 == n,
+                "state1 follow: the storage slices are at block {merged}, the copy at {n} \
+                 ({hash})"
+            );
+            let lower = self
+                .state
+                .stored
+                .iter()
+                .find(|((_, last), s)| *last == n && s.hash == hash)
+                .filter(|((level, _), _)| *level <= HEAD_LEVELS)
+                .and_then(|(_, s)| s.m7);
+            let tries = src.tries().context("state1 follow: no storage tries")?;
+            let end = tries.view(n, hash)?;
+            // One sink for the records and the flush after them.
+            let out = std::cell::RefCell::new(&mut *out);
+            side.finalize(
+                self.copy.cut(),
+                n,
+                hash,
+                lower,
+                |_| true,
+                &end,
+                &mut |id, rec| out.borrow_mut().put(id, rec),
+                || out.borrow_mut().flush(),
+            )?;
+        }
+        for ((level, last), s) in &mut self.state.stored {
+            if *last <= n && s.m7.is_none() {
+                s.m7 = side.m7(*level, *last, &s.hash);
+            }
+        }
+        self.save()
     }
 
     /// The merges that end at the copy's block, then `merged` set to it.
@@ -582,7 +739,7 @@ impl<C: WorkCopy> Follower<C> {
                 out.flush()?;
                 self.state
                     .stored
-                    .insert((level, n), StoredSlice { hash, m });
+                    .insert((level, n), StoredSlice { hash, m, m7: None });
             }
             // The top level has no merge above it, so no sidecar; nor has a top slice that
             // would be the newer half of a merge that does not fit at this block (and never

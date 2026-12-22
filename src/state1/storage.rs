@@ -37,7 +37,10 @@ const CONTRACTS: TableDefinition<&[u8; 32], &[u8; 13]> = TableDefinition::new("c
 const SLOTS: TableDefinition<&[u8; 36], &[u8]> = TableDefinition::new("slots");
 /// Id ‖ depth ‖ prefix → [`Sub`].
 const SUBS: TableDefinition<&[u8; 9], &[u8]> = TableDefinition::new("subs");
-/// `block`, `next_id`, and a job's own cursors.
+/// Account key → the cut of a large contract ([`FormRow`]); a contract not listed is small.
+const FORMS: TableDefinition<&[u8; 32], &[u8; 10]> = TableDefinition::new("forms");
+/// `block`, `next_id`, `forms` (the block [`Store::seed_forms`] listed the forms at), and a
+/// job's own cursors.
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 /// `block`: the hash of the block the database is at.
 const HASHES: TableDefinition<&str, &[u8; 32]> = TableDefinition::new("hashes");
@@ -77,6 +80,34 @@ impl Contract {
             id: u32::from_be_bytes(b[..4].try_into().expect("4")),
             count: u64::from_be_bytes(b[4..12].try_into().expect("8")),
             depth: b[12],
+        }
+    }
+}
+
+/// How a large contract is cut in the published storage (docs/state1-storage.md, *Choosing
+/// `b`*), kept through its life ([`super::storage_diff`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormRow {
+    /// Its bucket bits.
+    pub b: u8,
+    /// The highest `bits_for` its nodes were checked at.
+    pub cand: u8,
+    /// Its slot entries' bytes.
+    pub bytes: u64,
+}
+
+impl FormRow {
+    fn encode(&self) -> [u8; 10] {
+        let mut r = [self.b, self.cand, 0, 0, 0, 0, 0, 0, 0, 0];
+        r[2..].copy_from_slice(&self.bytes.to_be_bytes());
+        r
+    }
+
+    fn decode(r: &[u8; 10]) -> Self {
+        Self {
+            b: r[0],
+            cand: r[1],
+            bytes: u64::from_be_bytes(r[2..].try_into().expect("8")),
         }
     }
 }
@@ -291,6 +322,8 @@ pub struct Layer {
     pub next_id: Option<u32>,
     /// Every changed contract's storage root.
     pub roots: BTreeMap<B256, B256>,
+    /// The contracts whose [`FormRow`] changed; `None`: small.
+    pub forms: BTreeMap<B256, Option<FormRow>>,
 }
 
 /// The storage as of the database's block and the layers above it, oldest first.
@@ -393,6 +426,7 @@ impl Store {
             w.open_table(CONTRACTS)?;
             w.open_table(SLOTS)?;
             w.open_table(SUBS)?;
+            w.open_table(FORMS)?;
             w.open_table(META)?;
             w.open_table(HASHES)?;
         }
@@ -522,6 +556,13 @@ impl Store {
                 let (lo, hi) = (sub_key(*id, 0, 0), sub_key(*id, 0xff, u32::MAX));
                 subs.retain_in::<&[u8; 9], _>(&lo..=&hi, |_, _| false)?;
             }
+            let mut forms = w.open_table(FORMS)?;
+            for (k, f) in &layer.forms {
+                match f {
+                    Some(f) => forms.insert(&k.0, &f.encode())?,
+                    None => forms.remove(&k.0)?,
+                };
+            }
             let mut m = w.open_table(META)?;
             if let Some(n) = layer.next_id {
                 m.insert("next_id", n as u64)?;
@@ -535,6 +576,82 @@ impl Store {
         }
         w.commit()?;
         Ok(())
+    }
+
+    /// Lists the form of every large contract, by the base's rule
+    /// ([`super::storage_base::entry`]), as of the database's block, which must be the
+    /// base's: from there on the forms follow the blocks. One pass over the slots in the
+    /// table's order (by id), one transaction; done once (`forms` in the meta table).
+    /// Returns the large contracts listed, or `None` if they were already.
+    pub fn seed_forms(&self) -> Result<Option<u64>> {
+        use super::storage_base::{SMALL_BYTES, bits_for, entry_len};
+        use super::storage_huge::BranchCheck;
+        if self.meta("forms")?.is_some() {
+            return Ok(None);
+        }
+        let block = self.block()?.context("the storage has no block")?;
+        let mut rows: std::collections::HashMap<u32, FormRow> = Default::default();
+        let mut close = |id: u32, bytes: u64, check: BranchCheck| {
+            if bytes > SMALL_BYTES {
+                let cand = bits_for(bytes);
+                let b = check
+                    .first_non_branch(cand.div_ceil(4) as usize)
+                    .map_or(cand, |k| cand.min(4 * k as u32));
+                rows.insert(
+                    id,
+                    FormRow {
+                        b: b as u8,
+                        cand: cand as u8,
+                        bytes,
+                    },
+                );
+            }
+        };
+        let r = self.db.begin_read()?;
+        let mut at: Option<(u32, u64, BranchCheck)> = None;
+        let (mut seen, mut report) = (0u64, Instant::now());
+        for e in r.open_table(SLOTS)?.iter()? {
+            let (k, v) = e?;
+            let k = k.value();
+            let id = u32::from_be_bytes(k[..4].try_into().expect("4"));
+            if at.as_ref().is_none_or(|(i, ..)| *i != id)
+                && let Some((i, bytes, check)) = at.replace((id, 0, BranchCheck::default()))
+            {
+                close(i, bytes, check);
+            }
+            let (_, bytes, check) = at.as_mut().expect("set");
+            *bytes += entry_len(v.value());
+            check.push(B256::from_slice(&k[4..]));
+            seen += 1;
+            if report.elapsed() >= Duration::from_secs(60) {
+                eprintln!("storage forms: {seen} slots read");
+                report = Instant::now();
+            }
+        }
+        if let Some((i, bytes, check)) = at {
+            close(i, bytes, check);
+        }
+        let mut n = 0;
+        let mut w = self.db.begin_write()?;
+        w.set_quick_repair(self.quick_repair);
+        {
+            let mut forms = w.open_table(FORMS)?;
+            for e in r.open_table(CONTRACTS)?.iter()? {
+                let (k, c) = e?;
+                if let Some(row) = rows.get(&Contract::decode(c.value()).id) {
+                    forms.insert(k.value(), &row.encode())?;
+                    n += 1;
+                }
+            }
+            w.open_table(META)?.insert("forms", block)?;
+        }
+        w.commit()?;
+        ensure!(
+            n == rows.len() as u64,
+            "storage: {} contracts with slots are not listed",
+            rows.len() as u64 - n
+        );
+        Ok(Some(n))
     }
 
     /// Slots, contracts and cached subtrees, counted.
@@ -664,6 +781,100 @@ impl View<'_> {
             }
         }
         Ok(())
+    }
+
+    /// This view with one more layer on top.
+    pub fn over<'b>(&'b self, layer: &'b Layer) -> View<'b> {
+        let mut layers: Vec<&'b Layer> = self.layers.clone();
+        layers.push(layer);
+        View {
+            db: self.db,
+            layers,
+        }
+    }
+
+    pub fn contract_of(&self, key: &B256) -> Result<Option<Contract>> {
+        self.contract(&Layer::default(), key)
+    }
+
+    pub fn slot_of(&self, c: &Contract, k: &B256) -> Result<Option<Vec<u8>>> {
+        self.slot(&Layer::default(), c.id, k)
+    }
+
+    /// The contract's slots whose keys start with the `bits` bits of `prefix`, sorted.
+    pub fn range(&self, c: &Contract, bits: u32, prefix: u32) -> Result<Vec<(B256, Vec<u8>)>> {
+        let (mut lo, mut hi) = (B256::ZERO, B256::repeat_byte(0xff));
+        if bits > 0 {
+            ensure!(
+                bits <= 32 && (prefix as u64) >> bits == 0,
+                "storage: a prefix of {bits} bits"
+            );
+            let top = ((prefix as u64) << (32 - bits)) as u32;
+            let rest = (u32::MAX as u64 >> bits) as u32;
+            lo[..4].copy_from_slice(&top.to_be_bytes());
+            hi[..4].copy_from_slice(&(top | rest).to_be_bytes());
+        }
+        self.slots(&Layer::default(), c.id, lo, hi)
+    }
+
+    /// The contract's cut; `None`: small. Refused before [`Store::seed_forms`].
+    pub fn form(&self, key: &B256) -> Result<Option<FormRow>> {
+        for l in self.layers.iter().rev() {
+            if let Some(f) = l.forms.get(key) {
+                return Ok(*f);
+            }
+        }
+        let r = self.db.db.begin_read()?;
+        ensure!(
+            r.open_table(META)?.get("forms")?.is_some(),
+            "storage: the contracts' forms are not listed in this database"
+        );
+        let t = r.open_table(FORMS)?;
+        Ok(t.get(&key.0)?.map(|v| FormRow::decode(v.value())))
+    }
+
+    /// The node of `c`'s trie at `depth` (up to 7) and nibble prefix `prefix`.
+    fn node(&self, c: &Contract, depth: u8, prefix: u32) -> Result<Option<Sub>> {
+        let cur = Layer::default();
+        if c.depth == 0 || depth > c.depth {
+            return self.sub_from_slots(&cur, c.id, depth, prefix);
+        }
+        if depth > 0 {
+            return self.sub(&cur, c.id, depth, prefix);
+        }
+        let mut ch: [Option<Sub>; 16] = Default::default();
+        for (i, s) in ch.iter_mut().enumerate() {
+            *s = self.sub(&cur, c.id, 1, i as u32)?;
+        }
+        Ok(combine(ch))
+    }
+
+    /// Whether the node at `depth` on the path of slot key `k` is a branch, or not there.
+    pub fn branch_or_none(&self, c: &Contract, depth: u8, k: &B256) -> Result<bool> {
+        Ok(matches!(
+            self.node(c, depth, prefix_of(k, depth))?,
+            None | Some(Sub::Branch(_))
+        ))
+    }
+
+    /// The cut the rule gives a contract of `bytes` of slot entries, more than a small
+    /// one's: by size, lowered to the first depth at which a node is not a branch.
+    pub fn form_by_rule(&self, c: &Contract, bytes: u64) -> Result<FormRow> {
+        let cand = super::storage_base::bits_for(bytes) as u8;
+        let row = |b| Ok(FormRow { b, cand, bytes });
+        let mut level = vec![0u32];
+        for depth in 0..cand.div_ceil(4) {
+            let mut next = Vec::new();
+            for p in level {
+                match self.node(c, depth, p)? {
+                    None => {}
+                    Some(Sub::Branch(_)) => next.extend((0..16).map(|i| (p << 4) | i)),
+                    Some(_) => return row(cand.min(4 * depth)),
+                }
+            }
+            level = next;
+        }
+        row(cand)
     }
 
     fn contract(&self, cur: &Layer, key: &B256) -> Result<Option<Contract>> {
@@ -918,6 +1129,38 @@ impl View<'_> {
         }
         cur.contracts.insert(*key, Some(c));
         self.root_in(cur, &c)
+    }
+}
+
+/// The storage at the view's block, for the slice builder.
+impl ethswarm_verify::state1::sslice::EndState for View<'_> {
+    fn slots(
+        &self,
+        account: &B256,
+        bits: u32,
+        prefix: u32,
+    ) -> Result<Vec<ethswarm_verify::state1::storage::Slot>> {
+        let Some(c) = self.contract_of(account)? else {
+            return Ok(vec![]);
+        };
+        Ok(self
+            .range(&c, bits, prefix)?
+            .into_iter()
+            .map(|(k, v)| (k, alloy::primitives::U256::from_be_slice(&v)))
+            .collect())
+    }
+
+    fn child(&self, account: &B256, depth: u8, position: u32) -> Result<B256> {
+        let Some(c) = self.contract_of(account)? else {
+            return Ok(B256::ZERO);
+        };
+        Ok(
+            match self.node(&c, depth, position)?.map(|s| s.node_ref()) {
+                None => B256::ZERO,
+                Some(NodeRef::Hash(h)) => h,
+                Some(_) => bail!("storage: a node of {account} at depth {depth} under 32 bytes"),
+            },
+        )
     }
 }
 
