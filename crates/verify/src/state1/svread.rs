@@ -408,7 +408,7 @@ impl OpenVersion {
                     for t in 1..=d {
                         let p = parent(t)?;
                         let StorageChunk::Hashes(gs) =
-                            self.contract_chunk(e, account, b, t as u8, m[t], p, fetch)?
+                            self.contract_chunk(e, account, b, t as u8, m[t], p, fetch, joint)?
                         else {
                             bail!("state1: a storage hash section without hashes")
                         };
@@ -443,7 +443,7 @@ impl OpenVersion {
                         .map_err(joint);
                 }
                 SBody::Nodes(nodes) => {
-                    let root = nodes.first().map(|n| keccak256(n));
+                    let root = nodes.first().map(keccak256);
                     if nodes.len() != 1 || root != Some(storage_root) {
                         return Err(StorageMismatch {
                             rebuilt: root,
@@ -471,13 +471,14 @@ impl OpenVersion {
                 if matches!(&cands[0].1, Held::Node(n, _) if n.is_empty()) {
                     return Ok(U256::ZERO);
                 }
-                self.storage_walk_now(account, sk, &top, cands, fetch)
+                self.storage_walk_now(account, sk, &top, cands, fetch, joint)
             }
         }
     }
 
     /// The part of the chunk of section `t` of the contract in slice `e` that holds group
-    /// `want`.
+    /// `want`. It is decoded as the section-7 entry says it was cut (`b`, `m`), so a chunk
+    /// that does not decode is a joint refusal: the entry may be the wrong one.
     #[allow(clippy::too_many_arguments)]
     fn contract_chunk(
         &self,
@@ -488,14 +489,18 @@ impl OpenVersion {
         m: u32,
         want: u32,
         fetch: &mut Fetch,
+        joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<StorageChunk> {
         let i = chunk_of(want, m, contract_group_bits(b, t)?);
+        // A record that is not there (or, in a step, not fed yet) stays as `fetch` says it.
+        let mut unfetched = false;
         read_storage_chunk(
-            fetch,
+            &mut |id| fetch(id).inspect_err(|_| unfetched = true),
             |p| id::contract_section_part(self.chain, e.level, &e.hash, account, t, i, p),
             ChunkOf::Contract { b, t, i, m },
             want,
         )
+        .map_err(|e| if unfetched { e } else { joint(e) })
     }
 
     /// Applies slice `e`'s entry for the contract's bucket `q`, if it has one.
@@ -512,7 +517,7 @@ impl OpenVersion {
         joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<()> {
         let StorageChunk::Buckets(groups) =
-            self.contract_chunk(e, account, b, 0, m[0], q, fetch)?
+            self.contract_chunk(e, account, b, 0, m[0], q, fetch, joint)?
         else {
             bail!("state1: a contract's section 0 without buckets")
         };
@@ -582,6 +587,7 @@ impl OpenVersion {
     /// `OpenVersion::account` walks an account's: each child referenced by hash is taken
     /// from the newest source that holds a record of it. An embedded child is in its
     /// parent, and so is everything below it.
+    #[allow(clippy::too_many_arguments)]
     fn storage_walk_now(
         &self,
         account: &B256,
@@ -589,6 +595,7 @@ impl OpenVersion {
         top: &[u8],
         cands: Vec<(Src, Held)>,
         fetch: &mut Fetch,
+        joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<U256> {
         let k = nibbles(key);
         let mut held: HashMap<(usize, usize), Held> = HashMap::new();
@@ -642,15 +649,20 @@ impl OpenVersion {
                 NodeRef::Hash(h) => h,
             };
             let mut found = None;
-            for i in 0..cands.len() {
-                found =
-                    self.held_at(account, &cands[i].0, i, &k, top.len(), at, &mut held, fetch)?;
+            for (i, (src, _)) in cands.iter().enumerate() {
+                found = self.held_at(account, src, i, &k, top.len(), at, &mut held, fetch)?;
                 if found.is_some() {
                     break;
                 }
             }
             match found {
-                None => bail!("state1: no record holds the storage node at {:?}", &k[..at]),
+                // Which masks were wrong, nothing says.
+                None => {
+                    return Err(joint(anyhow!(
+                        "state1: no record holds the storage node at {:?}",
+                        &k[..at]
+                    )));
+                }
                 Some(Held::Slots(slots)) => {
                     ensure!(
                         !slots.is_empty(),

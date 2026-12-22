@@ -402,6 +402,29 @@ fn incremental(
                 }),
             }
         }
+        // A node above the cut is a branch or nothing: one that lost all children but one is
+        // a re-cut the caller missed, and no reader could rebuild it.
+        for g in &groups {
+            let mut left = 0;
+            for n in 0..16u8 {
+                left += match g.children.iter().find(|(c, _)| *c == n) {
+                    Some((_, h)) => *h != B256::ZERO,
+                    None => {
+                        state.child(account, t as u8, (g.parent << 4) | n as u32)? != B256::ZERO
+                    }
+                } as u32;
+                if left > 1 {
+                    break;
+                }
+            }
+            ensure!(
+                left != 1,
+                "state1: contract {account} cut at {b} bits, whose node {} at depth {} is no \
+                 branch any more",
+                g.parent,
+                t - 1
+            );
+        }
         if t > 1 {
             level = groups
                 .iter()

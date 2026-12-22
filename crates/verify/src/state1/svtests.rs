@@ -849,3 +849,99 @@ fn the_storage_chunk_count_is_pinned() {
     assert_eq!(choose_m(&one, 23), 1);
     assert_eq!(choose_m_in(&one, 23, STORAGE_CHUNK_ROOM), 2);
 }
+
+/// A section-7 entry that names another chunk count: the contract's honest chunk does not
+/// decode by it, which must not be laid on that chunk. A record that is not there stays the
+/// fetch's own error.
+#[test]
+fn a_wrong_chunk_count_is_a_joint_refusal() {
+    let s = slots(0, 900, 5);
+    let end = with(s.clone(), |s| (0..60).for_each(|p| set(s, p, 9)));
+    let mut h = History::new(
+        Cut::Mainnet,
+        one(A, vec![(Form::Large(4), s), (Form::Large(4), end.clone())]),
+    );
+    let v = h.version(S + 1, &[0]);
+    let Some(ContractChange::Large { b, complete, m }) = entry(&h, 0, S + 1, A) else {
+        panic!("sections")
+    };
+    assert_eq!(m[0], 1);
+    let acc = account(&end);
+    let first = *end.first_key_value().unwrap().0;
+    let chunk = id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, 0, 0);
+    let e = v
+        .slot_by_key(&A, &acc, &first, &mut |id| {
+            ensure!(id != chunk, "not there");
+            h.fetch(id)
+        })
+        .unwrap_err();
+    assert!(!e.is::<StorageMismatch>(), "{e:#}");
+
+    let mut wrong = m.clone();
+    wrong[0] = 2;
+    let change = ContractChange::Large {
+        b,
+        complete,
+        m: wrong,
+    };
+    let of = SliceOf {
+        chain: CHAIN,
+        cut: Cut::Mainnet,
+        level: 0,
+        hash: &hash(S + 1),
+    };
+    let mut lies = HashMap::new();
+    section7(
+        of,
+        &mut || Ok(Box::new(std::iter::once(Ok((A, change.clone()))))),
+        &mut |id, rec| {
+            lies.insert(id, rec);
+            Ok(())
+        },
+    )
+    .unwrap();
+    let e = v
+        .slot_by_key(&A, &acc, &first, &mut |id| match lies.get(&id) {
+            Some(r) => Ok(r.clone()),
+            None => h.fetch(id),
+        })
+        .unwrap_err();
+    assert!(e.is::<StorageMismatch>(), "{e:#}");
+}
+
+/// A contract whose node above the cut stops being a branch must be cut again: a slice that
+/// is told it keeps its cut is refused, not written.
+#[test]
+fn a_missed_recut_is_refused() {
+    let s = slots(0, 900, 5);
+    let first = nibbles(s.first_key_value().unwrap().0)[0];
+    let end: Slots = s
+        .iter()
+        .filter(|(k, _)| nibbles(k)[0] == first)
+        .map(|(k, v)| (*k, *v))
+        .collect();
+    let deltas = s
+        .iter()
+        .map(|(k, v)| SlotDelta {
+            key: *k,
+            start: *v,
+            end: end.get(k).copied().unwrap_or_default(),
+        })
+        .collect();
+    let delta = ContractDelta {
+        account: A,
+        start: Form::Large(4),
+        end: Form::Large(4),
+        gone: false,
+        slots: deltas,
+    };
+    let of = SliceOf {
+        chain: CHAIN,
+        cut: Cut::Mainnet,
+        level: 0,
+        hash: &hash(S + 1),
+    };
+    let state = State::from([(A, (Form::Large(4), end))]);
+    let e = contract_change(of, &delta, &At(&state), &mut |_, _| Ok(())).unwrap_err();
+    assert!(format!("{e:#}").contains("no branch any more"), "{e:#}");
+}
