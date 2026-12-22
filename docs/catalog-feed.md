@@ -56,8 +56,9 @@ catalog of the same form under their own key, and an app can ship several.
 ## `catalog.json`
 
 UTF-8 JSON, at most 64 KiB: a reader refuses a larger file, or a larger manifest node, by the
-span of its root chunk, before it reads below it. An example with the coordinates of `webapp-v0.4.0`
-(2026-12-22); `paidUntil` is what the batches' balances on Gnosis Chain gave that day:
+span of its root chunk, before it reads below it, and through `/bzz` stops at 64 KiB. An
+example with the coordinates of `webapp-v0.4.0` (2026-12-22); `paidUntil` is what the batches'
+balances on Gnosis Chain gave that day:
 
 ```json
 {
@@ -112,7 +113,7 @@ span of its root chunk, before it reads below it. An example with the coordinate
       "dataset": "state1", "chain": 1,
       "owner": "0xd942f11e5f5cb9aca57ac15a298e6d478a1cc457",
       "status": "live",
-      "base": 26651700,
+      "base": 26651700, "last": null,
       "versions": { "accounts": true, "storage": false },
       "kinds": [21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 47],
       "paidUntil": "2027-02-04",
@@ -132,7 +133,7 @@ span of its root chunk, before it reads below it. An example with the coordinate
 | `schema` | the major version, equal to the topic's. A reader refuses any other |
 | `updated` | when this file was made: UTC to the second, as `2026-12-22T16:00:00Z` |
 | `movedTo` | null, or `{"owner", "topic"}` of the feed that replaces this one (*Versions*); `topic` is the string, `eth2swarm-catalog/2`, not its hash |
-| `datasets` | the entries, below |
+| `datasets` | the entries, below, a preferred one before its equals |
 
 ### An entry
 
@@ -144,7 +145,7 @@ span of its root chunk, before it reads below it. An example with the coordinate
 | `status` | `live`: grows with the chain. `ended`: complete, no longer grows. `retiring`: replaced by another entry and not extended; readable until `paidUntil` |
 | `first`, `last` | blocks1, tx1, addr1: the first and last block covered; `last` null while it grows. tx1 and addr1 start at a 64-block unit, so up to 63 blocks before blocks1 |
 | `firstPeriod` | lc1: the oldest sync-committee period with an update record |
-| `base`, `versions` | state1: the base's block, and whether accounts and storage are followed after it. Without storage versions, storage is as of `base` |
+| `base`, `last`, `versions` | state1: the base's block, the last block with a version (null while it grows; `base` if none), and whether accounts and storage are followed after it. Without storage versions, storage is as of `base` |
 | `kinds` | every record kind a reader can meet in it, now or when it ends (blocks1's 15). A reader that does not know one of them skips the entry and says it needs a newer version |
 | `paidUntil` | `YYYY-MM-DD`, the UTC day on which the first of its permanent batches runs out at the storage price when the file was made; an estimate |
 | `rolling` | true: short-lived batches, replaced as they fill; no `paidUntil`, and old records disappear |
@@ -152,15 +153,17 @@ span of its root chunk, before it reads below it. An example with the coordinate
 
 A dataset may have several entries: blocks1 in segments (an ended part and a live one), or an
 old and a new state1 base. Which one a reader takes, `live` before `ended` before `retiring`
-where several fit:
+where several fit, and the first listed among equals:
 
 - **a block `n`** (blocks1): the entry whose range holds `n`;
 - **a transaction hash** (tx1): one entry after the other; it is missing only when all miss;
 - **an address** (addr1): all entries, their results joined and each transaction kept once
   ([explorer-live.md](explorer-live.md), *What the app changes*);
-- **state at block `n`** (state1): the entry with the newest `base` at or below `n`; for the
-  newest state, the `live` entry with the newest `base`;
-- **`lc1` and `head`**: the `live` entry, the first listed if there are several.
+- **state at block `n`** (state1): the entry with the newest `base` at or below `n` whose
+  `last`, if any, is at or above `n`; for the newest state, the `live` entry with the newest `base`;
+- **`lc1`**: an entry whose `firstPeriod` is at or below the period of the app's checkpoint or
+  saved state;
+- **`head`**: the `live` entry only.
 
 Where an entry and the dataset's own origin record disagree, the origin record counts.
 
@@ -207,8 +210,8 @@ checked on Gnosis Chain; that a dataset's data is really on the batches named ca
 3. Refuse another `schema` or a file that does not parse. Ignore unknown fields, and skip an
    entry whose `dataset` or `status` is unknown; the rest of the file stands.
 4. If no update can be read, go on with the kept file, else with a copy shipped in the app.
-5. Read it again once a day, and when a dataset's records are not found, then at most once an
-   hour: single misses are routine (a skipped slot, a hash tx1 does not hold).
+5. Read it again once a day. Read it also when a dataset's records are not found, but at most
+   once an hour, since single misses are routine (a skipped slot, a hash tx1 does not hold).
 
 ## Versions
 
@@ -222,12 +225,11 @@ There are three, each with its own job:
 
 New optional fields, dataset names and `status` values do not change the catalog's version
 (*Reading it*, step 3). A new major version is a new feed (`eth2swarm-catalog/2`); the old one
-is kept up for a while beside it,
-and its last update names the new one in `movedTo`. A reader follows `movedTo` only to a
-topic whose version it knows, and only one step, so while an old feed is kept up, its newest
-update names the current feed, not one replaced since. A planned change of key works the same
-way. For a stolen key it does not help (the thief can write `movedTo` too): the ENS name is
-pointed at a new feed, and apps ship the new owner.
+is kept up for a while beside it, and its last update names the new one in `movedTo`. A reader
+follows `movedTo` only to a topic whose version it knows, and only one step, so while an old
+feed is kept up, its newest update names the current feed, not one replaced since. A planned
+change of key works the same way. For a stolen key it does not help (the thief can write
+`movedTo` too): the ENS name is pointed at a new feed, and apps ship the new owner.
 
 ## Publishing
 
@@ -237,7 +239,7 @@ An update is written:
   `retiring`, for the overlap of *Proposed settings*;
 - when a batch is bought, topped up or replaced, so that `paidUntil` stays right;
 - when a dataset ends, or a format brings a new kind;
-- otherwise weekly, so that an old `updated` shows a publisher that stopped.
+- otherwise weekly (unless the key is kept off the host, *Proposed settings*), so that an old `updated` shows a publisher that stopped.
 
 The publisher reads each origin record and each batch before it lists them, and refuses an
 entry it cannot read back.
@@ -246,16 +248,16 @@ entry it cannot read back.
 index and its exact bytes: the chunks of the file and the manifest, and the signed update.
 After a crash or a failed put it puts those same bytes again, and it makes update `n + 1`,
 with a later `updated`, only once `n` reads back through another node or a gateway (its own
-node answers from its store, whether or not the chunks reached the network). It never relies on
-the node to say which index is the newest: Bee answers a chunk it cannot reach as a missing one, and a second version of an index
-would split the readers (`publish` in `src/site_publish.rs`, which for that reason writes a
-feed only on a test stack).
+node answers from its store, whether or not the chunks reached the network). It never relies
+on the node to say which index is the newest: Bee answers a chunk it cannot reach as a missing
+one, and a second version of an index would split the readers (`publish` in
+`src/site_publish.rs`, which for that reason writes a feed only on a test stack).
 
 An update is a handful of chunks. The feed has an immutable batch of its own, which outlives
 every dataset's: when it runs out, all apps lose the way in. A reader without a saved index
 starts at update 0, so the batch is topped up, or every update from 0 on is stamped again on
-its successor before it runs out. The batch is proposed to and
-bought by the owner (`.claude/agent/postage.md`).
+its successor before it runs out. The batch is proposed to and bought by the owner
+(`.claude/agent/postage.md`).
 
 A test stack (Wasp, bee-factory) has a catalog under another key, never this one.
 
@@ -274,7 +276,7 @@ For the owner to confirm before the first update; none changes the format.
 | Setting | Proposal |
 |---|---|
 | ENS name | a subname of the explorer's, `data.ethonswarm.eth`, set once to the feed manifest |
-| Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager. The alternative: a key kept off that host, used only for a real change, without the weekly update. A stolen key cannot be taken back from the apps that ship it |
+| Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager. The alternative: a key kept off that host, used only for a real change and for each batch bought or topped up, by hand; then there is no weekly update, and an old `updated` says nothing about the publisher. A stolen key cannot be taken back from the apps that ship it |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
 | Batch | immutable, depth 18 (4 chunks a bucket, for an estimated 300 to 600 chunks a year; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
