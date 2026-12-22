@@ -1,8 +1,8 @@
 # The catalog feed: how other apps find the datasets
 
 Status: **specification, nothing built** (owner's go-ahead, 2026-12-22, in the project
-thread). It defines the feed, its JSON file and what a reader may trust it for. *Parts*
-lists what has to be built, *Proposed settings* what the owner sets when it goes live.
+thread). It defines the feed, its JSON file and what a reader may trust it for. *Not
+built* lists the software it needs, *Proposed settings* what the owner sets when it goes live.
 
 ## Why
 
@@ -42,7 +42,7 @@ One Swarm **sequence feed**, the kind the web app's releases use:
 |---|---|
 | Owner | a key of its own, used for nothing else |
 | Topic | `keccak256("eth2swarm-catalog/1")`; the `1` is the major version (*Versions*) |
-| Update `n`, from 0, no gaps | the single-owner chunk with identifier `keccak256(topic ‖ n)`, `n` as a big-endian u64; its payload is `timestamp (u64, big-endian) ‖ reference (32 bytes)` |
+| Update `n`, from 0, no gaps | the single-owner chunk with identifier `keccak256(topic ‖ n)`, `n` as a big-endian u64; its payload is `timestamp (u64, big-endian, Unix seconds) ‖ reference (32 bytes)`; the timestamp is the file's `updated` |
 | Reference | a Mantaray manifest with one file, `catalog.json`, also its index document |
 
 An app ships the feed's **owner and topic** as constants. The feed manifest gives the same
@@ -120,11 +120,7 @@ UTF-8 JSON, at most 64 KiB. An example with the coordinates of `webapp-v0.4.0`
         "bc017e96aa2c55be3f21d406fd196a1246419fa8ba1a016a7d21a5a7f38b9295"
       ]
     }
-  ],
-  "checkpoint": {
-    "chain": 1, "period": 1943,
-    "root": "0xfeb7a724cc80a91910f89353c564fa12053cf21c77cc05ae28d95c847780bfc6"
-  }
+  ]
 }
 ```
 
@@ -133,10 +129,9 @@ UTF-8 JSON, at most 64 KiB. An example with the coordinates of `webapp-v0.4.0`
 | Field | Meaning |
 |---|---|
 | `schema` | the major version, equal to the topic's. A reader refuses any other |
-| `updated` | when this file was made, UTC |
-| `movedTo` | null, or `{"owner", "topic"}` of the feed that replaces this one (*Versions*) |
+| `updated` | when this file was made: UTC to the second, as `2026-12-22T16:00:00Z` |
+| `movedTo` | null, or `{"owner", "topic"}` of the feed that replaces this one (*Versions*); `topic` is the string, `eth2swarm-catalog/2`, not its hash |
 | `datasets` | the entries, below |
-| `checkpoint` | optional, a hint only (*Trust*) |
 
 ### An entry
 
@@ -144,15 +139,15 @@ UTF-8 JSON, at most 64 KiB. An example with the coordinates of `webapp-v0.4.0`
 |---|---|
 | `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*) |
 | `chain` | the chain ID in the identifiers |
-| `owner` | the address that signs the records |
+| `owner` | the address that signs the records: `0x` and 40 hex digits, written in lower case; a reader ignores case |
 | `status` | `live`: grows with the chain. `ended`: complete, no longer grows. `retiring`: replaced by another entry and not extended; readable until `paidUntil` |
 | `first`, `last` | blocks1, tx1, addr1: the first and last block covered; `last` null while it grows. tx1 and addr1 start at a 64-block unit, so up to 63 blocks before blocks1 |
 | `firstPeriod` | lc1: the oldest sync-committee period with an update record |
 | `base`, `versions` | state1: the base's block, and whether accounts and storage are followed after it. Without storage versions, storage is as of `base` |
 | `kinds` | every record kind a reader can meet in it, now or when it ends (blocks1's 15). A reader that does not know one of them skips the entry and says it needs a newer version |
-| `paidUntil` | the UTC day on which the first of its permanent batches runs out at the storage price when the file was made; an estimate |
+| `paidUntil` | `YYYY-MM-DD`, the UTC day on which the first of its permanent batches runs out at the storage price when the file was made; an estimate |
 | `rolling` | true: short-lived batches, replaced as they fill; no `paidUntil`, and old records disappear |
-| `batches` | optional: the permanent batches, for whoever wants to check them on Gnosis Chain or top them up |
+| `batches` | optional: the permanent batches, each 64 lower-case hex digits without `0x`, for whoever wants to check them on Gnosis Chain or top them up (*Trust*) |
 
 A dataset may have several entries: blocks1 in segments (an ended part and a live one), or an
 old and a new state1 base. Which one a reader takes, `live` before `ended` before `retiring`
@@ -177,18 +172,18 @@ serves another file to an app that does not check the feed's signature, can:
 
 - **hide data**, or name an owner that publishes nothing or an old state;
 - **name another index publisher**, whose tx1 or addr1 leaves entries out or adds what
-  cannot be checked (`TRACE` entries; [verification-gaps.md](verification-gaps.md)).
+  cannot be checked (`TRACE` entries; [verification-gaps.md](verification-gaps.md));
+- **name batches of their own**, so that whoever tops them up pays for someone else's storage.
+  An app that offers a top-up takes batch IDs only from a catalog whose signature it checked,
+  and shows them as the publisher's claim.
 
 They **cannot forge** a block, a transaction, a receipt, an account or a balance: those are
 proved against a header the light client verified, whoever signed the record.
 
-That holds only while the checkpoint comes from elsewhere. A forged checkpoint names a
-sync committee of the attacker's own, and everything after it verifies. So:
-
-- **An app never starts its light client from `checkpoint`** because the catalog says so. It
-  ships one or asks the user, as the explorer does, or asks sources it trusts.
-- It may **compare**: a checkpoint of its own and the catalog's that lie on different chains
-  are a reason to stop and warn.
+That holds only while the light client's checkpoint comes from elsewhere. A forged checkpoint
+names a sync committee of the attacker's own, and everything after it verifies. So the
+catalog holds none: an app ships one or asks the user, as the explorer does, or asks sources
+it trusts.
 
 The light client refuses a checkpoint more than 13 periods old on mainnet (about 14.8 days;
 [wasm-verifier.md](wasm-verifier.md)), so an app that ships one needs a release every two
@@ -207,7 +202,8 @@ checked on Gnosis Chain; that a dataset's data is really on the batches named ca
    `updated`) and the file. A node that withholds a newer update cannot be told from there
    being none. The index belongs to one feed (owner and topic): one reached through `movedTo`
    starts at 0 again.
-3. Refuse another `schema` or a file that does not parse; ignore unknown fields.
+3. Refuse another `schema` or a file that does not parse. Ignore unknown fields, and skip an
+   entry whose `dataset` or `status` is unknown; the rest of the file stands.
 4. If no update can be read, go on with the kept file, else with a copy shipped in the app.
 5. Read it again once a day, and when a dataset's records are not found.
 
@@ -240,10 +236,15 @@ An update is written:
 - otherwise weekly, so that an old `updated` shows a publisher that stopped.
 
 The publisher reads each origin record and each batch before it lists them, and refuses an
-entry it cannot read back. It keeps the index of the last update it wrote and never relies on
-the node for it: Bee answers a chunk it cannot reach as a missing one, and a second version of
-the same index would split the readers (`publish` in `src/site_publish.rs`, which for that
-reason writes a feed only on a test stack).
+entry it cannot read back.
+
+**One version of each update, and no gap.** Before it puts update `n`, the publisher saves its
+index and its exact bytes: `catalog.json`, from which the rest follows, as the timestamp is
+its `updated`. After a crash or a failed put it puts those same bytes again, and it makes
+update `n + 1` only once `n` reads back. It never relies on the node to say which index is the
+newest: Bee answers a chunk it cannot reach as a missing one, and a second version of an index
+would split the readers (`publish` in `src/site_publish.rs`, which for that reason writes a
+feed only on a test stack).
 
 An update is a handful of chunks. The feed has an immutable batch of its own, which outlives
 every dataset's: when it runs out, all apps lose the way in. A reader without a saved index
@@ -271,14 +272,15 @@ For the owner to confirm before the first update; none changes the format.
 | Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
-| Batch | depth 17, a year |
+| Batch | immutable, depth 18 (4 chunks a bucket for some hundred chunks a year; at 17 a third chunk in a bucket could block the next update), a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (`.claude/agent/postage.md`, rule 2) follows when it is to be bought |
 
-## Parts
+## Not built
 
-1. This document.
-2. `ethswarm catalog`: build the file from a list of datasets, check it against Swarm, write
-   the update; tested on bee-factory.
-3. The reader: the feed, the manifest and the checks of *Reading it* in `crates/verify`, with a
-   JavaScript wrapper, for the explorer and other apps.
-4. The explorer reads it for the owners, with its config as the shipped copy. Its anchor
-   stays in the release.
+This document plans no work. An implementation would need:
+
+- `ethswarm catalog`: build the file from a list of datasets, check it against Swarm, write
+  the update; tested on bee-factory;
+- a reader: the feed, the manifest and the checks of *Reading it* in `crates/verify`, with a
+  JavaScript wrapper, for the explorer and other apps;
+- the explorer reading it for the owners, with its config as the shipped copy. Its anchor
+  stays in the release.
