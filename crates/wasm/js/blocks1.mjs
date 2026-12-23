@@ -487,6 +487,8 @@ export class Blocks1 {
    * no other transaction's sender is recovered.
    */
   async transactionAt(header, index) {
+    // The module's u32 would turn anything else into some position.
+    if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) throw new TypeError(`a transaction's position is a whole number from 0, not ${index}`);
     const [body, receipts] = await Promise.all(
       ['body', 'receipts'].map(async (name) => {
         const what = `the ${name} of block ${header.number}`;

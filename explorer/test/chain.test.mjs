@@ -718,6 +718,54 @@ test('segments: a record missing in an older index does not take the newer one\'
   await assert.rejects(c.addressEntries(addr(7), { before: { block: 95, slot: 2 }, limit: 10 }), { name: 'Missing' });
 });
 
+test('segments: logs read only the segments their range needs, and refuse a gap in one', async () => {
+  const r = segmentReaders([]);
+  let covered = 88;
+  let read = [];
+  let gone = true;
+  r.Addr1.prototype.head = async function () { return this.owner === addr(0xa0) ? { firstBlock: 40, lastBlock: covered } : { firstBlock: 89, lastBlock: 100 }; };
+  const { entries } = r.Addr1.prototype;
+  r.Addr1.prototype.entries = async function (...args) {
+    read.push(this.owner);
+    if (gone && this.owner === addr(0xa0)) throw named('Missing', 'bucket');
+    return entries.apply(this, args);
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  const logs = (from, to) => c.logs({ address: addr(7), from, to });
+  assert.deepEqual(await logs(90, 100), [], 'whole in the newest index');
+  assert.deepEqual(read, [addr(0xa1)]);
+  await assert.rejects(logs(80, 100), { name: 'Missing' });
+  gone = false;
+  assert.deepEqual(await logs(70, 100), []);
+  covered = 75;
+  const short = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), (e) => e.name === 'OutOfWindow' && /76 to 88/.test(e.message));
+  await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
+  assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
+  assert.deepEqual((await short.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 76, last: 88 }]);
+});
+
+test('how far the history reaches: asked of the node, not the cache, and as far as an older index covers', async () => {
+  const r = segmentReaders([]);
+  const uncached = {};
+  const sources = [];
+  for (const name of ['Blocks1', 'Addr1']) {
+    r[name] = class extends r[name] {
+      constructor(e2s_, src, options) { super(e2s_, src, options); this.asked = src; }
+    };
+  }
+  r.Blocks1.prototype._headerPayload = async function () { sources.push(this.asked); };
+  r.Addr1.prototype.head = async function () {
+    if (this.owner === addr(0xa1)) return { firstBlock: 89, lastBlock: 100 };
+    sources.push(this.asked);
+    return { firstBlock: 40, lastBlock: 75 };
+  };
+  const { index } = await new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r }).historyReach();
+  assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 75 }]);
+  assert.equal(sources.length, 3);
+  assert.ok(sources.every((s) => s === uncached));
+});
+
 test('how far the history reaches: an older segment that is still being uploaded', async () => {
   const reach = async (there) => {
     const r = segmentReaders([]);

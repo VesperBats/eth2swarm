@@ -650,6 +650,8 @@ export class Chain {
       gasPrice: tx.gasPrice,
       maxFeePerGas: tx.maxFeePerGas,
       maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
+      maxFeePerBlobGas: tx.maxFeePerBlobGas ?? null,
+      blobVersionedHashes: tx.blobVersionedHashes ?? null,
       input: tx.input,
       status: receipt.status,
       gasUsed: receipt.gasUsed,
@@ -816,11 +818,13 @@ export class Chain {
    * appearances, newest first, as addr1's claims, at once. Each is marked against what
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
-   * verified here). `{entries, more, indexFirst, indexRoles, indexLast, blocksFirst, trustedNumber}`;
-   * `indexRoles` the role bits the index detects, `indexLast` the newest block it covers
-   * for this page, each null when no segment was read.
+   * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, blocksFirst,
+   * trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * block it covers for this page, each null when no segment was read; `gaps` the blocks,
+   * `{first, last}`, that an older segment read is to hold and its index does not cover.
+   * `since`: segments that end before that block are not read.
    */
-  async addressEntries(address, { before = null, limit = 25 } = {}) {
+  async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so addresses cannot be looked up');
     const segs = [...this.segs.addr1].reverse(); // newest first: the history runs back through them
     return this.#use(async ({ lc, head: b }) => {
@@ -829,11 +833,13 @@ export class Chain {
       let indexFirst = null;
       let indexRoles = null; // the roles every segment read detects
       let indexLast = null; // the newest block of the newest segment read
+      const gaps = [];
       let cut = false; // an older segment that this node does not have
       for (let i = 0; i < segs.length && found.length < limit; i++) {
         const seg = segs[i];
         // A page that starts below this segment: none of its entries.
         if (before && seg.first !== null && before.block < seg.first) continue;
+        if (since !== null && seg.last !== null && seg.last < since) break;
         let head;
         try {
           head = await this.#indexHead(seg, lc, b);
@@ -845,6 +851,7 @@ export class Chain {
           break;
         }
         indexLast ??= head.lastBlock;
+        if (seg.last !== null && head.lastBlock < seg.last) gaps.push({ first: head.lastBlock + 1, last: seg.last });
         // `before` in a newer segment: this one from its newest entry.
         const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
         // Below what this segment's index covers: nothing of it on this page.
@@ -884,6 +891,7 @@ export class Chain {
         indexFirst,
         indexRoles,
         indexLast,
+        gaps,
         blocksFirst: firstBlock,
         trustedNumber: top,
       };
@@ -1224,7 +1232,9 @@ export class Chain {
     return this.#onWholeBase(async (state) => {
       const base = await state.base();
       const header = await this.#header(base.block);
-      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, firstBlock: await this.#firstBlock() };
+      // The origin record is only its publisher's word until the header says the same.
+      if (header.hash.toLowerCase() !== base.blockHash.toLowerCase()) throw Object.assign(new Error(`state1's base names another block ${base.block} than the verified one`), { name: 'VerifyError' });
+      return { block: base.block, blockHash: header.hash, timestamp: header.timestamp, firstBlock: await this.#firstBlock() };
     });
   }
 
@@ -1275,21 +1285,25 @@ export class Chain {
    * a list of `{first, last}` (`last` null: up to the head). For an older blocks1 segment
    * the range whose header records are there now, found by bisection from the end that is there,
    * as an upload runs in one direction; a hint for a page, as nothing proves that a
-   * record between two others is there. A segment this node does not have is left out.
+   * record between two others is there. An older index segment's `last` is the
+   * newest block its index covers. A segment this node does not have is left out: older
+   * segments are asked of the node itself, past the cache, which keeps what any node served.
    */
   async historyReach() {
     const newest = async (dataset) => this.segs[dataset].at(-1)?.first ?? (dataset === 'blocks1' ? (await this.blocks1.origin()).firstBlock : null);
-    const has = (seg, n) => seg.reader._headerPayload(n).then(() => true, (e) => (e?.name === 'Missing' ? false : Promise.reject(e)));
+    const probe = (Reader, seg) => new Reader(this.e2s, this.probeSource, { chainId: this.config.chain, owner: seg.owner });
+    const has = (reader, n) => reader._headerPayload(n).then(() => true, (e) => (e?.name === 'Missing' ? false : Promise.reject(e)));
     const blocks = [{ first: await newest('blocks1'), last: null }];
     for (const seg of this.segs.blocks1.slice(0, -1).reverse()) {
-      const [low, high] = await Promise.all([has(seg, seg.first), has(seg, seg.last)]);
+      const reader = probe(this.readers.Blocks1, seg);
+      const [low, high] = await Promise.all([has(reader, seg.first), has(reader, seg.last)]);
       if (low && high) blocks.push({ first: seg.first, last: seg.last });
       else if (low || high) {
         let there = low ? seg.first : seg.last;
         let not = low ? seg.last : seg.first;
         while (Math.abs(there - not) > 1) {
           const mid = Math.trunc((there + not) / 2);
-          if (await has(seg, mid)) there = mid;
+          if (await has(reader, mid)) there = mid;
           else not = mid;
         }
         blocks.push(low ? { first: seg.first, last: there } : { first: there, last: seg.last });
@@ -1299,8 +1313,8 @@ export class Chain {
       const out = [];
       for (const seg of [...this.segs.addr1].reverse()) {
         try {
-          const h = await this.#indexHead(seg, lc, head);
-          out.push({ first: seg.first ?? h.firstBlock, last: seg.last });
+          const h = seg.last === null ? await this.#indexHead(seg, lc, head) : await probe(this.readers.Addr1, seg).head(seg.last);
+          out.push({ first: seg.first ?? h.firstBlock, last: h.lastBlock < seg.last ? h.lastBlock : seg.last });
         } catch (e) {
           if (!out.length || e?.name !== 'Missing') throw e;
           break;
@@ -1322,8 +1336,8 @@ export class Chain {
    * blockHash, txHash, txIndex, log}]`. addr1 names the blocks (its `EMITTER` role); every
    * log is then taken from its block's verified receipts, all of them of that block. So no
    * log here can be forged, but one is missing if addr1 leaves its block out: the index is
-   * its publisher's word. A range that starts before the history, or ends past the verified
-   * blocks, is `OutOfWindow`, and one that needs too many reads `OverBudget`: never a part
+   * its publisher's word. A range that starts before the history, ends past the verified
+   * blocks or has blocks the index does not cover is `OutOfWindow`, and one that needs too many reads `OverBudget`: never a part
    * of the answer.
    */
   async logs({ address, from, to }) {
@@ -1331,23 +1345,26 @@ export class Chain {
     const blocks = new Set();
     let before = { block: to + 1, slot: 0 };
     let read = 0;
+    const tooMany = () => Object.assign(new Error(`the logs of ${address} in blocks ${from} to ${to} need more reads than one request may make`), { name: 'OverBudget' });
     for (let page = 0; ; page++) {
-      const r = await this.addressEntries(address, { before, limit: 250 });
+      const r = await this.addressEntries(address, { before, since: from, limit: 250 });
       // The index may be behind the verified blocks: what it lacks would be missing unsaid.
       if (page === 0 && !(to <= r.indexLast)) throw Object.assign(new Error(`logs are read up to block ${r.indexLast}, the newest the address index covers, and ${to} is after it`), { name: 'OutOfWindow' });
       const first = Math.max(r.indexFirst ?? r.blocksFirst, r.blocksFirst);
       if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
       if (to > r.trustedNumber) throw Object.assign(new Error(`block ${to} is newer than the newest verified block, ${r.trustedNumber}`), { name: 'OutOfWindow' });
+      const gap = r.gaps.find((g) => g.first <= to && g.last >= from);
+      if (gap) throw Object.assign(new Error(`the address index does not cover blocks ${gap.first} to ${gap.last}, and logs from ${from} to ${to} are asked for`), { name: 'OutOfWindow' });
       if (r.indexRoles !== null && !(r.indexRoles & EMITTER)) throw new NoDataset('this release\'s addr1 does not name the contracts that emit logs');
       const inRange = r.entries.filter((e) => e.block >= from && e.block <= to);
       for (const e of inRange) if (e.roles & EMITTER) blocks.add(e.block);
       read += r.entries.length;
+      if (blocks.size > LOG_BLOCKS_MAX) throw tooMany();
       if (!r.more || !r.entries.length || inRange.length < r.entries.length) break;
-      if (read >= LOG_ENTRIES_MAX || blocks.size > LOG_BLOCKS_MAX) break;
+      if (read >= LOG_ENTRIES_MAX) throw tooMany();
       const last = r.entries.at(-1);
       before = { block: last.block, slot: last.slot };
     }
-    if (read >= LOG_ENTRIES_MAX || blocks.size > LOG_BLOCKS_MAX) throw Object.assign(new Error(`the logs of ${address} in blocks ${from} to ${to} need more reads than one request may make`), { name: 'OverBudget' });
     const a = address.toLowerCase();
     const todo = [...blocks].sort((x, y) => x - y);
     const found = new Map();

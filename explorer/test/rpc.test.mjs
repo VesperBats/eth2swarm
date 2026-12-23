@@ -52,7 +52,7 @@ const receipts = (n) => [0, 1].map((i) => ({
   logs: [{ index: 2 * i, address: CONTRACT, topics: [TOPIC, hash(n)], data: '0x' }, { index: 2 * i + 1, address: addr(0xee), topics: [TOPIC], data: '0x' }],
 }));
 
-function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = [], missing = null, bases = true, indexed = 100 } = {}) {
+function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = [], missing = null, bases = true, indexed = 100, baseHash = hash(BASE) } = {}) {
   class Blocks1 {
     async trust() { return { trusted: { number: 100, hash: hash(100), summaries() {}, drop() {} }, behind: false, ended: false }; }
     async origin() { return { firstBlock: FIRST }; }
@@ -80,7 +80,7 @@ function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = 
     covers() { return true; }
     async base() {
       if (!there) throw named('Missing', 'no origin');
-      return { block: BASE, blockHash: hash(BASE), cut: 'mainnet' };
+      return { block: BASE, blockHash: baseHash, cut: 'mainnet' };
     }
     async account(a) {
       log.push(['account', a]);
@@ -172,6 +172,23 @@ test('another block\'s state is refused', async () => {
   assert.equal(await code(c, 'eth_getBalance', known, 'newest'), CODE.params);
 });
 
+test('a base that changes between the check of the named block and the read is refused', async () => {
+  const c = chain();
+  const { baseBlock } = c;
+  c.baseBlock = async () => ({ ...(await baseBlock.call(c)), block: 89, blockHash: hash(89) });
+  const reads = [['eth_call', { to: done.to, data: done.data }], ['eth_getBalance', known], ['eth_getTransactionCount', known], ['eth_getCode', known], ['eth_getStorageAt', known, '0x0']];
+  for (const [m, ...p] of reads) {
+    assert.equal(await code(c, m, ...p, '0x59'), CODE.unavailable, m);
+    assert.ok('result' in (await ask(c, m, ...p, 'latest')), m);
+  }
+});
+
+test('the state's block is the verified one, not the base record's word', async () => {
+  const c = chain({ baseHash: hash(0xbad) });
+  await assert.rejects(c.baseBlock(), { name: 'VerifyError' });
+  assert.equal(await code(c, 'eth_blockNumber'), CODE.internal);
+});
+
 test('state that is not there is an error, never zero', async () => {
   const c = chain({ missing: known });
   assert.equal(await code(c, 'eth_getBalance', known), CODE.unavailable);
@@ -231,6 +248,22 @@ test('logs that would be a part of the answer are errors', async () => {
   assert.equal(await code(chain({ indexed: BASE - 1 }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.unavailable, 'an index behind the range');
   const many = Array.from({ length: 2500 }, (_, i) => ({ block: 80, slot: 2500 - i, roles: EMITTER }));
   assert.equal(await code(chain({ entries: many }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.limit);
+  // 2000 entries read to the last page, which ends below the range: the whole answer.
+  const enough = Array.from({ length: 2500 }, (_, i) => ({ block: i < 1900 ? 80 : 55, slot: 2500 - i, roles: EMITTER }));
+  assert.equal((await ask(chain({ entries: enough }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' })).result.length, 2);
+});
+
+test('a blob transaction and one with authorizations keep what makes them so', async () => {
+  const c = chain();
+  const one = { hash: hash(7), index: 0, from: addr(1), to: addr(2), nonce: 1n, value: 0n, gasLimit: 21_000, maxFeePerGas: 9n, maxPriorityFeePerGas: 1n, input: '0x' };
+  const get = async (tx) => {
+    c.tx = async () => ({ tx: { ...one, ...tx }, header: header(80) });
+    return (await ask(c, 'eth_getTransactionByHash', hash(7))).result;
+  };
+  const blob = await get({ type: 3, maxFeePerBlobGas: 5n, blobVersionedHashes: [hash(1)] });
+  assert.deepEqual([blob.maxFeePerBlobGas, blob.blobVersionedHashes, 'authorizationList' in blob], ['0x5', [hash(1)], false]);
+  const set = await get({ type: 4, authorizations: [{ chainId: 1n, address: addr(3), nonce: 2n, authority: null }] });
+  assert.deepEqual([set.authorizationList, 'blobVersionedHashes' in set], [[{ chainId: '0x1', address: addr(3), nonce: '0x2', authority: null }], false]);
 });
 
 test('a transaction not found is an error, not null: tx1 covers a window only', async () => {
@@ -251,6 +284,7 @@ test('topic filters: a place left open, one of several, more places than the log
   assert.equal(topicsMatch([], ['0x1']), true);
   assert.equal(topicsMatch([null, '0xa'], ['0x1', '0xA']), true);
   assert.equal(topicsMatch([['0x2', '0x1']], ['0x1']), true);
-  assert.equal(topicsMatch(['0x1', null], ['0x1']), true);
+  assert.equal(topicsMatch(['0x1', null], ['0x1', '0x2']), true);
+  assert.equal(topicsMatch(['0x1', null], ['0x1']), false);
   assert.equal(topicsMatch(['0x1', '0x2'], ['0x1']), false);
 });

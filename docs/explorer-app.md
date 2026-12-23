@@ -311,7 +311,8 @@ Nothing in it asks an RPC node.
   `earliest` are errors. It needs a whole base (`Chain.wholeBase`).
 - **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
   `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
-  only), `eth_getTransactionByHash` (without the signature), `eth_getTransactionReceipt`
+  only), `eth_getTransactionByHash` (without the
+  signatures; an authorization names its `authority`), `eth_getTransactionReceipt`
   (without the bloom) and `eth_getLogs` (one contract). Any other is `-32601`.
 - **Errors, never guesses.** State or a record not on the node, a node without a whole base,
   a transaction not found (tx1 covers a window, so `null` would claim too much) and logs from

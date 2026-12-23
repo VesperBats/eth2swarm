@@ -334,6 +334,7 @@ test('a mainnet body and its receipts', async () => {
     assert.deepEqual(one, { transaction: body.transactions[i], receipt: receipts[i] });
   }
   await assert.rejects(b.transactionAt(header, 139), /no transaction 139/);
+  for (const i of [undefined, NaN, 1.5, -1, '1', 2 ** 32]) await assert.rejects(b.transactionAt(header, i), TypeError, String(i));
   // A body file from the cache is checked again: one byte changed is refused.
   const bad = structuredClone(body);
   bad.file[bad.file.length - 1] ^= 1;

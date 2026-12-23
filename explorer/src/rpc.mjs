@@ -67,21 +67,34 @@ function whole(r) {
 
 const BASE_TAGS = new Set(['latest', 'finalized', 'safe']);
 
-/** Checks that `tag` names the state's block: a tag, its number, or EIP-1898's object. */
+/**
+ * Checks that `tag` names the state's block: a tag, its number, or EIP-1898's object. Gives
+ * that block when it is named by number or hash, for `ofBlock`, else null.
+ */
 async function atBase(chain, tag) {
-  if (tag === undefined || tag === null || BASE_TAGS.has(tag)) return;
+  if (tag === undefined || tag === null || BASE_TAGS.has(tag)) return null;
   if (tag === 'pending' || tag === 'earliest') throw new RpcError(CODE.unavailable, `no state at '${tag}': only one block's state is read`);
   const base = whole(await chain.baseBlock());
   const other = (t) => new RpcError(CODE.unavailable, `no state at block ${t}: only block ${base.block}'s is read`);
   if (typeof tag === 'object') {
     if (tag.blockHash !== undefined) {
       if (hash(tag.blockHash, 'the block hash') !== base.blockHash.toLowerCase()) throw other(tag.blockHash);
-      return;
+      return base;
     }
     tag = tag.blockNumber;
   }
   const n = quantity(tag, 'the block');
   if (n !== BigInt(base.block)) throw other(n);
+  return base;
+}
+
+/** `r`, a state answer, if it is of the block the request named: the base can change between two reads. */
+function ofBlock(named, r) {
+  whole(r);
+  if (named && (r.block !== named.block || r.blockHash.toLowerCase() !== named.blockHash.toLowerCase())) {
+    throw new RpcError(CODE.unavailable, `the state read is block ${r.block}'s now, no longer block ${named.block}'s`);
+  }
+  return r;
 }
 
 /** A block tag as a number, for blocks and logs: `latest` is the state's block. */
@@ -116,7 +129,8 @@ function callObject(tx, chainId) {
 
 /** Whether `log`'s topics match an eth_getLogs filter's. */
 export function topicsMatch(filter, topics) {
-  return filter.every((want, i) => {
+  // As Geth: a place left open still asks for a topic there.
+  return filter.length <= topics.length && filter.every((want, i) => {
     if (want === null) return true;
     const t = topics[i]?.toLowerCase();
     return t !== undefined && (Array.isArray(want) ? want.length === 0 || want.includes(t) : want === t);
@@ -163,11 +177,16 @@ function blockOut({ header: h, hashes }) {
     timestamp: hex(h.timestamp),
     baseFeePerGas: hexOrNull(h.baseFeePerGas),
     blobGasUsed: hexOrNull(h.blobGasUsed),
+    excessBlobGas: hexOrNull(h.excessBlobGas),
+    parentBeaconBlockRoot: h.parentBeaconBlockRoot ?? null,
+    requestsHash: h.requestsHash ?? null,
+    sha3Uncles: h.ommersHash ?? null,
     transactions: hashes,
   };
 }
 
-// The signature is left out: the readers verify it and hand out the sender.
+// The signatures are left out, an authorization's too: the readers verify them and hand out
+// the sender (and each `authority`).
 function txOut({ tx, header }, chainId) {
   return {
     hash: tx.hash,
@@ -184,6 +203,8 @@ function txOut({ tx, header }, chainId) {
     gasPrice: hexOrNull(tx.effectiveGasPrice ?? tx.gasPrice),
     ...(tx.maxFeePerGas == null ? {} : { maxFeePerGas: hex(tx.maxFeePerGas), maxPriorityFeePerGas: hexOrNull(tx.maxPriorityFeePerGas) }),
     ...(tx.accessList ? { accessList: tx.accessList } : {}),
+    ...(tx.blobVersionedHashes ? { maxFeePerBlobGas: hexOrNull(tx.maxFeePerBlobGas), blobVersionedHashes: tx.blobVersionedHashes } : {}),
+    ...(tx.authorizations ? { authorizationList: tx.authorizations.map((a) => ({ chainId: hex(a.chainId), address: low(a.address), nonce: hex(a.nonce), authority: low(a.authority) })) } : {}),
     input: tx.input,
     chainId: hex(chainId),
   };
@@ -257,8 +278,8 @@ export class Rpc {
     eth_call: async (chain, [tx, tag, overrides, blockOverrides]) => {
       if (overrides != null || blockOverrides != null) throw invalid('state overrides are not supported');
       const call = callObject(tx, chain.config.chain);
-      await atBase(chain, tag);
-      const r = whole(await chain.call(call));
+      const named = await atBase(chain, tag);
+      const r = ofBlock(named, await chain.call(call));
       if (r.status === 'reverted') throw new RpcError(CODE.revert, 'execution reverted', r.output);
       if (r.status !== 'done') throw new RpcError(CODE.internal, `the call ended as ${r.status}`);
       return r.output;
@@ -266,28 +287,28 @@ export class Rpc {
 
     eth_getBalance: async (chain, [a, tag]) => {
       const of = address(a);
-      await atBase(chain, tag);
-      return hex(whole(await chain.accountAtBase(of)).account?.balance ?? 0n);
+      const named = await atBase(chain, tag);
+      return hex(ofBlock(named, await chain.accountAtBase(of)).account?.balance ?? 0n);
     },
 
     eth_getTransactionCount: async (chain, [a, tag]) => {
       const of = address(a);
-      await atBase(chain, tag);
-      return hex(whole(await chain.accountAtBase(of)).account?.nonce ?? 0n);
+      const named = await atBase(chain, tag);
+      return hex(ofBlock(named, await chain.accountAtBase(of)).account?.nonce ?? 0n);
     },
 
     eth_getCode: async (chain, [a, tag]) => {
       const of = address(a);
-      await atBase(chain, tag);
-      return toHex(whole(await chain.accountAtBase(of, { code: true })).code);
+      const named = await atBase(chain, tag);
+      return toHex(ofBlock(named, await chain.accountAtBase(of, { code: true })).code);
     },
 
     eth_getStorageAt: async (chain, [a, slot, tag]) => {
       const of = address(a);
       const n = quantity(slot, 'the storage slot');
       if (n >> 256n) throw invalid('the storage slot is over 32 bytes');
-      await atBase(chain, tag);
-      return word(whole(await chain.accountAtBase(of, { slot: word(n) })).value);
+      const named = await atBase(chain, tag);
+      return word(ofBlock(named, await chain.accountAtBase(of, { slot: word(n) })).value);
     },
 
     eth_getBlockByNumber: async (chain, [tag, full]) => {
