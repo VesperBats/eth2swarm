@@ -73,7 +73,11 @@ fullest bucket is (what decides when an immutable batch refuses a chunk), the ch
 and when it was bought and expires, in UTC. Expired batches, which `/stamps` no longer lists, are
 in a folded list below, the newest 100 of them. The page only shows: it has no form, no script and
 no link to a write, and it is served on both listeners without a token, so whoever can read
-`/stamps` can read it. It does not refresh by itself. `--delay-ms` and `--error-rate` apply to it
+`/stamps` can read it. It does not refresh by itself. Above the
+batches it links ethOnSwarm, the explorer's webapp, at the newest release this Wasp holds, with its
+version: `/bzz/{manifest}/` of the feed manifest `--webapp-feed` names (default: the production feed
+`8a720117…b251`; give the staging feed's to link staged releases). It says so when the store holds
+no release of that feed, or one it cannot read. `--delay-ms` and `--error-rate` apply to it
 like to any request.
 
 **A missing chunk.** Bee 2.8.3 answers a `GET` for a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the

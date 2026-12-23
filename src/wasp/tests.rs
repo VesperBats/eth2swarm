@@ -16,6 +16,7 @@ fn options(data: PathBuf) -> Options {
         min_free_percent: 0.0,
         data,
         chain_id: BEE_FACTORY_CHAIN,
+        webapp_feed: B256::ZERO,
         sync: false,
         delay_ms: (0, 0),
         error_rate: 0.0,
@@ -59,6 +60,7 @@ async fn start(opts: Options) -> (Bee, Shared) {
             error_rate: opts.error_rate,
         },
         chain_id: opts.chain_id,
+        webapp_feed: opts.webapp_feed,
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
         stopping: Default::default(),
@@ -1773,6 +1775,71 @@ async fn site_publish_writes_a_feed_only_on_a_test_stack() {
         .unwrap();
     let (code, _, _) = bzz_get(&bee, &format!("bzz/{}/", hex::encode(site.reference))).await;
     assert_eq!(code, 200);
+}
+
+async fn home_page(bee: &Bee) -> String {
+    let resp = reqwest::Client::new()
+        .get(bee.base_url().clone())
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    resp.text().await.unwrap()
+}
+
+#[tokio::test]
+async fn the_home_page_links_the_newest_webapp_release() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let mem = t::Mem::default();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("app"),
+    };
+    let manifest = t::feed_manifest(&mem, &feed);
+    let dir = tempdir();
+    let (bee, app) = start(Options {
+        webapp_feed: manifest,
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    let link = format!("href=\"bzz/{}/\"", hex::encode(manifest));
+    // Neither the manifest, nor (then) an update of the feed.
+    for _ in 0..2 {
+        let html = home_page(&bee).await;
+        assert!(html.contains("no release on this Wasp"), "{html}");
+        assert!(!html.contains(&link));
+        upload_all(&bee, &mem, signer.address()).await;
+    }
+    for (i, version) in ["1.2.3", "1.3.0"].into_iter().enumerate() {
+        let index = format!(
+            r#"<script type="application/json" id="e2s-release">{{"version": "{version}", "commit": null}}</script>"#
+        );
+        let site = t::site(&mem, [0; 32], index.as_bytes());
+        let (a, w) = t::update(&signer, &feed, i as u64, site);
+        mem.soc(a, w);
+        upload_all(&bee, &mem, signer.address()).await;
+        let html = home_page(&serve(&app, true).await).await;
+        assert!(html.contains(&link), "{html}");
+        assert!(html.contains(&format!("version {version}")), "{html}");
+        assert!(html.contains(&format!("update {i} of")), "{html}");
+        assert_eq!(
+            bzz_get(&bee, &format!("bzz/{}/", hex::encode(manifest)))
+                .await
+                .2,
+            index.as_bytes()
+        );
+    }
+    // An update whose site is not there: no link that would answer 404.
+    let (a, w) = t::update(&signer, &feed, 2, B256::repeat_byte(5));
+    mem.soc(a, w);
+    upload_all(&bee, &mem, signer.address()).await;
+    let html = home_page(&bee).await;
+    assert!(
+        html.contains("cannot be read") && !html.contains(&link),
+        "{html}"
+    );
 }
 
 #[tokio::test]

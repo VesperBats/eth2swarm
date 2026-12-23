@@ -114,6 +114,13 @@ pub struct Options {
     /// Start a new store without a batch.
     #[arg(long)]
     pub no_initial_batch: bool,
+    /// The feed manifest of the webapp (ethOnSwarm) whose newest release the home page links,
+    /// when this store holds one. The default is the production feed (docs/mainnet-run.md).
+    #[arg(
+        long,
+        default_value = "8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251"
+    )]
+    pub webapp_feed: B256,
     /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` and
     /// `GET /bzz` return.
     #[arg(long, default_value_t = 256 << 20)]
@@ -229,6 +236,8 @@ struct App {
     batches: Batches,
     chaos: Chaos,
     chain_id: u64,
+    /// The feed manifest the home page links ([`home`]).
+    webapp_feed: B256,
     max_body: usize,
     /// Writes from their stamping on (`Writing::start`, after the request body is read),
     /// including those still running on blocking threads after their client left: the stop
@@ -474,6 +483,7 @@ where
             error_rate: opts.error_rate,
         },
         chain_id: opts.chain_id,
+        webapp_feed: opts.webapp_feed,
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
         stopping: Default::default(),

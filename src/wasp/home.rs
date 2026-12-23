@@ -1,19 +1,25 @@
-//! Wasp's home page (`GET /`): the batches it manages, read only. A browser gets the page, any
+//! Wasp's home page (`GET /`): the batches it manages, read only, and a link to the newest
+//! webapp release (ethOnSwarm) it holds. A browser gets the page, any
 //! other client the line Bee answers there. The page is built here whole: no script, no form,
 //! nothing loaded from elsewhere, and links relative to it, so that it also works behind a proxy
 //! serving Wasp below a path prefix.
 
 use std::fmt::Write;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy::hex;
+use alloy::primitives::B256;
+use anyhow::{Context, Result};
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Response};
 
 use super::batches::Summary;
-use super::{BEE_VERSION, Shared};
+use super::{BEE_VERSION, Shared, StoreSource};
 use crate::stamps::group;
+use crate::swarm::bzz::{self, Feed, WithChunk};
+use crate::swarm::file::ChunkSource;
 
 /// The most expired batches the page lists: a store keeps every batch it ever sold.
 const EXPIRED_SHOWN: usize = 100;
@@ -21,6 +27,9 @@ const EXPIRED_SHOWN: usize = 100;
 /// Labels are what any buyer sent, so besides the escaping nothing on the page may run or load.
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
                       base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// The largest `index.html` read for the webapp's version.
+const MAX_INDEX: u64 = 4 << 20;
 
 const STYLE: &str = include_str!("home.css");
 
@@ -37,7 +46,18 @@ pub async fn home(State(app): State<Shared>, headers: HeaderMap) -> Response {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let page = page(&app.batches.summaries(), app.chain_id, now);
+    let webapp = webapp(&StoreSource(app.store.clone()), app.webapp_feed)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("the webapp at feed manifest {}: {e:#}", app.webapp_feed);
+            Webapp::Unreadable
+        });
+    let page = page(
+        &webapp_line(&webapp, &app.webapp_feed),
+        &app.batches.summaries(),
+        app.chain_id,
+        now,
+    );
     (
         [
             (header::VARY, "Accept"),
@@ -49,7 +69,88 @@ pub async fn home(State(app): State<Shared>, headers: HeaderMap) -> Response {
         .into_response()
 }
 
-fn page(batches: &[Summary], chain_id: u64, now: u64) -> String {
+/// What the store holds of the webapp's feed.
+enum Webapp {
+    /// No feed manifest, or no update.
+    None,
+    /// The newest update, whose `index.html` is there, and the version that names, if any.
+    Release { index: u64, version: Option<String> },
+    /// Something of it is missing or damaged: `/bzz` would not serve it either.
+    Unreadable,
+}
+
+/// The newest release of the feed `manifest`, resolved as `/bzz/{manifest}/` does.
+async fn webapp(store: &StoreSource, manifest: B256) -> Result<Webapp> {
+    use bzz::ChunkProbe;
+    if store.chunk_if_any(manifest).await?.is_none() {
+        return Ok(Webapp::None);
+    }
+    let meta = bzz::root_metadata(store, manifest).await?;
+    let feed = Feed::from_metadata(&meta)?.context("not a feed manifest")?;
+    let Some((index, wire)) = feed.latest(store, None).await? else {
+        return Ok(Webapp::None);
+    };
+    let update = bzz::wrapped(&feed, index, &wire)?;
+    let src = WithChunk {
+        inner: store.clone(),
+        extra: update.chunk.map(|c| (update.address, Arc::new(c))),
+    };
+    let html = index_document(&src, update.address)
+        .await
+        .with_context(|| format!("update {index}"))?;
+    Ok(Webapp::Release {
+        index,
+        version: release_version(&String::from_utf8_lossy(&html)),
+    })
+}
+
+async fn index_document<S: ChunkSource>(src: &S, site: B256) -> Result<Vec<u8>> {
+    let meta = bzz::root_metadata(src, site).await?;
+    let name = meta
+        .get("website-index-document")
+        .context("no index document")?;
+    let (file, _) = bzz::lookup_file(src, site, name.as_bytes())
+        .await?
+        .context("the index document is not in the manifest")?;
+    bzz::read_file(src, file, MAX_INDEX).await
+}
+
+/// The version (`x.y.z`) `explorer/build.sh` wrote into the page's `e2s-release`; a build
+/// without one has none.
+fn release_version(html: &str) -> Option<String> {
+    let (_, rest) = html.split_once("id=\"e2s-release\">")?;
+    let (json, _) = rest.split_once("</script>")?;
+    let release: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = release["version"].as_str()?;
+    let parts: Vec<&str> = version.split('.').collect();
+    let number = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    (parts.len() == 3 && parts.iter().all(number)).then(|| version.to_owned())
+}
+
+/// The page's line on the webapp. The link names the feed, so it goes on leading to the
+/// newest release.
+fn webapp_line(webapp: &Webapp, manifest: &B256) -> String {
+    match webapp {
+        Webapp::None => "ethOnSwarm: no release on this Wasp.".into(),
+        Webapp::Unreadable => {
+            "ethOnSwarm: the newest release on this Wasp cannot be read (see its log).".into()
+        }
+        Webapp::Release { index, version } => {
+            let version = version.as_ref().map_or_else(
+                || "a build without a version".into(),
+                |v| format!("version {v}"),
+            );
+            format!(
+                "<a href=\"bzz/{}/\">Open ethOnSwarm</a>, the newest release on this Wasp: \
+                 {version}, update {index} of its feed.",
+                hex::encode(manifest)
+            )
+        }
+    }
+}
+
+/// `webapp` is HTML ([`webapp_line`]).
+fn page(webapp: &str, batches: &[Summary], chain_id: u64, now: u64) -> String {
     let (expired, live): (Vec<&Summary>, Vec<&Summary>) = batches.iter().partition(|b| b.expired);
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -57,7 +158,7 @@ fn page(batches: &[Summary], chain_id: u64, now: u64) -> String {
          <title>Wasp: postage batches</title>\n<link rel=\"icon\" href=\"data:,\">\n\
          <style>\n{STYLE}</style>\n</head>\n<body>\n<header>\n<h1>Wasp</h1>\n\
          <p>A fake Bee node for tests, version {BEE_VERSION}, chain {chain_id}. \
-         As of {} UTC.</p>\n</header>\n<main>\n<h2>Postage batches ({})</h2>\n",
+         As of {} UTC.</p>\n<p>{webapp}</p>\n</header>\n<main>\n<h2>Postage batches ({})</h2>\n",
         utc(now),
         live.len()
     );
@@ -234,8 +335,31 @@ mod tests {
     }
 
     #[test]
+    fn the_version_is_a_version() {
+        let version = |json: &str| {
+            release_version(&format!(
+                "<script type=\"application/json\" id=\"e2s-release\">{json}</script>"
+            ))
+        };
+        assert_eq!(version(r#"{"version":"0.12.3"}"#).unwrap(), "0.12.3");
+        for none in [
+            "",
+            "null",
+            r#"{"version":null}"#,
+            r#"{"version":"1.2"}"#,
+            r#"{"version":"1..2"}"#,
+            r#"{"version":"1.2.<b>"}"#,
+        ] {
+            assert_eq!(version(none), None, "{none}");
+        }
+        assert_eq!(release_version("<html></html>"), None);
+        // The page the webapp is built from has the element where it is looked for.
+        assert!(include_str!("../../explorer/index.html").contains("id=\"e2s-release\">"));
+    }
+
+    #[test]
     fn a_label_cannot_add_markup() {
-        let html = page(&[batch("<script>alert(\"1\")</script>&'")], 1337, 0);
+        let html = page("", &[batch("<script>alert(\"1\")</script>&'")], 1337, 0);
         assert!(!html.contains("<script"), "{html}");
         assert!(
             html.contains("&lt;script&gt;alert(&quot;1&quot;)&lt;/script&gt;&amp;&#39;"),
@@ -245,11 +369,11 @@ mod tests {
 
     #[test]
     fn states_and_expired_batches() {
-        let html = page(&[], 1337, 0);
+        let html = page("", &[], 1337, 0);
         assert!(html.contains("Postage batches (0)") && html.contains("No live batches"));
         assert!(!html.contains("Expired"));
 
-        let html = page(&[batch("a")], 1337, 1_000_000_000);
+        let html = page("", &[batch("a")], 1337, 1_000_000_000);
         for want in ["25.0%", "4 of 16", "1,234,567", "in 10 days", ">usable<"] {
             assert!(html.contains(want), "{want}: {html}");
         }
@@ -258,14 +382,14 @@ mod tests {
             immutable,
             ..batch("f")
         };
-        assert!(page(&[full(true)], 1337, 0).contains("bucket full"));
+        assert!(page("", &[full(true)], 1337, 0).contains("bucket full"));
         // A mutable batch goes on taking chunks.
-        assert!(page(&[full(false)], 1337, 0).contains(">usable<"));
+        assert!(page("", &[full(false)], 1337, 0).contains(">usable<"));
         let waiting = Summary {
             usable: false,
             ..batch("w")
         };
-        assert!(page(&[waiting], 1337, 0).contains("not usable yet"));
+        assert!(page("", &[waiting], 1337, 0).contains("not usable yet"));
 
         // The expired ones: newest first, the oldest left out, not linked.
         let old: Vec<Summary> = (0..=EXPIRED_SHOWN)
@@ -274,7 +398,7 @@ mod tests {
                 ..batch(&format!("old-{i}."))
             })
             .collect();
-        let html = page(&old, 1337, 2_000_000_000);
+        let html = page("", &old, 1337, 2_000_000_000);
         assert!(html.contains("Postage batches (0)") && html.contains("Expired (101)"));
         assert!(!html.contains("old-0.") && !html.contains("href=\"stamps/"));
         assert!(html.find("old-100.").unwrap() < html.find("old-1.").unwrap());
