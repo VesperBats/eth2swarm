@@ -115,6 +115,8 @@ slots, with *the candidate* the `b` its size alone gives:
 - A candidate 4 bits or more above `b`: the nodes between the two are checked, but only when
   the candidate passes the highest it was checked at before (kept with the form; at the base
   the candidate there). If the rule then gives `b` + 4 or more, the contract is cut again.
+  A re-cut keeps that highest candidate too: otherwise one slot that comes and goes at a
+  size boundary would have the contract written complete at every block.
 - A contract that loses its last slot is small. A contract that was small and passes `T` is
   cut by the whole rule.
 
@@ -428,6 +430,10 @@ have to be streamed as the base's are, which is not built for slices. Any re-cut
 contract with more slots than that at the slice's end meets this limit. On 2026-12-22 no
 mainnet contract was near it: of the 1.05 M large ones, each has to grow at least fivefold
 before a re-cut for size above it.
+
+A merge also holds all of one contract's changes in memory, several times over. That is not
+measured above level 15; the first slices of level 18 and level 20 after the base of
+2026-12 end about 48 and 230 days after it.
 
 ## Cost
 

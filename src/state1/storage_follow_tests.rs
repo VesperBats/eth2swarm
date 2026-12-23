@@ -702,6 +702,55 @@ fn a_contracts_cut_follows_its_size_and_its_shape() {
     assert!(seen.len() >= 3 && recuts >= 6, "{seen:?}, {recuts} re-cuts");
 }
 
+/// One slot that comes and goes, and with it a branch above the cut and a size boundary,
+/// cuts the contract again once, not at every block.
+#[test]
+fn a_slot_that_comes_and_goes_does_not_recut_at_every_block() {
+    let t = Setup::new("toggle");
+    let store = t.chain.tries.as_ref().unwrap().store();
+    let k = B256::repeat_byte(3);
+    let at = |first: u8, i: u64| {
+        let mut p = hashed(i);
+        p.0[0] = first;
+        p
+    };
+    let value = vec![0xff; 32];
+    let edge = 2722u64 << 7;
+    // The first nibble 0 holds two slots, every other one is dense.
+    let toggled = at(0x08, 1);
+    let mut slots: BTreeMap<B256, Option<Vec<u8>>> = BTreeMap::new();
+    slots.insert(at(0x01, 0), Some(value.clone()));
+    slots.insert(toggled, Some(value.clone()));
+    while slots.len() as u64 * entry_len(&value) <= edge {
+        let i = slots.len() as u64;
+        slots.insert(at(0x10 + (i % 240) as u8, i), Some(value.clone()));
+    }
+    let mut forms = vec![];
+    for n in 1..=12 {
+        let slots = match n {
+            1 => std::mem::take(&mut slots),
+            n => [(toggled, (n % 2 == 1).then(|| value.clone()))].into(),
+        };
+        let changes: Changes = [(k, ContractChange { wipe: false, slots })].into();
+        let mut layer = store.view(&[]).apply(&changes).unwrap();
+        block_diff(&store.view(&[]), &mut layer, &changes).unwrap();
+        store.commit_block(&layer, S + n, hash(S + n)).unwrap();
+        forms.push(store.view(&[]).form(&k).unwrap().unwrap().b);
+    }
+    assert_eq!((forms[0], forms[1]), (8, 4), "{forms:?}");
+    assert!(forms[1..].iter().all(|b| *b == 4), "{forms:?}");
+}
+
+#[test]
+fn nothing_is_above_the_top_level_of_a_cover() {
+    use super::storage_backfill::in_cover;
+    let (base, top) = (26_651_700u64, 1u64 << 20);
+    let first = base.next_multiple_of(top);
+    for n in [first + top, first + 2 * top] {
+        assert!(in_cover(20, n, base, first + 5 * top), "slice of {n}");
+    }
+}
+
 /// Whether a contract was removed in a range does not hang on how its blocks were grouped:
 /// here removed at 1, created again with the same slot at 5 and cleared at 6.
 #[test]
@@ -742,6 +791,16 @@ fn one_process_at_a_time_works_in_the_slices() {
     assert!(e.to_string().contains("slices.lock"), "{e:#}");
     drop(first);
     t.side("slices");
+}
+
+#[test]
+fn the_slices_do_not_share_the_followers_directory() {
+    let t = Setup::new("shared");
+    let work = t.dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("follow.json"), "{}").unwrap();
+    let e = StorageSlices::open(&work, CHAIN, S).err().expect("refused");
+    assert!(e.to_string().contains("working directory"), "{e:#}");
 }
 
 #[test]

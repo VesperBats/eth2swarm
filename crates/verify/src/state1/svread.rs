@@ -708,7 +708,8 @@ impl OpenVersion {
             let mut found = None;
             let mut from = 0;
             for (i, (src, _)) in cands.iter().enumerate() {
-                found = self.held_at(account, src, i, &k, top.len(), at, &mut held, fetch)?;
+                found =
+                    self.held_at(account, src, i, &k, top.len(), at, &mut held, fetch, joint)?;
                 if found.is_some() {
                     from = i;
                     break;
@@ -768,6 +769,7 @@ impl OpenVersion {
         target: usize,
         held: &mut HashMap<(usize, usize), Held>,
         fetch: &mut Fetch,
+        joint: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<Option<Held>> {
         let mut d = top;
         loop {
@@ -783,7 +785,9 @@ impl OpenVersion {
             if n.is_empty() || *mask == 0 {
                 return Ok(None);
             }
-            let (bit, at) = match Node::decode(n)? {
+            // An older source's node is not proven by the root on its own.
+            let node = Node::decode(n).map_err(|e| if i > 0 { joint(e) } else { e })?;
+            let (bit, at) = match node {
                 Node::Leaf { .. } => return Ok(None),
                 Node::Extension { path, .. } => {
                     if !k[d..].starts_with(&path) {

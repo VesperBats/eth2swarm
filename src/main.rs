@@ -1450,7 +1450,13 @@ async fn main() -> Result<()> {
             let meta = addr::export::ExportMeta::for_dataset("state1", chain, key.address());
             let resume = std::fs::read_to_string(slices.join("export.len"))
                 .ok()
-                .and_then(|s| s.trim().parse().ok());
+                .and_then(|s| s.trim().parse().ok())
+                // Stopped before the first save: nothing of the export counts yet, and what
+                // was released to an upload is never cut off (`ExportLog::open`).
+                .or_else(|| {
+                    let begun = addr::export::ExportMeta::read(&out.join("state1")).is_ok();
+                    (begun && side.merged().0 == base).then_some(0)
+                });
             let log = addr::export::ExportLog::open(&out.join("state1"), &meta, resume)?;
             let sink = sink::Sink::dir(log, key.clone());
             let rt = tokio::runtime::Handle::current();

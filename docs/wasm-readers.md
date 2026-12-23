@@ -91,6 +91,7 @@ and pass what `src` throws on unchanged.
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
 | `FileTooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk before anything else of it is read: a dataset bug, not a forged answer. (An error `src` throws for an answer longer than it asked for is the node's, under "anything else") | an error naming the object; another node gives the same |
 | `NoParts` (new, `state1.mjs`, a `TypeError`) | the page's configuration names a `nibble` for a flat-cut state1 base, which has no parts | drop the `nibble`; neither retry nor reload |
+| `NoStorage` | `storageAt()` at a version that publishes no storage | no other source helps: say so, or read with `storage()` at `S` |
 | anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
 
 ### Values

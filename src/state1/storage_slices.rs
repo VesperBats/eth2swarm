@@ -71,6 +71,14 @@ fn top_level(n: u64, s: u64) -> Option<u8> {
 impl StorageSlices {
     /// Opens the directory for base block `base` of `chain`, new or resumed.
     pub fn open(dir: &Path, chain: u64, base: u64) -> Result<Self> {
+        // The follower's working copy names its files alike.
+        ensure!(
+            !["follow.json", "work.json"]
+                .iter()
+                .any(|f| dir.join(f).exists()),
+            "{} is a follower's working directory: the storage slices need their own",
+            dir.display()
+        );
         for d in ["diffs", "sidecars"] {
             std::fs::create_dir_all(dir.join(d))?;
         }

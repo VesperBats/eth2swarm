@@ -959,6 +959,57 @@ fn a_wrong_chunk_count_is_a_joint_refusal() {
     assert!(e.is::<StorageMismatch>(), "{e:#}");
 }
 
+/// A top node of an older slice that is no node at all: the root proves the newest source's
+/// tops only, so the refusal is not laid on the record fed last.
+#[test]
+fn a_bad_top_of_an_older_slice_is_a_joint_refusal() {
+    let s0 = slots(0, 2000, 5);
+    let s1 = with(s0.clone(), |s| (0..300).for_each(|p| set(s, p, 9)));
+    let s2 = with(s1.clone(), |s| (300..600).for_each(|p| set(s, p, 9)));
+    let states = [s0, s1, s2.clone()].map(|s| (Form::Large(4), s)).to_vec();
+    let mut h = History::new(Cut::Mainnet, one(A, states));
+    let v = h.version(S + 2, &[0, 0]);
+    let Some(ContractChange::Large { m, .. }) = entry(&h, 0, S + 1, A) else {
+        panic!("sections")
+    };
+    let mut bad = HashMap::new();
+    for i in 0..m[0] {
+        let chunk = id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, i, 0);
+        let of = ChunkOf::Contract {
+            b: 4,
+            t: 0,
+            i,
+            m: m[0],
+        };
+        let StorageChunk::Buckets(mut groups) =
+            StorageChunk::decode(&h.fetch(chunk).unwrap(), of).unwrap()
+        else {
+            panic!("buckets")
+        };
+        for g in &mut groups {
+            if let StorageBucketEntry::Nodes(tops) = &mut g.entry {
+                tops.iter_mut().for_each(|(n, _)| *n = vec![0xff]);
+            }
+        }
+        bad.insert(chunk, StorageChunk::Buckets(groups).encode(of).unwrap());
+    }
+    let acc = account(&s2);
+    let mut refused = 0;
+    for (k, want) in s2.iter().step_by(7) {
+        match v.slot_by_key(&A, &acc, k, &mut |id| match bad.get(&id) {
+            Some(r) => Ok(r.clone()),
+            None => h.fetch(id),
+        }) {
+            Ok(got) => assert_eq!(got, *want),
+            Err(e) => {
+                assert!(e.is::<StorageMismatch>(), "{e:#}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
 /// A contract whose node above the cut stops being a branch must be cut again: a slice that
 /// is told it keeps its cut is refused, not written.
 #[test]

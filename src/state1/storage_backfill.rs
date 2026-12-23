@@ -26,13 +26,15 @@ use alloy::primitives::B256;
 use alloy::providers::DynProvider;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::versions::MAX_LEVEL;
 use std::collections::HashSet;
 
 /// Whether the cover of block `to` names the slice of `level` that ends at `n`: the slice
-/// above it, if there is one after base block `base`, ends after `to`.
+/// above it, if there is one after base block `base`, ends after `to`. Nothing is above
+/// [`MAX_LEVEL`].
 pub(super) fn in_cover(level: u8, n: u64, base: u64, to: u64) -> bool {
     let above = read_at(level, n);
-    above > to || !fits(above, base, level + 1)
+    level >= MAX_LEVEL || above > to || !fits(above, base, level + 1)
 }
 
 pub(super) struct Slices<'a> {
