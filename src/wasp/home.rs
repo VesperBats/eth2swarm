@@ -5,7 +5,6 @@
 //! serving Wasp below a path prefix.
 
 use std::fmt::Write;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy::hex;
@@ -16,10 +15,10 @@ use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Response};
 
 use super::batches::Summary;
-use super::{BEE_VERSION, Shared, StoreSource};
+use super::{BEE_VERSION, Shared, StoreSource, resolve_site};
+use crate::rolling::civil_date;
 use crate::stamps::group;
-use crate::swarm::bzz::{self, Feed, WithChunk};
-use crate::swarm::file::ChunkSource;
+use crate::swarm::bzz;
 
 /// The most expired batches the page lists: a store keeps every batch it ever sold.
 const EXPIRED_SHOWN: usize = 100;
@@ -27,9 +26,6 @@ const EXPIRED_SHOWN: usize = 100;
 /// Labels are what any buyer sent, so besides the escaping nothing on the page may run or load.
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
                       base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-/// The largest `index.html` read for the webapp's version.
-const MAX_INDEX: u64 = 4 << 20;
 
 const STYLE: &str = include_str!("home.css");
 
@@ -49,10 +45,12 @@ pub async fn home(State(app): State<Shared>, headers: HeaderMap) -> Response {
     let store = StoreSource(app.store.clone());
     let mut lines = String::new();
     for feed in &app.webapp_feeds {
-        let webapp = webapp(&store, *feed).await.unwrap_or_else(|e| {
-            tracing::warn!("the webapp at feed manifest {feed}: {e:#}");
-            Webapp::Unreadable
-        });
+        let webapp = webapp(&store, *feed, app.max_body as u64)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("the webapp at feed manifest {feed}: {e:#}");
+                Webapp::Unreadable
+            });
         let _ = writeln!(lines, "<p>{}</p>", webapp_line(&webapp, feed));
     }
     let page = page(&lines, &app.batches.summaries(), app.chain_id, now);
@@ -77,40 +75,29 @@ enum Webapp {
     Unreadable,
 }
 
-/// The newest release of the feed `manifest`, resolved as `/bzz/{manifest}/` does.
-async fn webapp(store: &StoreSource, manifest: B256) -> Result<Webapp> {
+/// The newest release of the feed `manifest`, resolved and read as `/bzz/{manifest}/` does
+/// (`max_file` is `--max-body-bytes`).
+async fn webapp(store: &StoreSource, manifest: B256, max_file: u64) -> Result<Webapp> {
     use bzz::ChunkProbe;
     if store.chunk_if_any(manifest).await?.is_none() {
         return Ok(Webapp::None);
     }
-    let meta = bzz::root_metadata(store, manifest).await?;
-    let feed = Feed::from_metadata(&meta)?.context("not a feed manifest")?;
-    let Some((index, wire)) = feed.latest(store, None).await? else {
+    let Some(site) = resolve_site(store, manifest).await? else {
         return Ok(Webapp::None);
     };
-    let update = bzz::wrapped(&feed, index, &wire)?;
-    let src = WithChunk {
-        inner: store.clone(),
-        extra: update.chunk.map(|c| (update.address, Arc::new(c))),
-    };
-    let html = index_document(&src, update.address)
-        .await
-        .with_context(|| format!("update {index}"))?;
+    let (index, _) = site.feed.context("not a feed manifest")?;
+    let name = site
+        .meta
+        .get("website-index-document")
+        .context("no index document")?;
+    let (file, _) = bzz::lookup_file(&site.src, site.root, name.as_bytes())
+        .await?
+        .context("the index document is not in the manifest")?;
+    let html = bzz::read_file(&site.src, file, max_file).await?;
     Ok(Webapp::Release {
         index,
         version: release_version(&String::from_utf8_lossy(&html)),
     })
-}
-
-async fn index_document<S: ChunkSource>(src: &S, site: B256) -> Result<Vec<u8>> {
-    let meta = bzz::root_metadata(src, site).await?;
-    let name = meta
-        .get("website-index-document")
-        .context("no index document")?;
-    let (file, _) = bzz::lookup_file(src, site, name.as_bytes())
-        .await?
-        .context("the index document is not in the manifest")?;
-    bzz::read_file(src, file, MAX_INDEX).await
 }
 
 /// The version (`x.y.z`) `explorer/build.sh` wrote into the page's `e2s-release`; a build
@@ -280,16 +267,7 @@ fn utc(unix: u64) -> String {
     if unix >= 253_402_300_800 {
         return "after 9999".into();
     }
-    // Howard Hinnant's civil_from_days, for days since 1970: years start in March, in eras of
-    // 400 years (146,097 days).
-    let z = unix / 86_400 + 719_468;
-    let (era, doe) = (z / 146_097, z % 146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
+    let (year, month, day) = civil_date(unix);
     let (hour, minute) = (unix % 86_400 / 3_600, unix % 3_600 / 60);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }

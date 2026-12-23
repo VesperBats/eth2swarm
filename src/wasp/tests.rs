@@ -1842,6 +1842,8 @@ async fn the_home_page_links_the_newest_webapp_release() {
         html.contains("cannot be read") && !html.contains(&link),
         "{html}"
     );
+    let path = format!("bzz/{}/", hex::encode(manifest));
+    assert_eq!(bzz_get(&bee, &path).await.0, 404);
 }
 
 #[tokio::test]
