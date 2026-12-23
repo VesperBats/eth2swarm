@@ -85,6 +85,17 @@ function lagError(e, before = false) {
  * `trust`: the page session's light client (trust.mjs). `readers`: `{Blocks1, Tx1,
  * checkSummaries}` from crates/wasm/js. `now()`: unix seconds.
  */
+/** `gaps`, `{first, last}` each, newest first, with those that touch as one. */
+function joinGaps(gaps) {
+  const out = [];
+  for (const g of [...gaps].sort((a, b) => b.last - a.last)) {
+    const newer = out.at(-1);
+    if (newer && g.last >= newer.first - 1) newer.first = Math.min(newer.first, g.first);
+    else out.push({ ...g });
+  }
+  return out;
+}
+
 export class Chain {
   constructor({ e2s, src, config, trust, readers, now = () => Date.now() / 1000 }) {
     this.e2s = e2s;
@@ -819,6 +830,7 @@ export class Chain {
     } catch (e) {
       // An older one's head read before still holds: only a newer one is not there to be had.
       if (newest || !seg.index || e?.name === 'VerifyError') throw e;
+      seg.index = { ...seg.index, epoch }; // asked again in the next one
       return seg.index.head;
     }
     seg.index = { epoch, head };
@@ -907,7 +919,7 @@ export class Chain {
         indexFirst,
         indexRoles,
         indexLast,
-        gaps: gaps.filter((g) => (!before || g.first < before.block) && !(more && found.length && g.last < found.at(-1).block)),
+        gaps: joinGaps(gaps).filter((g) => (!before || g.first < before.block) && !(more && found.length && g.last < found.at(-1).block)),
         blocksFirst: firstBlock,
         trustedNumber: top,
       };
@@ -1342,7 +1354,7 @@ export class Chain {
       for (const seg of [...this.segs.addr1].reverse()) {
         try {
           const h = seg.last === null ? await this.#indexHead(seg, lc, head) : await probe(this.readers.Addr1, seg).head(seg.last).catch((e) => {
-            if (e?.name === 'Missing') throw e;
+            if (e?.name === 'Missing' || e?.name === 'VerifyError') throw e;
             // The node did not answer: what was read before, if anything was.
             return this.#indexHead(seg, lc, head);
           });

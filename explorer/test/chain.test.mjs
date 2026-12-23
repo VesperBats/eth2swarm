@@ -747,6 +747,10 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
   assert.deepEqual((await short.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 76, last: 88 }]);
+  // With the hole after the segment, one gap.
+  const apart = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 40, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
+  const joined = new Chain({ e2s, src: {}, config: { ...segConfig, segments: apart }, trust: trust(), readers: r });
+  await assert.rejects(joined.logs({ address: addr(7), from: 78, to: 80 }), (e) => /76 to 88/.test(e.message) && e.firstBlock === 89);
   // Not to be had in the next epoch: what was read before still holds.
   const { head } = r.Addr1.prototype;
   r.Addr1.prototype.head = async function (n) {
