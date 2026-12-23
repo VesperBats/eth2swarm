@@ -316,7 +316,8 @@ Nothing in it asks an RPC node.
   (without the bloom) and `eth_getLogs` (one contract). Any other is `-32601`.
 - **Errors, never guesses.** State or a record not on the node, a node without a whole base,
   a transaction not found (tx1 covers a window, so `null` would claim too much) and logs from
-  before the history starts (`data.firstBlock`) or from blocks no address index covers are `-32001`; a request past its read limit
+  before the history starts or from blocks no address index covers (`data.firstBlock`: the
+  first block after them) are `-32001`; a request past its read limit
   `-32005`; a call field the module cannot honour (a value, a gas limit below its 30,000,000,
   an override) `-32602`. A revert is code 3 with its output.
 - **State that is still current.** The op `newestAccount({address})` gives the account at the

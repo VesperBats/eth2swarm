@@ -747,16 +747,25 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
   assert.deepEqual((await short.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 76, last: 88 }]);
-  // The upload goes on: read again in the next epoch.
-  covered = 88;
+  // Not to be had in the next epoch: what was read before still holds.
+  const { head } = r.Addr1.prototype;
+  r.Addr1.prototype.head = async function (n) {
+    if (this.owner === addr(0xa0)) throw named('TimeoutError', 'no answer');
+    return head.call(this, n);
+  };
   epoch = 8;
+  assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), []);
+  r.Addr1.prototype.head = head;
+  // The upload goes on: read again in the epoch after it.
+  covered = 88;
+  epoch = 9;
   assert.deepEqual(await short.logs({ address: addr(7), from: 70, to: 100 }), []);
   // Blocks between two segments, and an index that starts after its segment.
   const segments = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 30, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
   covered = 80;
   const holes = new Chain({ e2s, src: {}, config: { ...segConfig, segments }, trust: trust(), readers: r });
   assert.deepEqual((await holes.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 81, last: 88 }, { first: 30, last: 39 }]);
-  for (const [from, to] of [[85, 100], [85, 87], [75, 87]]) await assert.rejects(holes.logs({ address: addr(7), from, to }), (e) => e.name === 'OutOfWindow' && /81 to 88/.test(e.message));
+  for (const [from, to] of [[85, 100], [85, 87], [75, 87]]) await assert.rejects(holes.logs({ address: addr(7), from, to }), (e) => e.name === 'OutOfWindow' && /81 to 88/.test(e.message) && e.firstBlock === 89);
   assert.deepEqual((await holes.addressEntries(addr(7), { limit: 3 })).gaps, [{ first: 81, last: 88 }], 'the page ends at block 80');
   assert.deepEqual((await holes.addressEntries(addr(7), { before: { block: 60, slot: 0 }, limit: 3 })).gaps, [{ first: 30, last: 39 }]);
 });
@@ -780,7 +789,27 @@ test('how far the history reaches: asked of the node, not the cache, and as far 
   const [{ index }] = await Promise.all([c.historyReach(), c.historyReach()]);
   assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 75 }]);
   assert.equal(sources.length, 3);
+  await c.historyReach();
+  assert.equal(sources.length, 3, 'kept a minute');
+  await c.historyReach({ fresh: true });
+  assert.equal(sources.length, 6);
+  sources.length = 3;
   assert.ok(sources.every((s) => s === uncached));
+});
+
+test('how far the history reaches: a node that does not answer for an older index leaves what was read before', async () => {
+  const r = segmentReaders([]);
+  const uncached = {};
+  r.Addr1 = class extends r.Addr1 {
+    constructor(e2s_, src, options) { super(e2s_, src, options); this.isProbe = src === uncached; }
+    async head() {
+      if (this.isProbe) throw named('TimeoutError', 'no answer');
+      return this.owner === addr(0xa0) ? { firstBlock: 40, lastBlock: 88 } : { firstBlock: 89, lastBlock: 100 };
+    }
+  };
+  r.Blocks1.prototype._headerPayload = async () => {};
+  const { index } = await new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r }).historyReach();
+  assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 88 }]);
 });
 
 test('how far the history reaches: an older segment that is still being uploaded', async () => {

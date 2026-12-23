@@ -379,8 +379,8 @@ const ops = {
   },
 
   /** How far back this node's blocks and address index go (`Chain.historyReach`). */
-  historyReach() {
-    return onChain((c) => c.historyReach());
+  historyReach({ fresh = false } = {}) {
+    return onChain((c) => c.historyReach({ fresh }));
   },
 
   /** What an address page row's transaction moved for the address (`Chain.movement`). */
