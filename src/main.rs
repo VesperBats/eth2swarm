@@ -1436,17 +1436,19 @@ async fn main() -> Result<()> {
                 println!("stopped after the database repair; run again to go on");
                 return Ok(());
             }
+            let start = std::time::Instant::now();
             // A block that is reorganized away would stay in the only copy of the database.
             if store.block()?.is_none_or(|n| n < to) {
-                // After a reboot Erigon may name no final block for a while.
                 let mut last = None;
-                for wait in [0, 30, 60, 120, 240, 480] {
-                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                    let b = erigon.get_block(alloy::eips::BlockId::finalized()).await;
-                    last = b.ok().flatten().map(|b| b.header.number).max(last);
-                    if last.is_some_and(|n| to <= n) {
+                // After a reboot Erigon may name no final block for a while.
+                for left in (0..10).rev() {
+                    let finalized = alloy::eips::BlockId::finalized();
+                    last = erigon.get_block(finalized).await?.map(|b| b.header.number);
+                    if last.is_some() || left == 0 {
                         break;
                     }
+                    println!("Erigon names no finalized block yet; asking again in a minute");
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }
                 let last = last.context("Erigon names no finalized block; run again to go on")?;
                 state1::storage_backfill::check_final(to, last)?;
@@ -1470,7 +1472,7 @@ async fn main() -> Result<()> {
                     erigon,
                     (chain, base),
                     to,
-                    hours,
+                    hours - start.elapsed().as_secs_f64() / 3600.0,
                     ahead,
                     &mut o,
                 )?;
