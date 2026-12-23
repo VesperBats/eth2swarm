@@ -36,7 +36,7 @@ ETH2SWARM_BEE_TOKEN=$(cat wasp.token) ethswarm --bee http://<tailnet name>:1833 
 - `--tailscale` binds the full API (`--listen`'s port, 1833) to this machine's Tailscale IPv4
   address only. It refuses a `--listen` address other than `127.0.0.1`, which it would replace.
 - `--read-listen 0.0.0.0:1834` adds a listener on every address that serves only `GET`/`HEAD` on
-  chunks, SOCs, bytes, `/bzz`, stamps and the status endpoints. A write path there answers `404`, another
+  chunks, SOCs, bytes, `/bzz`, stamps, the status endpoints and the home page. A write path there answers `404`, another
   method on a read path `405`. It needs its own port when it covers `--listen`'s address, or Wasp refuses to start.
 - `--write-token` (or `WASP_WRITE_TOKEN`) makes every request but a `GET` or `HEAD` on `--listen`
   carry `Authorization: Bearer <token>`, or get `401`. ethswarm sends it with `--bee-token` (or
@@ -54,6 +54,7 @@ chunks and files they point to are unsigned.
 
 | Endpoint | As Bee | Notes |
 |---|---|---|
+| `GET /` | partly | a browser (`Accept: text/html`) gets the home page (below), anything else Bee's `Ethereum Swarm Bee` line |
 | `POST /chunks` | yes | `span ‖ payload`; a body longer than one chunk is taken as a SOC in wire form, as Bee does |
 | `GET`, `HEAD /chunks/{address}` | partly | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload`; a missing chunk is `404 chunk not found`, where Bee 2.8.3 answers a `GET` with `500 read chunk failed` (below) |
 | `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
@@ -65,6 +66,20 @@ chunks and files they point to are unsigned.
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
 | `PATCH /stamps/dilute/{id}/{depth}` | partly | free; `202`, the counts and the amount kept, the TTL divided by `2^(depth - old depth)`; a mutable batch is refused (below) |
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
+
+**The home page.** Open Wasp's address in a browser (`http://127.0.0.1:1833/`) to see the batches it
+manages: label, ID (linked to its `/stamps/{id}` answer while it lives), depth, state, how full its
+fullest bucket is (what decides when an immutable batch refuses a chunk), the chunks it stamped,
+and when it was bought and expires, in UTC. Expired batches, which `/stamps` no longer lists, are
+in a folded list below, the newest 100 of them. The page only shows: it has no form, no script and
+no link to a write, and it is served on both listeners without a token, so whoever can read
+`/stamps` can read it. It does not refresh by itself. Above the
+batches it links ethOnSwarm, the explorer's webapp, at the newest release this Wasp holds, with its
+version: `/bzz/{manifest}/` of each feed manifest `--webapp-feed` names, comma-separated. The
+default is the production feed `8a720117…b251` alone; releases staged with
+`publish-webapp.sh --target wasp` are on the staging feed (below), whose manifest has to be added.
+The page says so when the store holds no release of a feed, or one it cannot read. `--delay-ms` and `--error-rate` apply to it
+like to any request.
 
 **A missing chunk.** Bee 2.8.3 answers a `GET` for a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
 answer it also gives for one it failed to retrieve; Wasp, whose store is local, answers `404`. The reads
