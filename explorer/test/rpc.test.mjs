@@ -76,7 +76,8 @@ function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = 
     }
   }
   class State1 {
-    close() {}
+    closed = 0;
+    close() { this.closed++; }
     covers() { return true; }
     async base() {
       if (!there) throw named('Missing', 'no origin');
@@ -102,10 +103,10 @@ function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = 
   }
   const owner = addr(0x51);
   return new Chain({
-    e2s: { keccak256: () => new Uint8Array(32) },
+    e2s: { keccak256: () => new Uint8Array(32), chain: () => ({ genesisTime: 0, secondsPerSlot: 12 }) },
     src: {},
     config: { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), addr1: addr(0xad), lc1: addr(0x1c), state1: owner }, state1Sources: bases ? [{ owner, nibble }] : [] },
-    trust: { synced: { state: { blockNumber: 100 } }, async refresh() { return { epoch: 7, state: { blockNumber: 100 }, behind: false }; } },
+    trust: { synced: { state: { blockNumber: 100 } }, async refresh() { return { epoch: 7, state: { blockNumber: 100, finalizedSlot: 107 }, behind: false }; } },
     readers: { Blocks1, Tx1, Addr1, State1, loadEvm: async () => evm, checkSummaries: async () => ({ blockSummaryRoots: [] }) },
   });
 }
@@ -183,10 +184,11 @@ test('a base that changes between the check of the named block and the read is r
   }
 });
 
-test('the state's block is the verified one, not the base record's word', async () => {
+test('the state\'s block is the verified one, not the base record\'s word', async () => {
   const c = chain({ baseHash: hash(0xbad) });
   await assert.rejects(c.baseBlock(), { name: 'VerifyError' });
   assert.equal(await code(c, 'eth_blockNumber'), CODE.internal);
+  assert.equal(c.state1[0].reader.closed, 2, 'read again each time');
 });
 
 test('state that is not there is an error, never zero', async () => {
@@ -234,6 +236,15 @@ test('logs after the state\'s block are read when they are asked for, up to the 
   assert.deepEqual(await blocks('0x64'), [80, 95]);
   assert.deepEqual(await blocks('latest'), [80], 'latest is the state\'s block');
   assert.equal((await chain({ indexed: 97 }).newestLogBlock()).block, 97, 'as far as the index goes');
+});
+
+test('a log filter reads the state\'s block once for both its ends', async () => {
+  const c = chain();
+  const { baseBlock } = c;
+  let asked = 0;
+  c.baseBlock = async () => ({ ...(await baseBlock.call(c)), block: BASE - asked++ });
+  assert.deepEqual(await ask(c, 'eth_getLogs', { address: CONTRACT, fromBlock: 'latest', toBlock: 'latest' }), { result: [] });
+  assert.equal(asked, 1);
 });
 
 test('logs that would be a part of the answer are errors', async () => {

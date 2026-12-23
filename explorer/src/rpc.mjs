@@ -97,15 +97,14 @@ function ofBlock(named, r) {
   return r;
 }
 
-/** A block tag as a number, for blocks and logs: `latest` is the state's block. */
-async function blockNumber(chain, tag) {
+/** A block tag as a number, for blocks and logs: `latest` is `base`, the state's block. */
+function blockNumber(base, tag) {
   if (tag === 'pending') throw new RpcError(CODE.unavailable, "no 'pending' block");
-  const base = whole(await chain.baseBlock());
-  if (tag === undefined || tag === null || BASE_TAGS.has(tag)) return { n: base.block, base };
-  if (tag === 'earliest') return { n: 0, base };
+  if (tag === undefined || tag === null || BASE_TAGS.has(tag)) return base.block;
+  if (tag === 'earliest') return 0;
   const n = quantity(tag, 'the block');
   if (n > BigInt(Number.MAX_SAFE_INTEGER)) throw invalid('the block number is too large');
-  return { n: Number(n), base };
+  return Number(n);
 }
 
 // The fields of a call object that change nothing here when they say nothing.
@@ -313,8 +312,7 @@ export class Rpc {
 
     eth_getBlockByNumber: async (chain, [tag, full]) => {
       if (full) throw invalid('blocks with whole transactions are not supported');
-      const { n } = await blockNumber(chain, tag);
-      return blockOut(await chain.headerOf(n));
+      return blockOut(await chain.headerOf(blockNumber(whole(await chain.baseBlock()), tag)));
     },
 
     eth_getTransactionByHash: async (chain, [h]) => txOut(await this.#tx(chain, h), chain.config.chain),
@@ -328,8 +326,9 @@ export class Rpc {
       if (typeof of !== 'string') throw invalid('logs are read for one contract address: a filter without one is not supported');
       const a = address(of);
       const topics = topicFilter(filter.topics);
-      const { n: from } = await blockNumber(chain, filter.fromBlock);
-      const { n: to } = await blockNumber(chain, filter.toBlock);
+      const base = whole(await chain.baseBlock());
+      const from = blockNumber(base, filter.fromBlock);
+      const to = blockNumber(base, filter.toBlock);
       if (from > to) throw invalid(`fromBlock ${from} is after toBlock ${to}`);
       // Blocks after the state's are read when they are named: `latest` is the state's.
       const found = await chain.logs({ address: a, from, to });

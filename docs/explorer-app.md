@@ -316,7 +316,7 @@ Nothing in it asks an RPC node.
   (without the bloom) and `eth_getLogs` (one contract). Any other is `-32601`.
 - **Errors, never guesses.** State or a record not on the node, a node without a whole base,
   a transaction not found (tx1 covers a window, so `null` would claim too much) and logs from
-  before the history starts (`data.firstBlock`) are `-32001`; a request past its read limit
+  before the history starts (`data.firstBlock`) or from blocks no address index covers are `-32001`; a request past its read limit
   `-32005`; a call field the module cannot honour (a value, a gas limit below its 30,000,000,
   an override) `-32602`. A revert is code 3 with its output.
 - **State that is still current.** The op `newestAccount({address})` gives the account at the
@@ -327,14 +327,16 @@ Nothing in it asks an RPC node.
   may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
   verified and that addr1 covers. An app that shows them must say that they are newer than
   the state beside them.
-- **A Safe's or any address's history, page by page.** The op `addressEntries` names the places,
+- **An address's history, page by page.** The op `addressEntries` names the places,
   and `txAt({number, index})` gives the transaction at one of them (`index` is the entry's `slot` less
   one) with its receipt. Its block's files are read at once and checked whole, but only that
   transaction's sender is recovered, which is most of the cost of a body.
 - **Older segments while they are uploaded.** An older blocks1 segment without an end record is
   read under the newest segment's trusted block: a closed period verifies through its period
   record and the summaries, as always. An older addr1 segment that a node does not have ends
-  the history there. `historyReach()` tells what is there, as a hint for the page.
+  the history there. `historyReach()` tells what is there, as a hint for the page:
+  an older index's `last` is the newest block it covers. `addressEntries` names in `gaps` the
+  blocks among those segments that no index covers: a page of a history must say so.
 - **Logs** are found through addr1 (`EMITTER`) and taken from verified receipts. A log cannot
   be forged, but one would be missing if addr1 left its block out: that no block is left out
   is its publisher's word, not proved.

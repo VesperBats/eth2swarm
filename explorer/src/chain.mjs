@@ -127,6 +127,7 @@ export class Chain {
     // Whether the node has a base is asked of the node itself, past the cache, which keeps
     // what any node served (worker.mjs, cache.mjs `uncached`).
     this.probeSource = src?.uncached ?? src;
+    this.reach = null; // the last `historyReach`: {until, found}
     // Whether this node has a base that is not the last is asked at once, off the page's
     // path: a node that has none (mainnet Swarm, for a base only one node holds) then costs
     // the address page no wait. The last base is read without asking.
@@ -801,11 +802,12 @@ export class Chain {
 
   // A tx1 or addr1 segment's head (docs/wasm-readers.md, `head(n)`): for the newest, the
   // trusted block of an ended window and after Gloas, else the light client's finalized
-  // block, once per epoch; for an older segment, its last block, once for the reader's life.
+  // block, once per epoch; for an older segment, its last block, once for the reader's life if
+  // its index covers it all, else (one still being uploaded) once per epoch too.
   async #indexHead(seg, lc, b) {
     const list = this.segs.tx1.includes(seg) ? this.segs.tx1 : this.segs.addr1;
     const newest = seg === list.at(-1);
-    if (seg.index && (!newest || seg.index.epoch === b.epoch)) return seg.index.head;
+    if (seg.index && ((!newest && !(seg.index.head.lastBlock < seg.last)) || seg.index.epoch === b.epoch)) return seg.index.head;
     const F = lc.state.blockNumber;
     const n = !newest && seg.last !== null ? seg.last : b.ended || F === null ? b.trusted.number : F;
     const head = await seg.reader.head(n);
@@ -821,7 +823,8 @@ export class Chain {
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, blocksFirst,
    * trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
-   * `{first, last}`, that an older segment read is to hold and its index does not cover.
+   * `{first, last}`, among the segments read that no index covers: at an end of a segment
+   * whose index does not hold all of it, or between two segments.
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -839,6 +842,8 @@ export class Chain {
         const seg = segs[i];
         // A page that starts below this segment: none of its entries.
         if (before && seg.first !== null && before.block < seg.first) continue;
+        const newer = segs[i - 1];
+        if (newer && newer.first !== null && seg.last !== null && seg.last + 1 < newer.first) gaps.push({ first: seg.last + 1, last: newer.first - 1 });
         if (since !== null && seg.last !== null && seg.last < since) break;
         let head;
         try {
@@ -852,6 +857,7 @@ export class Chain {
         }
         indexLast ??= head.lastBlock;
         if (seg.last !== null && head.lastBlock < seg.last) gaps.push({ first: head.lastBlock + 1, last: seg.last });
+        if (seg.first !== null && head.firstBlock > seg.first) gaps.push({ first: seg.first, last: head.firstBlock - 1 });
         // `before` in a newer segment: this one from its newest entry.
         const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
         // Below what this segment's index covers: nothing of it on this page.
@@ -1233,7 +1239,10 @@ export class Chain {
       const base = await state.base();
       const header = await this.#header(base.block);
       // The origin record is only its publisher's word until the header says the same.
-      if (header.hash.toLowerCase() !== base.blockHash.toLowerCase()) throw Object.assign(new Error(`state1's base names another block ${base.block} than the verified one`), { name: 'VerifyError' });
+      if (header.hash.toLowerCase() !== base.blockHash.toLowerCase()) {
+        state.close(); // read again the next time
+        throw Object.assign(new Error(`state1's base names another block ${base.block} than the verified one`), { name: 'VerifyError' });
+      }
       return { block: base.block, blockHash: header.hash, timestamp: header.timestamp, firstBlock: await this.#firstBlock() };
     });
   }
@@ -1287,9 +1296,17 @@ export class Chain {
    * as an upload runs in one direction; a hint for a page, as nothing proves that a
    * record between two others is there. An older index segment's `last` is the
    * newest block its index covers. A segment this node does not have is left out: older
-   * segments are asked of the node itself, past the cache, which keeps what any node served.
+   * segments are asked of the node itself, past the cache, which keeps what any node served. One search for all calls of a minute.
    */
-  async historyReach() {
+  historyReach() {
+    if (this.reach?.until > this.now()) return this.reach.found;
+    const reach = { until: Infinity, found: this.#historyReach() };
+    this.reach = reach;
+    reach.found.then(() => { reach.until = this.now() + 60; }, () => { reach.until = 0; });
+    return reach.found;
+  }
+
+  async #historyReach() {
     const newest = async (dataset) => this.segs[dataset].at(-1)?.first ?? (dataset === 'blocks1' ? (await this.blocks1.origin()).firstBlock : null);
     const probe = (Reader, seg) => new Reader(this.e2s, this.probeSource, { chainId: this.config.chain, owner: seg.owner });
     const has = (reader, n) => reader._headerPayload(n).then(() => true, (e) => (e?.name === 'Missing' ? false : Promise.reject(e)));

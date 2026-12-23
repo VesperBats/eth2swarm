@@ -738,11 +738,25 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   gone = false;
   assert.deepEqual(await logs(70, 100), []);
   covered = 75;
-  const short = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const short = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
   await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), (e) => e.name === 'OutOfWindow' && /76 to 88/.test(e.message));
   await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
   assert.deepEqual((await short.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 76, last: 88 }]);
+  // The upload goes on: read again in the next epoch.
+  covered = 88;
+  epoch = 8;
+  assert.deepEqual(await short.logs({ address: addr(7), from: 70, to: 100 }), []);
+  // Blocks between two segments, and an index that starts after its segment.
+  const segments = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 30, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
+  covered = 80;
+  const holes = new Chain({ e2s, src: {}, config: { ...segConfig, segments }, trust: trust(), readers: r });
+  assert.deepEqual((await holes.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 81, last: 88 }, { first: 30, last: 39 }]);
+  await assert.rejects(holes.logs({ address: addr(7), from: 85, to: 100 }), { name: 'OutOfWindow' });
 });
 
 test('how far the history reaches: asked of the node, not the cache, and as far as an older index covers', async () => {
@@ -760,7 +774,8 @@ test('how far the history reaches: asked of the node, not the cache, and as far 
     sources.push(this.asked);
     return { firstBlock: 40, lastBlock: 75 };
   };
-  const { index } = await new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r }).historyReach();
+  const c = new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r });
+  const [{ index }] = await Promise.all([c.historyReach(), c.historyReach()]);
   assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 75 }]);
   assert.equal(sources.length, 3);
   assert.ok(sources.every((s) => s === uncached));
