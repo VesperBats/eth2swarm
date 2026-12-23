@@ -742,7 +742,8 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   const lc = trust();
   const { refresh } = lc;
   lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
-  const short = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+  let clock = 1000;
+  const short = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r, now: () => clock });
   await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), (e) => e.name === 'OutOfWindow' && /76 to 88/.test(e.message));
   await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
@@ -760,9 +761,10 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   epoch = 8;
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), []);
   r.Addr1.prototype.head = head;
-  // The upload goes on: read again in the epoch after it.
+  // The upload goes on: read again a minute after that.
   covered = 88;
-  epoch = 9;
+  await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), { name: 'OutOfWindow' });
+  clock += 61;
   assert.deepEqual(await short.logs({ address: addr(7), from: 70, to: 100 }), []);
   // Blocks between two segments, and an index that starts after its segment.
   const segments = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 30, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
