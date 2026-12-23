@@ -513,6 +513,11 @@ on the text of PR 222 at ac7e3a2): when a block re-cuts a contract, as *The shap
 storage* spells out for the follower; when form 3 is written (*The follower*, "As built");
 and form 4 up to 2,048 bytes instead of 512.
 
+**Answered 2026-12-23** by the owner, in writing ("ok. do it", in the project's conversation,
+on the text of PR 226 at 9edfaa7 and an explanation of it): a re-cut because a node above the
+cut is no branch keeps the highest candidate, one for a smaller size starts again at its own
+(*The shape of storage*).
+
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash
    and re-stamped at every base, kind 43 versions, section 7 with an inline form for small
