@@ -16,7 +16,7 @@ fn options(data: PathBuf) -> Options {
         min_free_percent: 0.0,
         data,
         chain_id: BEE_FACTORY_CHAIN,
-        webapp_feed: B256::ZERO,
+        webapp_feed: vec![B256::ZERO],
         sync: false,
         delay_ms: (0, 0),
         error_rate: 0.0,
@@ -60,7 +60,7 @@ async fn start(opts: Options) -> (Bee, Shared) {
             error_rate: opts.error_rate,
         },
         chain_id: opts.chain_id,
-        webapp_feed: opts.webapp_feed,
+        webapp_feeds: opts.webapp_feed.clone(),
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
         stopping: Default::default(),
@@ -1800,7 +1800,7 @@ async fn the_home_page_links_the_newest_webapp_release() {
     let manifest = t::feed_manifest(&mem, &feed);
     let dir = tempdir();
     let (bee, app) = start(Options {
-        webapp_feed: manifest,
+        webapp_feed: vec![B256::ZERO, manifest],
         ..options(dir.to_path_buf())
     })
     .await;
@@ -1808,7 +1808,7 @@ async fn the_home_page_links_the_newest_webapp_release() {
     // Neither the manifest, nor (then) an update of the feed.
     for _ in 0..2 {
         let html = home_page(&bee).await;
-        assert!(html.contains("no release on this Wasp"), "{html}");
+        assert_eq!(html.matches("holds no release").count(), 2, "{html}");
         assert!(!html.contains(&link));
         upload_all(&bee, &mem, signer.address()).await;
     }
@@ -1823,7 +1823,9 @@ async fn the_home_page_links_the_newest_webapp_release() {
         let html = home_page(&serve(&app, true).await).await;
         assert!(html.contains(&link), "{html}");
         assert!(html.contains(&format!("version {version}")), "{html}");
-        assert!(html.contains(&format!("update {i} of")), "{html}");
+        assert!(html.contains(&format!("update {i},")), "{html}");
+        // Each feed has its line.
+        assert_eq!(html.matches("holds no release").count(), 1, "{html}");
         assert_eq!(
             bzz_get(&bee, &format!("bzz/{}/", hex::encode(manifest)))
                 .await

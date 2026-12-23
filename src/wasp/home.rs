@@ -46,18 +46,16 @@ pub async fn home(State(app): State<Shared>, headers: HeaderMap) -> Response {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let webapp = webapp(&StoreSource(app.store.clone()), app.webapp_feed)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("the webapp at feed manifest {}: {e:#}", app.webapp_feed);
+    let store = StoreSource(app.store.clone());
+    let mut lines = String::new();
+    for feed in &app.webapp_feeds {
+        let webapp = webapp(&store, *feed).await.unwrap_or_else(|e| {
+            tracing::warn!("the webapp at feed manifest {feed}: {e:#}");
             Webapp::Unreadable
         });
-    let page = page(
-        &webapp_line(&webapp, &app.webapp_feed),
-        &app.batches.summaries(),
-        app.chain_id,
-        now,
-    );
+        let _ = writeln!(lines, "<p>{}</p>", webapp_line(&webapp, feed));
+    }
+    let page = page(&lines, &app.batches.summaries(), app.chain_id, now);
     (
         [
             (header::VARY, "Accept"),
@@ -127,29 +125,30 @@ fn release_version(html: &str) -> Option<String> {
     (parts.len() == 3 && parts.iter().all(number)).then(|| version.to_owned())
 }
 
-/// The page's line on the webapp. The link names the feed, so it goes on leading to the
+/// The page's line on one feed of the webapp. The link names the feed, so it goes on leading to the
 /// newest release.
 fn webapp_line(webapp: &Webapp, manifest: &B256) -> String {
+    let id = hex::encode(manifest);
+    let feed = format!("feed <code>{}…</code>", &id[..8]);
     match webapp {
-        Webapp::None => "ethOnSwarm: no release on this Wasp.".into(),
-        Webapp::Unreadable => {
-            "ethOnSwarm: the newest release on this Wasp cannot be read (see its log).".into()
-        }
+        Webapp::None => format!("ethOnSwarm: this Wasp holds no release of {feed}."),
+        Webapp::Unreadable => format!(
+            "ethOnSwarm: the newest release this Wasp holds of {feed} cannot be read (see its log)."
+        ),
         Webapp::Release { index, version } => {
             let version = version.as_ref().map_or_else(
                 || "a build without a version".into(),
                 |v| format!("version {v}"),
             );
             format!(
-                "<a href=\"bzz/{}/\">Open ethOnSwarm</a>, the newest release on this Wasp: \
-                 {version}, update {index} of its feed.",
-                hex::encode(manifest)
+                "<a href=\"bzz/{id}/\">Open ethOnSwarm</a>: {version}, update {index}, the newest \
+                 this Wasp holds of {feed}."
             )
         }
     }
 }
 
-/// `webapp` is HTML ([`webapp_line`]).
+/// `webapp` is HTML, a paragraph for each feed ([`webapp_line`]).
 fn page(webapp: &str, batches: &[Summary], chain_id: u64, now: u64) -> String {
     let (expired, live): (Vec<&Summary>, Vec<&Summary>) = batches.iter().partition(|b| b.expired);
     let mut out = format!(
@@ -158,7 +157,7 @@ fn page(webapp: &str, batches: &[Summary], chain_id: u64, now: u64) -> String {
          <title>Wasp: postage batches</title>\n<link rel=\"icon\" href=\"data:,\">\n\
          <style>\n{STYLE}</style>\n</head>\n<body>\n<header>\n<h1>Wasp</h1>\n\
          <p>A fake Bee node for tests, version {BEE_VERSION}, chain {chain_id}. \
-         As of {} UTC.</p>\n<p>{webapp}</p>\n</header>\n<main>\n<h2>Postage batches ({})</h2>\n",
+         As of {} UTC.</p>\n{webapp}</header>\n<main>\n<h2>Postage batches ({})</h2>\n",
         utc(now),
         live.len()
     );
