@@ -1439,18 +1439,22 @@ async fn main() -> Result<()> {
             let start = std::time::Instant::now();
             // A block that is reorganized away would stay in the only copy of the database.
             if store.block()?.is_none_or(|n| n < to) {
-                let mut last = None;
-                // After a reboot Erigon may name no final block for a while.
-                for left in (0..10).rev() {
-                    let finalized = alloy::eips::BlockId::finalized();
-                    last = erigon.get_block(finalized).await?.map(|b| b.header.number);
-                    if last.is_some() || left == 0 {
-                        break;
+                let mut tries = 10;
+                // After a reboot Erigon may not answer, or name no final block, for a while.
+                let last = loop {
+                    let answer = erigon.get_block(alloy::eips::BlockId::finalized()).await;
+                    let why = match answer {
+                        Ok(Some(b)) => break b.header.number,
+                        Ok(None) => anyhow::anyhow!("it names none"),
+                        Err(e) => e.into(),
+                    };
+                    tries -= 1;
+                    if tries == 0 {
+                        return Err(why.context("asking Erigon for its last final block"));
                     }
-                    println!("Erigon names no finalized block yet; asking again in a minute");
+                    println!("no final block from Erigon yet ({why:#}); asking again in a minute");
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                }
-                let last = last.context("Erigon names no finalized block; run again to go on")?;
+                };
                 state1::storage_backfill::check_final(to, last)?;
             }
             let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
