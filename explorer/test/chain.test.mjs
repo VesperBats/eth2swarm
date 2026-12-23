@@ -756,7 +756,9 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   covered = 80;
   const holes = new Chain({ e2s, src: {}, config: { ...segConfig, segments }, trust: trust(), readers: r });
   assert.deepEqual((await holes.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 81, last: 88 }, { first: 30, last: 39 }]);
-  await assert.rejects(holes.logs({ address: addr(7), from: 85, to: 100 }), { name: 'OutOfWindow' });
+  for (const [from, to] of [[85, 100], [85, 87], [75, 87]]) await assert.rejects(holes.logs({ address: addr(7), from, to }), (e) => e.name === 'OutOfWindow' && /81 to 88/.test(e.message));
+  assert.deepEqual((await holes.addressEntries(addr(7), { limit: 3 })).gaps, [{ first: 81, last: 88 }], 'the page ends at block 80');
+  assert.deepEqual((await holes.addressEntries(addr(7), { before: { block: 60, slot: 0 }, limit: 3 })).gaps, [{ first: 30, last: 39 }]);
 });
 
 test('how far the history reaches: asked of the node, not the cache, and as far as an older index covers', async () => {

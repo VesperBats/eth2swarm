@@ -1660,7 +1660,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
   const last = a.entries.at(-1);
   if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
   if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, gapsLink()));
+  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, a.gaps.length ? `No index covers ${a.gaps.map((g) => `blocks ${count(g.first)} to ${count(g.last)}`).join(', ')}: what is there is missing above. ` : '', gapsLink()));
   return out;
 }
 

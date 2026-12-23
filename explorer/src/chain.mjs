@@ -807,11 +807,13 @@ export class Chain {
   async #indexHead(seg, lc, b) {
     const list = this.segs.tx1.includes(seg) ? this.segs.tx1 : this.segs.addr1;
     const newest = seg === list.at(-1);
-    if (seg.index && ((!newest && !(seg.index.head.lastBlock < seg.last)) || seg.index.epoch === b.epoch)) return seg.index.head;
+    // The light client's epoch for an older one: an ended window's head keeps its own.
+    const { epoch } = newest ? b : lc;
+    if (seg.index && ((!newest && !(seg.index.head.lastBlock < seg.last)) || seg.index.epoch === epoch)) return seg.index.head;
     const F = lc.state.blockNumber;
     const n = !newest && seg.last !== null ? seg.last : b.ended || F === null ? b.trusted.number : F;
     const head = await seg.reader.head(n);
-    seg.index = { epoch: b.epoch, head };
+    seg.index = { epoch, head };
     return head;
   }
 
@@ -823,7 +825,7 @@ export class Chain {
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, blocksFirst,
    * trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
-   * `{first, last}`, among the segments read that no index covers: at an end of a segment
+   * `{first, last}`, on this page that no index covers: at an end of a segment
    * whose index does not hold all of it, or between two segments.
    * `since`: segments that end before that block are not read.
    */
@@ -897,7 +899,7 @@ export class Chain {
         indexFirst,
         indexRoles,
         indexLast,
-        gaps,
+        gaps: gaps.filter((g) => (!before || g.first < before.block) && !(more && found.length && g.last < found.at(-1).block)),
         blocksFirst: firstBlock,
         trustedNumber: top,
       };
@@ -1240,7 +1242,7 @@ export class Chain {
       const header = await this.#header(base.block);
       // The origin record is only its publisher's word until the header says the same.
       if (header.hash.toLowerCase() !== base.blockHash.toLowerCase()) {
-        state.close(); // read again the next time
+        state.close(); // opened again the next time: from the cache, if it kept the record
         throw Object.assign(new Error(`state1's base names another block ${base.block} than the verified one`), { name: 'VerifyError' });
       }
       return { block: base.block, blockHash: header.hash, timestamp: header.timestamp, firstBlock: await this.#firstBlock() };
@@ -1331,7 +1333,7 @@ export class Chain {
       for (const seg of [...this.segs.addr1].reverse()) {
         try {
           const h = seg.last === null ? await this.#indexHead(seg, lc, head) : await probe(this.readers.Addr1, seg).head(seg.last);
-          out.push({ first: seg.first ?? h.firstBlock, last: h.lastBlock < seg.last ? h.lastBlock : seg.last });
+          out.push({ first: Math.max(seg.first ?? 0, h.firstBlock ?? 0), last: h.lastBlock < seg.last ? h.lastBlock : seg.last });
         } catch (e) {
           if (!out.length || e?.name !== 'Missing') throw e;
           break;
@@ -1365,13 +1367,13 @@ export class Chain {
     const tooMany = () => Object.assign(new Error(`the logs of ${address} in blocks ${from} to ${to} need more reads than one request may make`), { name: 'OverBudget' });
     for (let page = 0; ; page++) {
       const r = await this.addressEntries(address, { before, since: from, limit: 250 });
+      const gap = r.gaps.find((g) => g.first <= to && g.last >= from);
+      if (gap) throw Object.assign(new Error(`the address index does not cover blocks ${gap.first} to ${gap.last}, and logs from ${from} to ${to} are asked for`), { name: 'OutOfWindow' });
       // The index may be behind the verified blocks: what it lacks would be missing unsaid.
       if (page === 0 && !(to <= r.indexLast)) throw Object.assign(new Error(`logs are read up to block ${r.indexLast}, the newest the address index covers, and ${to} is after it`), { name: 'OutOfWindow' });
       const first = Math.max(r.indexFirst ?? r.blocksFirst, r.blocksFirst);
       if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
       if (to > r.trustedNumber) throw Object.assign(new Error(`block ${to} is newer than the newest verified block, ${r.trustedNumber}`), { name: 'OutOfWindow' });
-      const gap = r.gaps.find((g) => g.first <= to && g.last >= from);
-      if (gap) throw Object.assign(new Error(`the address index does not cover blocks ${gap.first} to ${gap.last}, and logs from ${from} to ${to} are asked for`), { name: 'OutOfWindow' });
       if (r.indexRoles !== null && !(r.indexRoles & EMITTER)) throw new NoDataset('this release\'s addr1 does not name the contracts that emit logs');
       const inRange = r.entries.filter((e) => e.block >= from && e.block <= to);
       for (const e of inRange) if (e.roles & EMITTER) blocks.add(e.block);
