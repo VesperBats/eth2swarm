@@ -1438,12 +1438,17 @@ async fn main() -> Result<()> {
             }
             // A block that is reorganized away would stay in the only copy of the database.
             if store.block()?.is_none_or(|n| n < to) {
-                let last = erigon
-                    .get_block(alloy::eips::BlockId::finalized())
-                    .await?
-                    .context("Erigon names no finalized block yet; run again to go on")?
-                    .header
-                    .number;
+                // After a reboot Erigon may name no final block for a while.
+                let mut last = None;
+                for wait in [0, 30, 60, 120, 240, 480] {
+                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                    let b = erigon.get_block(alloy::eips::BlockId::finalized()).await;
+                    last = b.ok().flatten().map(|b| b.header.number).max(last);
+                    if last.is_some_and(|n| to <= n) {
+                        break;
+                    }
+                }
+                let last = last.context("Erigon names no finalized block; run again to go on")?;
                 state1::storage_backfill::check_final(to, last)?;
             }
             let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
@@ -1451,12 +1456,8 @@ async fn main() -> Result<()> {
             let resume = std::fs::read_to_string(slices.join("export.len"))
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
-                // Stopped before the first save: nothing of the export counts yet, and what
-                // was released to an upload is never cut off (`ExportLog::open`).
-                .or_else(|| {
-                    let begun = addr::export::ExportMeta::read(&out.join("state1")).is_ok();
-                    (begun && side.merged().0 == base).then_some(0)
-                });
+                // Stopped before the first save: nothing of the export counts yet.
+                .or_else(|| addr::export::unsaved(&out.join("state1")).then_some(0));
             let log = addr::export::ExportLog::open(&out.join("state1"), &meta, resume)?;
             let sink = sink::Sink::dir(log, key.clone());
             let rt = tokio::runtime::Handle::current();

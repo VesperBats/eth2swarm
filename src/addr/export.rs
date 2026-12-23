@@ -104,6 +104,12 @@ impl DirLock {
     }
 }
 
+/// Whether `dir` holds an export of which nothing was ever saved: opened, and stopped before
+/// [`ExportLog::committed`]'s first record. Resumed at 0, it loses nothing that counts.
+pub fn unsaved(dir: &Path) -> bool {
+    ExportMeta::read(dir).is_ok() && matches!(read_committed(dir), Ok(None))
+}
+
 /// What an export is of: one owner's index of one chain, in layout [`FORMAT`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportMeta {

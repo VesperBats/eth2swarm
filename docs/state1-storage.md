@@ -115,8 +115,9 @@ slots, with *the candidate* the `b` its size alone gives:
 - A candidate 4 bits or more above `b`: the nodes between the two are checked, but only when
   the candidate passes the highest it was checked at before (kept with the form; at the base
   the candidate there). If the rule then gives `b` + 4 or more, the contract is cut again.
-  A re-cut keeps that highest candidate too: otherwise one slot that comes and goes at a
-  size boundary would have the contract written complete at every block.
+  A re-cut because a node above the cut is no branch keeps that highest candidate:
+  otherwise one slot that comes and goes at a size boundary would have the contract written
+  complete at every block. A re-cut for a smaller size starts again at its own candidate.
 - A contract that loses its last slot is small. A contract that was small and passes `T` is
   cut by the whole rule.
 

@@ -14,7 +14,7 @@
 //! - So with a candidate 4 bits or more below, the contract is cut again at it (or small).
 //! - With one 4 bits or more above, the nodes between the two cuts decide. They are read
 //!   when the candidate passes the highest one evaluated so far (kept with the form, over a
-//!   re-cut too), not at every block after.
+//!   re-cut for the shape too), not at every block after.
 //! - A node above the cut can stop being a branch only on the path of a slot that came or
 //!   went: those are checked, and the rule evaluated in full when one did.
 
@@ -152,13 +152,14 @@ fn next_form(
         if bytes <= SMALL_BYTES {
             return Ok(None);
         }
-        // The highest candidate checked stays: with the current one instead, a slot that
-        // comes and goes at a size boundary would cut the contract again at every block.
-        let r = after.form_by_rule(&c, bytes)?;
-        return Ok(Some(FormRow {
-            cand: r.cand.max(row.cand),
-            ..r
-        }));
+        let mut r = after.form_by_rule(&c, bytes)?;
+        // Cut again for its shape, not its size: the highest candidate checked stays. With
+        // the current one a slot that comes and goes at a size boundary would cut the
+        // contract again at every block; for its size it has to change 16-fold in between.
+        if cand + 4 > row.b {
+            r.cand = r.cand.max(row.cand);
+        }
+        return Ok(Some(r));
     }
     if cand >= row.b + 4 && cand > row.cand {
         let r = after.form_by_rule(&c, bytes)?;

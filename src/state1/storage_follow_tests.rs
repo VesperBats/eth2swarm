@@ -741,6 +741,31 @@ fn a_slot_that_comes_and_goes_does_not_recut_at_every_block() {
     assert!(forms[1..].iter().all(|b| *b == 4), "{forms:?}");
 }
 
+/// A contract that really shrinks, and grows back, is cut by its size both ways.
+#[test]
+fn a_contract_that_shrinks_and_grows_back_is_cut_by_its_size() {
+    let t = Setup::new("regrow");
+    let store = t.chain.tries.as_ref().unwrap().store();
+    let k = B256::repeat_byte(3);
+    let set = |from: u64, to: u64, v: Option<Vec<u8>>| -> BTreeMap<B256, Option<Vec<u8>>> {
+        (from..to).map(|i| (hashed(i), v.clone())).collect()
+    };
+    let value = Some(vec![0xff; 32]);
+    let mut forms = vec![];
+    for (n, slots) in [
+        (1, set(0, 6000, value.clone())),
+        (2, set(300, 6000, None)),
+        (3, set(300, 6000, value)),
+    ] {
+        let changes: Changes = [(k, ContractChange { wipe: false, slots })].into();
+        let mut layer = store.view(&[]).apply(&changes).unwrap();
+        block_diff(&store.view(&[]), &mut layer, &changes).unwrap();
+        store.commit_block(&layer, S + n, hash(S + n)).unwrap();
+        forms.push(store.view(&[]).form(&k).unwrap().unwrap().b);
+    }
+    assert_eq!(forms, [8, 3, 8]);
+}
+
 #[test]
 fn nothing_is_above_the_top_level_of_a_cover() {
     use super::storage_backfill::in_cover;
