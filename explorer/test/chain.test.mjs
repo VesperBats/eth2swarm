@@ -742,8 +742,7 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   const lc = trust();
   const { refresh } = lc;
   lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
-  let clock = 1000;
-  const short = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r, now: () => clock });
+  const short = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r, now: () => 1000 });
   await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), (e) => e.name === 'OutOfWindow' && /76 to 88/.test(e.message));
   await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
@@ -760,11 +759,13 @@ test('segments: logs read only the segments their range needs, and refuse a gap 
   };
   epoch = 8;
   assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), []);
+  r.Blocks1.prototype._headerPayload = async () => {};
+  assert.deepEqual((await short.historyReach()).index.at(-1), { first: 40, last: 75 }, 'and for what the node has');
   r.Addr1.prototype.head = head;
-  // The upload goes on: read again a minute after that.
+  // The upload goes on: read again a minute after that, or when asked to.
   covered = 88;
   await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), { name: 'OutOfWindow' });
-  clock += 61;
+  await short.historyReach({ fresh: true });
   assert.deepEqual(await short.logs({ address: addr(7), from: 70, to: 100 }), []);
   // Blocks between two segments, and an index that starts after its segment.
   const segments = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 30, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
@@ -816,6 +817,14 @@ test('how far the history reaches: a node that does not answer for an older inde
   r.Blocks1.prototype._headerPayload = async () => {};
   const { index } = await new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r }).historyReach();
   assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 88 }]);
+  // Nothing read before: the failure is said, not that the node has no such segment.
+  const { head } = r.Addr1.prototype;
+  r.Addr1.prototype.head = async function (n) {
+    if (this.owner !== addr(0xa0)) return head.call(this, n);
+    throw this.isProbe ? named('VerifyError', 'a bad head') : named('Missing', 'no head');
+  };
+  const c = new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r });
+  await assert.rejects(c.historyReach(), { name: 'VerifyError' });
 });
 
 test('how far the history reaches: an older segment that is still being uploaded', async () => {
