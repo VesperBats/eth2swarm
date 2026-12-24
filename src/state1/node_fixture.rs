@@ -182,6 +182,7 @@ fn with_storage(
             cut: version.cut,
             level: e.level,
             hash: &e.hash,
+            reuse: ethswarm_verify::state1::slice::Reuse::SamePath,
         };
         let at = |n: u64| &states[(n - MAINNET_AT) as usize];
         let (start, end) = (at(e.last - (1 << e.level)), at(e.last));

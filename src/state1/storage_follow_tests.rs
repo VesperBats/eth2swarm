@@ -547,6 +547,43 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     }
 }
 
+/// Issue 228: a directory from before the rule for unchanged subtrees keeps the old one for
+/// every block whose slices may be sent, and says so once; a new one never uses it.
+#[test]
+fn an_older_directory_keeps_the_old_rule_for_the_blocks_it_sent() {
+    fn json(p: std::path::PathBuf) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    }
+    let mut t = Setup::new("old-rule");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 90, "");
+    t.run(&mut f);
+    let files = [dir.join("follow.json"), t.dir.join("slices/slices.json")];
+    let old_to = || files.clone().map(|p| json(p)["old_to"].as_u64());
+    assert_eq!(old_to(), [Some(S), Some(S)]);
+    let (tip, merged) = (f.tip().0, f.copy.block.0);
+    assert!(tip > merged + 1);
+    drop(f.storage);
+    let copy = f.copy;
+    // As a build from before the rule left them.
+    for p in &files {
+        let mut v = json(p.clone());
+        v.as_object_mut().unwrap().remove("old_to");
+        std::fs::write(p, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    let kept = [Some(tip + 1), Some(merged + 1)];
+    assert_eq!(old_to(), kept);
+    t.grow(S + 150, "");
+    t.run(&mut f);
+    drop(f.storage);
+    let copy = f.copy;
+    let _f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    assert_eq!(old_to(), kept, "a later start moves nothing");
+    t.check(S + 150);
+}
+
 /// The diff of a head block, as the follower holds it.
 fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
     t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()

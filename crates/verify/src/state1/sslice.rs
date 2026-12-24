@@ -20,7 +20,7 @@
 //!   its sections, by the account sections' rules.
 
 use super::records::{Cut, MAX_RECORD};
-use super::slice::{AtStart, StartNode, choose_m_in, held_at_start};
+use super::slice::{AtStart, Reuse, StartNode, choose_m_in, held_at_start};
 use super::sproof::slot_leaf;
 use super::storage::{
     ChildChange, ChunkOf, ContractChange, MAX_INLINE_CHANGES, Place, STORAGE_CHUNK_ROOM,
@@ -91,6 +91,8 @@ pub struct SliceOf<'a> {
     pub level: u8,
     /// The slice's last block's hash.
     pub hash: &'a B256,
+    /// Which records below the cut it leaves out.
+    pub reuse: Reuse,
 }
 
 fn leaves(slots: &[Slot]) -> Vec<(B256, Vec<u8>)> {
@@ -154,6 +156,7 @@ type Below = Vec<StorageSliceNode>;
 /// A bucket's entry from its slots at both ends (`start` `None`: written complete, a re-cut),
 /// and the records below the cut it needs.
 fn bucket_entry(
+    reuse: Reuse,
     b: u8,
     prefix: u32,
     start: Option<(&[Slot], &[SlotDelta])>,
@@ -190,6 +193,7 @@ fn bucket_entry(
             None => None,
         };
         let mask = children(
+            reuse,
             &path,
             &rlp,
             end,
@@ -224,8 +228,9 @@ fn child_steps(node: &[u8]) -> Result<Vec<(Vec<u8>, B256, u8)>> {
 
 /// The records below the node at `path` (RLP `rlp`, slots `end`) that the slice writes, and
 /// the mask of its children it writes one of: `super::slice`'s rule. `from` is where the
-/// start's nodes at and below `path` are reached from ([`AtStart::Other`]).
+/// start's nodes at and below `path` are reached from ([`AtStart::below`]).
 fn children(
+    reuse: Reuse,
     path: &[u8],
     rlp: &[u8],
     end: &[Slot],
@@ -243,10 +248,10 @@ fn children(
     let mut mask = 0u16;
     for (step, h, bit) in child_steps(rlp)? {
         let child = [path, &step[..]].concat();
-        let AtStart::Other(below) = held_at_start(from, &child, &NodeRef::Hash(h), &node_at)?
-        else {
+        let there = held_at_start(reuse, path, from, &child, &NodeRef::Hash(h), &node_at)?;
+        if matches!(there, AtStart::Held) {
             continue;
-        };
+        }
         mask |= 1 << bit;
         let end_under = under(end, &child);
         ensure!(
@@ -261,7 +266,8 @@ fn children(
                 keccak256(&rlp) == h,
                 "state1: a storage trie and its slots differ"
             );
-            let m = children(&child, &rlp, end_under, start, below.as_ref(), out)?;
+            let below = there.below(&child, &node_at)?;
+            let m = children(reuse, &child, &rlp, end_under, start, below.as_ref(), out)?;
             StorageSliceNodeBody::Node(rlp, m)
         };
         out.push(StorageSliceNode { path: child, body });
@@ -305,7 +311,7 @@ fn complete(slots: &[Slot], b: u8) -> Result<Sections> {
         let end =
             i + slots[i..].partition_point(|(k, _)| key_prefix(k, b.into()).is_ok_and(|p| p <= q));
         let mine = &slots[i..end];
-        let (entry, below) = bucket_entry(b, q, None, mine)?;
+        let (entry, below) = bucket_entry(Reuse::SamePath, b, q, None, mine)?;
         buckets.push((
             q,
             storage_bucket_group_bytes(&StorageBucketGroup { prefix: q, entry })?,
@@ -358,6 +364,7 @@ fn complete(slots: &[Slot], b: u8) -> Result<Sections> {
 
 /// The buckets and children that changed of a contract cut the same at both ends.
 fn incremental(
+    reuse: Reuse,
     account: &B256,
     b: u8,
     deltas: &[SlotDelta],
@@ -380,7 +387,7 @@ fn incremental(
             "state1: large contract {account} with no slot"
         );
         let start = at_start(&end, mine)?;
-        let (entry, below) = bucket_entry(b, q, Some((&start, mine)), &end)?;
+        let (entry, below) = bucket_entry(reuse, b, q, Some((&start, mine)), &end)?;
         let diff = matches!(entry, StorageBucketEntry::Diff(_));
         buckets.push((
             q,
@@ -539,7 +546,7 @@ pub fn contract_change(
         );
         complete(&all, b)?
     } else {
-        incremental(account, b, &slots, state)?
+        incremental(of.reuse, account, b, &slots, state)?
     };
     if !recut && sections.buckets.iter().all(|(_, _, diff, _)| *diff) {
         let changes = changed(&slots);
@@ -644,6 +651,7 @@ pub fn section7(of: SliceOf, entries: &mut Entries, sink: &mut Sink) -> Result<u
         cut,
         level,
         hash,
+        ..
     } = of;
     let bits = section7_bits(cut);
     let mut sizes: Vec<(u32, usize)> = Vec::new();
@@ -831,7 +839,7 @@ pub(super) fn complete_for_tests(
             .filter(|(k, _)| key_prefix(k, b.into()).is_ok_and(|p| p == q))
             .copied()
             .collect();
-        let (entry, below) = bucket_entry(b, q, None, &mine)?;
+        let (entry, below) = bucket_entry(Reuse::SamePath, b, q, None, &mine)?;
         buckets.push((q, entry, below));
     }
     Ok((buckets, complete(slots, b)?.hashes))
@@ -860,11 +868,18 @@ mod tests {
         };
         let list =
             |s: &BTreeMap<B256, U256>| -> Vec<Slot> { s.iter().map(|(k, v)| (*k, *v)).collect() };
+        let mut reused = 0;
         for seed in 0..12u64 {
             let pool = crate::state1::testkit::clustered_keys(seed, 500);
             let mut state: BTreeMap<B256, U256> =
                 pool[..420].iter().map(|k| (*k, U256::ONE)).collect();
-            let complete = |s: &[Slot]| nodes(bucket_entry(0, 0, None, s).unwrap().1);
+            // One, four and two top nodes: every key shares its first 8 bits.
+            let b = [0u8, 2, 7][seed as usize % 3];
+            let q = key_prefix(&pool[0], b.into()).unwrap();
+            let entry = |start: Option<(&[Slot], &[SlotDelta])>, end: &[Slot]| {
+                nodes(bucket_entry(Reuse::SamePath, b, q, start, end).unwrap().1)
+            };
+            let complete = |s: &[Slot]| entry(None, s);
             let mut held = complete(&list(&state));
             for n in 0..12u64 {
                 let before = state.clone();
@@ -877,15 +892,17 @@ mod tests {
                 }
                 let (start, end) = (list(&before), list(&state));
                 assert!(!storage_bucket_fits(&start) && !storage_bucket_fits(&end));
-                let below = bucket_entry(0, 0, Some((&start, &[])), &end).unwrap().1;
+                let written = entry(Some((&start, &[])), &end);
                 let all = complete(&end);
                 assert_eq!(
-                    nodes(below),
+                    written,
                     all.difference(&held).cloned().collect(),
                     "seed {seed}, change {n}"
                 );
+                reused += all.len() - written.len();
                 held = all;
             }
         }
+        assert!(reused > 0);
     }
 }

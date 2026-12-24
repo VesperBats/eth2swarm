@@ -19,6 +19,7 @@ use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Reuse;
 use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
 use ethswarm_verify::state1::storage::{
     Place, Section7Body, decode_section7_below, key_prefix, section7_below_record,
@@ -53,6 +54,10 @@ struct State {
     hash: Option<B256>,
     /// The stored slices up to it that no stored slice above holds.
     slices: Vec<Built>,
+    /// The last block whose slices are written by the rule before issue 228 ([`Reuse`]);
+    /// not there in a directory from before it, until it is opened.
+    #[serde(default)]
+    old_to: Option<u64>,
 }
 
 pub struct StorageSlices {
@@ -84,7 +89,7 @@ impl StorageSlices {
         }
         let lock = DirLock::acquire(dir, "slices.lock", "state1-follow or backfill")?;
         let path = dir.join("slices.json");
-        let state: State = match std::fs::read(&path) {
+        let mut state: State = match std::fs::read(&path) {
             Ok(b) => {
                 serde_json::from_slice(&b).with_context(|| format!("reading {}", path.display()))?
             }
@@ -94,6 +99,7 @@ impl StorageSlices {
                 merged: base,
                 hash: None,
                 slices: vec![],
+                old_to: Some(base),
             },
             Err(e) => return Err(e.into()),
         };
@@ -104,6 +110,11 @@ impl StorageSlices {
             state.chain,
             state.base
         );
+        // The slices of the block after `merged` may be stored in part.
+        if state.old_to.is_none() {
+            state.old_to = Some(state.merged + 1);
+            write_atomic(&path, &serde_json::to_vec(&state)?)?;
+        }
         let mut window = VecDeque::new();
         let low = state.merged.saturating_sub(1 << HEAD_LEVELS).max(base);
         for n in low + 1..=state.merged {
@@ -170,7 +181,7 @@ impl StorageSlices {
 
     /// The slice of `level` that ends at block `last` (`hash`), from its blocks' diffs: the
     /// finalized ones here, and `head`, the blocks above them, oldest first. `end` is the
-    /// storage at `last`. Returns its section 7's chunk count.
+    /// storage at `last`, `reuse` the rule for the records it leaves out. Returns its section 7's chunk count.
     #[allow(clippy::too_many_arguments)]
     pub fn slice(
         &self,
@@ -180,6 +191,7 @@ impl StorageSlices {
         hash: &B256,
         head: &[(u64, &StorageDiff)],
         end: &dyn EndState,
+        reuse: Reuse,
         sink: &mut Sink,
     ) -> Result<u32> {
         let first = last + 1 - (1 << level);
@@ -195,9 +207,10 @@ impl StorageSlices {
             "state1 storage: diffs missing among blocks {first} to {last}"
         );
         let diff = sd::union(range.into_iter().map(|(_, d)| d));
-        self.build(cut, level, hash, sd::stream(&diff), end, sink)
+        self.build(cut, level, hash, sd::stream(&diff), end, reuse, sink)
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Writes one slice's contract sections and section 7. The entries of section 7, which
     /// is written last and reads them twice, wait in a file.
     fn build(
@@ -207,6 +220,7 @@ impl StorageSlices {
         hash: &B256,
         diffs: Stream,
         end: &dyn EndState,
+        reuse: Reuse,
         sink: &mut Sink,
     ) -> Result<u32> {
         let of = SliceOf {
@@ -214,6 +228,7 @@ impl StorageSlices {
             cut,
             level,
             hash,
+            reuse,
         };
         let path = self.dir.join("entries.tmp");
         let mut spool = BufWriter::with_capacity(
@@ -274,6 +289,7 @@ impl StorageSlices {
             );
             sd::write(&self.side_path(HEAD_LEVELS, n), sd::stream(&diff))?;
         }
+        let reuse = Reuse::at(n, self.state.old_to.unwrap_or(s));
         let top = top_level(n, s);
         for level in HEAD_LEVELS + 1..=top.unwrap_or(0) {
             let half = 1u64 << (level - 1);
@@ -289,13 +305,13 @@ impl StorageSlices {
                 match lower {
                     Some(m) => Some(m),
                     None if emit(level) => {
-                        Some(self.slice(cut, level, n, &hash, &[], end, sink)?)
+                        Some(self.slice(cut, level, n, &hash, &[], end, reuse, sink)?)
                     }
                     None => None,
                 }
             } else if emit(level) {
                 let all = DiffFile::open(&self.side_path(level, n))?;
-                Some(self.build(cut, level, &hash, all.contracts(), end, sink)?)
+                Some(self.build(cut, level, &hash, all.contracts(), end, reuse, sink)?)
             } else {
                 None
             };

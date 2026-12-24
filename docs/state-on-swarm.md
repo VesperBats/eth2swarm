@@ -676,7 +676,7 @@ and on how much a reader keeps cached, both unmeasured.
 - **Split buckets.** Settled and built for the base of the account trie
   ([state1.md](state1.md), 2026-12-05): a split bucket holds the trie's own nodes, node
   records hold what lies below, and a reader pays one record per extra level. A slice
-  writes the nodes that changed (state1-versions.md, *As built*, *Below the cut*), and
+  writes the nodes that the state before it does not hold (state1-versions.md, *As built*, *Below the cut*), and
   storage tries follow the same rule (state1-storage.md, *Slices*).
 - **Generation length.** 2^16 to 2^20 blocks; see *Base*. The owner's decision.
 - **Measure before building:**

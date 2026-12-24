@@ -39,7 +39,7 @@ use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
-use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::slice::{self, Reuse};
 use ethswarm_verify::state1::storage::StorageVersion;
 use ethswarm_verify::state1::versions::{self, CoverEntry, Ready, Version};
 use serde::{Deserialize, Serialize};
@@ -182,6 +182,11 @@ pub struct FollowState {
     /// that changes nothing has the same root, and gets these bytes.
     #[serde(default)]
     pub finalized_version: Option<(B256, Vec<u8>)>,
+    /// The last block whose slices are written by the rule before issue 228 ([`Reuse`]): a
+    /// restart sends the head's slices again, and they must be the same bytes. Not there in
+    /// a directory from before that rule, until it is opened.
+    #[serde(default)]
+    pub old_to: Option<u64>,
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -247,15 +252,24 @@ impl<C: WorkCopy> Follower<C> {
     ) -> Result<Self> {
         std::fs::create_dir_all(dir.join("diffs"))?;
         std::fs::create_dir_all(dir.join("sidecars"))?;
-        let state: FollowState = match std::fs::read(dir.join("follow.json")) {
+        let mut state: FollowState = match std::fs::read(dir.join("follow.json")) {
             Ok(b) => serde_json::from_slice(&b).context("reading follow.json")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FollowState {
                 merged: copy.base(),
+                old_to: Some(copy.base()),
                 ..Default::default()
             },
             Err(e) => return Err(e.into()),
         };
         let (n, _) = copy.block();
+        if state.old_to.is_none() {
+            // Every block whose slices may be sent: those with a version or a stored slice,
+            // and the one after them, cut by the stop.
+            let sent = state.versions.keys().map(|(b, _)| *b);
+            let sent = sent.chain(state.stored.keys().map(|(_, last)| *last));
+            state.old_to = Some(sent.max().unwrap_or(n).max(n) + 1);
+            write_atomic(&dir.join("follow.json"), &serde_json::to_vec(&state)?)?;
+        }
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
         for b in low + 1..=n {
@@ -342,6 +356,11 @@ impl<C: WorkCopy> Follower<C> {
             }
         }
         Ok(())
+    }
+
+    /// The rule for the records a slice that ends at block `n` leaves out.
+    fn reuse(&self, n: u64) -> Reuse {
+        Reuse::at(n, self.state.old_to.unwrap_or(self.copy.base()))
     }
 
     fn save(&self) -> Result<()> {
@@ -467,7 +486,7 @@ impl<C: WorkCopy> Follower<C> {
             let len = 1u64 << level;
             let range = self.diffs_from(n - len + 1)?;
             let (bc, hc) = range_changes(&range);
-            let built = slice::build(chain, cut, level, &h.hash, &bc, &hc)?;
+            let built = slice::build(chain, cut, level, &h.hash, self.reuse(n), &bc, &hc)?;
             for (id, rec) in built.records {
                 out.put(id, rec)?;
             }
@@ -482,11 +501,16 @@ impl<C: WorkCopy> Follower<C> {
                         .collect();
                     let tries = src.tries().context("state1 follow: no storage tries")?;
                     let end = tries.view(n, h.hash)?;
-                    Some(
-                        side.slice(cut, level, n, &h.hash, &above, &end, &mut |id, rec| {
-                            out.put(id, rec)
-                        })?,
-                    )
+                    Some(side.slice(
+                        cut,
+                        level,
+                        n,
+                        &h.hash,
+                        &above,
+                        &end,
+                        self.reuse(n),
+                        &mut |id, rec| out.put(id, rec),
+                    )?)
                 }
             };
             self.state.stored.insert(
@@ -741,6 +765,7 @@ impl<C: WorkCopy> Follower<C> {
                     cut,
                     level,
                     &hash,
+                    self.reuse(n),
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, copy))),
                     &hashes,
                     &mut |id, rec| out.put(id, rec),

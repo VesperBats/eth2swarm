@@ -6,7 +6,7 @@
 use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::build::{Entry, bucket, ref_bytes};
 use super::records::{Crown, Cut, crown_nibbles};
-use super::slice::{self, BucketChange, Built, HashChange};
+use super::slice::{self, BucketChange, Built, HashChange, Reuse};
 use super::step::{Need, VersionRead};
 use super::testkit::{self, Synthetic, Upper, keys_under, upper};
 use super::versions::{self, CoverEntry, Version};
@@ -61,9 +61,8 @@ struct History {
     slices: BTreeMap<(u8, u64), Built>,
     /// The trie above the buckets of each state, computed once.
     uppers: Vec<Upper>,
-    /// Level-0 slices of odd blocks write every node of a split bucket: more than they need,
-    /// as the rule before issue 228 did for a subtree below a split extension.
-    whole_nodes: bool,
+    /// The last block whose slices are written by the rule before issue 228.
+    old_to: u64,
 }
 
 impl History {
@@ -101,7 +100,7 @@ impl History {
             records,
             slices: BTreeMap::new(),
             uppers: vec![],
-            whole_nodes: false,
+            old_to: 0,
         };
         h.uppers = (0..h.states.len()).map(|n| h.compute_upper(n)).collect();
         assert_eq!(h.upper(0).root, h.base.root, "the base's root");
@@ -157,18 +156,13 @@ impl History {
         );
         if !self.slices.contains_key(&(level, last)) {
             let (a, b) = (self.buckets(first), self.buckets(end));
-            let whole = self.whole_nodes && level == 0 && !last.is_multiple_of(2);
             let changes: Vec<BucketChange> = a
                 .into_iter()
                 .zip(b)
                 .filter(|((_, x), (_, y))| x != y)
                 .map(|((p, start), (_, end))| BucketChange {
                     prefix: p,
-                    // No accounts at the start: a list, so all that is split now is written.
-                    start: match whole && !slice::bucket_fits(&end) {
-                        true => vec![],
-                        false => start,
-                    },
+                    start,
                     end,
                 })
                 .collect();
@@ -188,8 +182,16 @@ impl History {
                     }
                 }
             }
-            let built =
-                slice::build(CHAIN, self.cut, level, &block_hash(last), &changes, &hashes).unwrap();
+            let built = slice::build(
+                CHAIN,
+                self.cut,
+                level,
+                &block_hash(last),
+                Reuse::at(last, self.old_to),
+                &changes,
+                &hashes,
+            )
+            .unwrap();
             for (id, rec) in &built.records {
                 assert!(rec.len() <= 4096);
                 // Slices of one range from one start are the same bytes, whoever built them.
@@ -654,7 +656,7 @@ fn a_split_extension_does_not_rewrite_what_lies_below_it() {
         s0,
     ];
     let h = run(Cut::Mainnet, states);
-    let below = |last: u64| {
+    let below = |h: &History, last: u64| {
         h.slices[&(0, last)]
             .records
             .iter()
@@ -668,13 +670,24 @@ fn a_split_extension_does_not_rewrite_what_lies_below_it() {
         .filter(|r| r[4] == super::records::KIND_NODE)
         .count();
     assert!(base > 16, "{base} records below the top");
-    let counts: Vec<usize> = (S + 1..=S + 6).map(below).collect();
+    let counts: Vec<usize> = (S + 1..=S + 6).map(|n| below(&h, n)).collect();
     assert_eq!(counts, [3, 0, 3, 4, 0, 2], "of {base} in the base");
+
+    // The rule before wrote the subtree each time.
+    let mut old = History::new(Cut::Mainnet, h.states.clone());
+    old.old_to = S + 6;
+    let counts: Vec<usize> = (S + 1..=S + 6)
+        .map(|n| {
+            old.slice(0, n);
+            below(&old, n)
+        })
+        .collect();
+    assert_eq!(counts, [20, 17, 20, 4, 17, 2]);
 }
 
 /// Random changes to a split bucket of clustered keys, whose extensions split and join at
-/// every depth: every state reads through every tiling, also where some slices of a cover
-/// hold more nodes than they need.
+/// every depth: every state reads through every tiling, also where the older slices of a
+/// cover are written by the rule before issue 228.
 #[test]
 fn a_bucket_of_clustered_keys_reads_through_every_tiling() {
     for seed in 0..3u64 {
@@ -698,7 +711,7 @@ fn a_bucket_of_clustered_keys_reads_through_every_tiling() {
             states.push(s);
         }
         let mut h = History::new(Cut::Flat, states);
-        h.whole_nodes = seed > 0;
+        h.old_to = S + 3 * seed;
         run_on(h);
     }
 }

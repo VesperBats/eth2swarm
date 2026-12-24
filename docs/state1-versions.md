@@ -160,13 +160,17 @@ below, this section holds:
   that representation holds a record of the same node (the same reference) at the same
   path, whatever the nodes above it were. Whether it does is found by following the nodes
   before the slice from their top down to that path, as a reader follows an older source.
-  So a node is written only where it changed: one account that splits or joins an extension
-  above a split subtree costs the nodes on its own path, not the subtree.
+  So one account that splits or joins an extension above a split subtree costs the nodes on
+  its own path, not the subtree. An unchanged node is still written where the representation
+  before held it only inside a leaf-form record further up.
   - **The rule before** (issue 228) skipped a child only when the node at its parent's own
     path before the slice named it by the same step, so such an account had the whole
     subtree written again, at every block if it came and went. Slices written by that rule
     hold more records than needed and read the same: one cover may name slices of both, and
-    the reader did not change.
+    the reader did not change. A follower or a backfill whose directory is from before the
+    rule keeps the old one for the blocks it may have sent, up to one past the last it
+    recorded, so that a resume sends the same bytes again (`old_to` in `follow.json` and
+    `slices.json`).
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the

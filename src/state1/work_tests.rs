@@ -218,7 +218,16 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                 .filter(|d| d.number > n - len && d.number <= n)
                 .collect();
             let (bc, hc) = range_changes(&range);
-            let built = slice::build(CHAIN, Cut::Mainnet, level, &hash(n), &bc, &hc).unwrap();
+            let built = slice::build(
+                CHAIN,
+                Cut::Mainnet,
+                level,
+                &hash(n),
+                slice::Reuse::SamePath,
+                &bc,
+                &hc,
+            )
+            .unwrap();
             // The same slice merged from its halves' sidecars and the state at n, streamed,
             // and its own sidecar: byte for byte what the blocks give.
             let side = |l: u8, last: u64| sides.join(format!("{l}-{last}"));
@@ -240,6 +249,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                     Cut::Mainnet,
                     level,
                     &hash(n),
+                    slice::Reuse::SamePath,
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, &end))),
                     &hashes,
                     &mut |id, rec| {

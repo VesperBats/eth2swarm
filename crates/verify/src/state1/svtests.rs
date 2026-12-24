@@ -5,6 +5,7 @@
 
 use super::super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::super::records::Cut;
+use super::super::slice::Reuse;
 use super::super::sslice::{
     self, ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change,
     node_reference, section7,
@@ -219,6 +220,7 @@ impl History {
             cut: self.cut,
             level,
             hash: &h,
+            reuse: Reuse::SamePath,
         };
         let out = RefCell::new(Vec::new());
         let mut sink = |id, rec| {
@@ -961,6 +963,7 @@ fn section7_splits_like_a_companion() {
         cut: Cut::Mainnet,
         level: 0,
         hash: &h,
+        reuse: Reuse::SamePath,
     };
     let m = section7(
         of,
@@ -1072,6 +1075,7 @@ fn a_wrong_chunk_count_is_a_joint_refusal() {
         cut: Cut::Mainnet,
         level: 0,
         hash: &hash(S + 1),
+        reuse: Reuse::SamePath,
     };
     let mut lies = HashMap::new();
     section7(
@@ -1185,6 +1189,7 @@ fn missed_recut(s: &Slots, end: Slots, b: u8) -> String {
         cut: Cut::Mainnet,
         level: 0,
         hash: &hash(S + 1),
+        reuse: Reuse::SamePath,
     };
     let state = State::from([(A, (Form::Large(b), end))]);
     format!(
@@ -1213,6 +1218,7 @@ fn section7_splits_a_list_longer_than_its_count() {
             cut,
             level: 0,
             hash: &h,
+            reuse: Reuse::SamePath,
         };
         let mut n = 0;
         section7(
