@@ -194,7 +194,9 @@ reader has already proven. The bucket depth of a contract is recorded beside its
 in the base.
 
 **Code** (*planned*) is to be stored once per code hash, as in the note: the code itself if it fits in a
-chunk, else a reference to a Swarm file.
+chunk, else a reference to a Swarm file. Built otherwise for short codes: one of at most 255 bytes
+that a block after the base brings is packed with others into the block's slices
+(state1-storage.md, *Small codes*).
 
 ### Base
 

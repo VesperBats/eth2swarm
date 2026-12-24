@@ -7,7 +7,8 @@
 //! [`StorageSlices`] merges the blocks' diffs as the follower does. Only the slices that the
 //! cover of the last block (`to`) names are written: the versions before it are published
 //! without storage and stay so, and a slice inside another of that cover is never read. The
-//! codes the blocks brought are written too.
+//! codes the blocks brought are written too: the small ones in the slices, a longer one as a
+//! code record.
 //!
 //! **Resuming** (the job rule, `.claude/agent/long-jobs.md`). The database and `slices.json`
 //! each name the block they are at. The database may be behind (a commit that was not
@@ -19,12 +20,13 @@
 use super::code_stage::code_objects;
 use super::follow::{Out, fits, read_at};
 use super::storage::{Layer, Store, View};
-use super::storage_diff::block_diff;
+use super::storage_diff::{Kept, block_diff};
 use super::storage_replay::{Fetched, Hook, replay_with};
 use super::storage_slices::StorageSlices;
 use alloy::primitives::B256;
 use alloy::providers::DynProvider;
 use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::state1::codes::is_packed;
 use ethswarm_verify::state1::records::Cut;
 use ethswarm_verify::state1::versions::MAX_LEVEL;
 use std::collections::HashSet;
@@ -118,12 +120,17 @@ impl Hook for Slices<'_> {
 impl Slices<'_> {
     /// The block's codes, and its storage diff, kept before the database takes the block.
     fn block(&mut self, below: &View, layer: &mut Layer, block: &Fetched) -> Result<()> {
-        let diff = block_diff(below, layer, &block.changes)?;
+        let mut kept = Kept {
+            storage: block_diff(below, layer, &block.changes)?,
+            ..Default::default()
+        };
         if block.number <= self.side.merged().0 {
             return Ok(());
         }
         for (hash, code) in &block.codes {
-            if self.codes.insert(*hash) {
+            if is_packed(code) {
+                kept.codes.insert(*hash, code.clone());
+            } else if self.codes.insert(*hash) {
                 let ((id, rec), chunks) = code_objects(self.chain, hash, code)?;
                 for (address, wire) in chunks {
                     self.out.put_chunk(address, wire)?;
@@ -132,7 +139,7 @@ impl Slices<'_> {
             }
         }
         self.out.flush()?;
-        self.side.keep(block.number, &diff)
+        self.side.keep(block.number, &kept)
     }
 }
 

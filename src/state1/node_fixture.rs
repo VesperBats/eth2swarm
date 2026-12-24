@@ -28,7 +28,9 @@
 //! its slots change in the second and fourth of these blocks, and the fourth makes it a
 //! large one. A slot read of it at the second is stored once more under an owner of its own,
 //! signed, with another value in the companion. The first version publishes
-//! accounts only (kind 35), the others storage too (kind 43, [`with_storage`]).
+//! accounts only (kind 35), the others storage too (kind 43, [`with_storage`]). The second
+//! of the blocks delegates an account (EIP-7702), and the fourth another beside 400 more
+//! delegations, so that the small codes of the slices that hold it take an index and leaves.
 //!
 //! Format: as `src/tx/node_fixture.rs`: `count (u32 LE)`, then per chunk `address ‖ length
 //! (u32 LE) ‖ wire`, then `length (u32 LE) ‖` JSON with the owners, the blocks' hashes and
@@ -40,6 +42,7 @@ use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::Context;
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
+use ethswarm_verify::state1::codes::section8;
 use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, under};
 use ethswarm_verify::state1::sslice::{
     ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change, section7,
@@ -165,14 +168,21 @@ impl EndState for WholeEnd<'_> {
     }
 }
 
+/// The code of an account delegated to `target` (EIP-7702).
+fn delegation(target: &Address) -> Vec<u8> {
+    [&[0xef, 0x01, 0x00], target.as_slice()].concat()
+}
+
 /// Makes the version record `rec` one that publishes storage: section 7 of every slice of
 /// its cover, for the contract `key` with the slots `states` (by key, from the base's block
-/// on), into `records`; the slices of the other contracts say nothing.
+/// on), into `records`; the slices of the other contracts say nothing. And section 8, of
+/// `codes`, the small codes each block brought.
 fn with_storage(
     records: &mut BTreeMap<B256, Vec<u8>>,
     rec: &[u8],
     key: B256,
     states: &[Slots],
+    codes: &[(u64, Vec<u8>)],
 ) -> Vec<u8> {
     let (version, _) = decode_any_version(rec).unwrap();
     let mut m7 = Vec::new();
@@ -206,6 +216,12 @@ fn with_storage(
             }
             Ok(())
         };
+        let here: BTreeMap<B256, Vec<u8>> = codes
+            .iter()
+            .filter(|(n, _)| *n <= e.last && *n > e.last - (1 << e.level))
+            .map(|(_, c)| (keccak256(c), c.clone()))
+            .collect();
+        section8(1, e.level, &e.hash, here.into_iter().map(Ok), &mut sink).unwrap();
         let change = contract_change(of, &delta, &WholeEnd(end), &mut sink).unwrap();
         m7.push(
             section7(
@@ -293,17 +309,29 @@ fn fixture() -> Vec<u8> {
 
     // The versions above it: each block's changes, and the state after it.
     let base_state: BTreeMap<B256, Account> = accounts.iter().cloned().collect();
+    let delegate = |n: u64, code: &[u8]| Account {
+        code_hash: keccak256(code),
+        ..account(n)
+    };
+    let mut small_codes = vec![(MAINNET_AT + 2, delegation(&Address::repeat_byte(0x71)))];
+    small_codes.extend((0..401u32).map(|i| {
+        let target = Address::from_word(keccak256(i.to_be_bytes()));
+        (MAINNET_AT + 4, delegation(&target))
+    }));
+    let delegated = [(small[2], &small_codes[0]), (small[3], &small_codes[201])];
     let version_changes: Vec<Vec<(B256, Option<Account>)>> = vec![
         vec![(key(&small[0]), Some(account(500)))],
         vec![
             (key(&absent), Some(account(501))),
             (key(&vault), Some(vault_account(2))),
+            (key(&small[2]), Some(delegate(503, &delegated[0].1.1))),
         ],
         vec![],
         vec![
             (key(&split), Some(account(502))),
             (key(&small[1]), None),
             (key(&vault), Some(vault_account(4))),
+            (key(&small[3]), Some(delegate(505, &delegated[1].1.1))),
         ],
     ];
     let version_roots = fixture_roots(&base_state, &empty, &version_changes);
@@ -438,7 +466,7 @@ fn fixture() -> Vec<u8> {
         // A block that changes nothing has the version of the one before it.
         let rec = follow[&id].clone();
         if decode_any_version(&rec).unwrap().1.is_none() {
-            let rec = with_storage(&mut follow, &rec, key(&vault), &states);
+            let rec = with_storage(&mut follow, &rec, key(&vault), &states, &small_codes);
             follow.insert(id, rec);
         }
     }
@@ -574,6 +602,15 @@ fn fixture() -> Vec<u8> {
                 .collect::<Vec<_>>(),
             "code": format!("0x{}", alloy::hex::encode(&long_code)),
         },
+        // Accounts a block gave a small code, which no code record holds.
+        "delegated": delegated
+            .iter()
+            .map(|(a, (n, code))| json!({
+                "address": a.to_string().to_lowercase(),
+                "block": n,
+                "code": format!("0x{}", alloy::hex::encode(code)),
+            }))
+            .collect::<Vec<_>>(),
         "slot0": SLOT0,
         "contracts": contracts,
         "holder": holder.to_string().to_lowercase(),

@@ -10,8 +10,8 @@
 //! its sections. Below a split bucket the walk goes through node records, each checked
 //! against the reference its parent holds.
 //!
-//! Code needs no version: its record is found by the code hash alone
-//! ([`super::read::Base::code`]).
+//! Code is looked for in each slice's section 8, the small codes ([`super::codes`]), then
+//! in its code record, which is found by the code hash alone ([`super::sread::code`]).
 
 use super::account::Account;
 use super::read::Fetch;
@@ -222,6 +222,51 @@ impl OpenVersion {
             ));
         }
         out
+    }
+
+    /// The code `code_hash` in section 8 of slice `i` of the cover, newest first: `None` when
+    /// the slice does not have it, and for a version without storage. The caller checks a
+    /// code against its hash as it is found by it ([`super::codes::find`]).
+    pub fn small_code(
+        &self,
+        i: usize,
+        code_hash: &B256,
+        fetch: &mut Fetch,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.m7.is_none() {
+            return Ok(None);
+        }
+        let Some(e) = self.version.cover.get(i) else {
+            return Ok(None);
+        };
+        super::codes::find(self.chain, e.level, &e.hash, code_hash, fetch)
+    }
+
+    /// The code of `account`, which must be one [`OpenVersion::account`] proved at this
+    /// version: from the slices' small codes, else from its code record
+    /// ([`super::sread::code`]). A code the generation brought has one of the two if the
+    /// version publishes storage; one the base's accounts had has a record.
+    pub fn code(&self, account: &Account, fetch: &mut Fetch) -> Result<super::sread::Code> {
+        if let Some(h) = super::sproof::code_needed(account) {
+            for i in 0..self.version.cover.len() {
+                if let Some(c) = self.small_code(i, &h, fetch)? {
+                    return Ok(super::sread::Code::Inline(c));
+                }
+            }
+        }
+        super::sread::code(self.chain, account, fetch)
+    }
+
+    /// The root of every slice's section 8, newest first: what a read of a code at this
+    /// version starts with, whatever the code. Empty for a version without storage.
+    pub fn code_wave(&self) -> Vec<B256> {
+        if self.m7.is_none() {
+            return vec![];
+        }
+        let cover = self.version.cover.iter();
+        cover
+            .map(|e| super::codes::id::root(self.chain, e.level, &e.hash))
+            .collect()
     }
 
     /// The identifiers a read of the slot with key `sk` of a contract that is large at the

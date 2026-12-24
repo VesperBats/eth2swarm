@@ -18,7 +18,7 @@
 //!   taken from a header the caller verified. Its first record is the version record; once
 //!   that is fed, [`VersionRead::wave`] names the records the read asks for whatever they
 //!   hold, which a caller may fetch at once and feed as `next` asks for them.
-//!   [`SlotRead::at_version`] and [`CodeRead::on`] go on from it to the account's slots and
+//!   [`SlotRead::at_version`] and [`CodeRead::at_version`] go on from it to the account's slots and
 //!   code at that block ([`super::svread`]).
 //!
 //! A step keeps only the records it asked for, and runs the reader of [`super::read`] over
@@ -58,6 +58,7 @@
 use super::account::Account;
 use super::read::{Base, RootMismatch};
 use super::records::{MAX_RECORD, Origin, id};
+use super::sproof::code_needed;
 use super::sread::{self, Code, StorageMismatch};
 use super::vread::OpenVersion;
 use alloy_primitives::{B256, U256, keccak256};
@@ -448,24 +449,33 @@ impl SlotRead {
     }
 }
 
-/// Reading the code of an account proven at any block, step by step ([`sread::code`]): at most one record, checked against the code hash on its own.
+/// Reading the code of an account proven at the base or at a version, step by step. Its code
+/// record alone names it ([`sread::code`]); at a version that publishes storage the slices'
+/// small codes are searched before it, newest slice first ([`OpenVersion::code`]).
 #[derive(Debug, Clone)]
 pub struct CodeRead {
     chain: u64,
     account: Account,
+    version: Option<OpenVersion>,
     fed: Fed,
 }
 
 impl CodeRead {
     pub fn new(base: Base, account: Account) -> Self {
-        Self::on(base.chain, account)
+        Self {
+            chain: base.chain,
+            account,
+            version: None,
+            fed: Fed::default(),
+        }
     }
 
-    /// The code of an account proven at a version on chain `chain`.
-    pub fn on(chain: u64, account: Account) -> Self {
+    /// The code of an account proven at `version`, which a done [`VersionRead`] gives.
+    pub fn at_version(version: OpenVersion, account: Account) -> Self {
         Self {
-            chain,
+            chain: version.chain,
             account,
+            version: Some(version),
             fed: Fed::default(),
         }
     }
@@ -475,24 +485,85 @@ impl CodeRead {
         &self.account
     }
 
-    /// The code record to fetch, or the code (for long code, the chunks to fetch and check
+    /// The slices of the cover to search for the code.
+    fn slices(&self) -> std::ops::Range<usize> {
+        let n = match &self.version {
+            Some(v) if v.m7.is_some() && code_needed(&self.account).is_some() => {
+                v.version.cover.len()
+            }
+            _ => 0,
+        };
+        0..n
+    }
+
+    /// Searches the slices left as far as `fed` goes. All of them go down their trees
+    /// together: the records asked for next are those highest up, so that a caller that
+    /// fetches them at once makes one round trip for each height, not for each slice.
+    fn search(&self, fed: &Fed) -> Result<Search> {
+        let mut asked: Vec<(usize, B256)> = vec![];
+        if let Some(v) = &self.version {
+            for i in self.slices() {
+                let mut depth = 0;
+                let need = fed.run(|fetch| {
+                    v.small_code(i, &self.account.code_hash, &mut |id| {
+                        depth += 1;
+                        fetch(id)
+                    })
+                })?;
+                match need {
+                    Need::Done(Some(c)) => return Ok(Search::Found(c)),
+                    Need::Done(None) => {}
+                    Need::Record(id) => asked.push((depth, id)),
+                }
+            }
+        }
+        let top = asked.iter().map(|(d, _)| *d).min();
+        asked.retain(|(d, _)| Some(*d) == top);
+        Ok(Search::At(asked.into_iter().map(|(_, id)| id).collect()))
+    }
+
+    fn run(&self, fed: &Fed) -> Result<Need<Code>> {
+        match self.search(fed)? {
+            Search::Found(c) => Ok(Need::Done(Code::Inline(c))),
+            Search::At(ids) => match ids.first() {
+                Some(id) => Ok(Need::Record(*id)),
+                None => fed.run(|fetch| sread::code(self.chain, &self.account, fetch)),
+            },
+        }
+    }
+
+    /// The records of the slices' small codes a caller may fetch at once and feed as `next`
+    /// asks for them, each time `next` asks for one it has not fetched: at first every
+    /// slice's root ([`OpenVersion::code_wave`]). Empty at the base, at a version without
+    /// storage, and once the search is over: the code record, if there is one, follows.
+    pub fn wave(&self) -> Vec<B256> {
+        match self.search(&self.fed) {
+            Ok(Search::At(ids)) => ids,
+            _ => vec![],
+        }
+    }
+
+    /// The next record to fetch, or the code (for long code, the chunks to fetch and check
     /// with [`super::sread::check_code_chunks`]). The chunk list is tied to the code hash
     /// only by that check: if it fails, the code record or a chunk is wrong, and the read
     /// starts again with a new `CodeRead` from another source.
     pub fn next(&self) -> Result<Need<Code>> {
-        self.fed
-            .run(|fetch| sread::code(self.chain, &self.account, fetch))
+        self.run(&self.fed)
     }
 
-    /// Hands over the payload of the code record `next` asked for. A refusal concerns that
+    /// Hands over the payload of the record `next` asked for. A refusal concerns that
     /// record only.
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
-        let (chain, account) = (self.chain, &self.account);
-        self.fed.feed(
-            id,
-            payload,
-            |fed| fed.run(|fetch| sread::code(chain, account, fetch)),
-            |_| false,
-        )
+        let mut fed = std::mem::take(&mut self.fed);
+        let done = fed.feed(id, payload, |fed| self.run(fed), |_| false);
+        self.fed = fed;
+        done
     }
+}
+
+/// How far the search of the slices' small codes is.
+enum Search {
+    Found(Vec<u8>),
+    /// The records it needs next, none when no slice has the code.
+    At(Vec<B256>),
 }

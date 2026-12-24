@@ -31,13 +31,14 @@ use super::code_stage::code_objects;
 use super::disk::Disk;
 use super::sidecar::{self, Sidecar};
 use super::storage_backfill::in_cover;
-use super::storage_diff::StorageDiff;
+use super::storage_diff::Kept;
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
 use super::work::{BlockDiff, Buckets, Edit, Refs, View, cover, range_changes};
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::state1::codes::is_packed;
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
 use ethswarm_verify::state1::slice;
 use ethswarm_verify::state1::storage::StorageVersion;
@@ -217,10 +218,10 @@ pub struct Follower<C: WorkCopy> {
     window: VecDeque<BlockDiff>,
     pub state: FollowState,
     /// The storage side, if this follower publishes storage: its slices, and the storage
-    /// diffs of the blocks in `head`.
+    /// diffs and small codes of the blocks in `head`.
     pub(super) storage: Option<StorageSlices>,
-    storage_head: Vec<StorageDiff>,
-    /// The codes stored in this run: many contracts share one.
+    storage_head: Vec<Kept>,
+    /// The longer codes stored in this run: many contracts share one.
     codes: std::collections::HashSet<B256>,
 }
 
@@ -453,10 +454,16 @@ impl<C: WorkCopy> Follower<C> {
         let n = h.number;
         if let Some(side) = &self.storage {
             let tries = src.tries().context("state1 follow: no storage tries")?;
-            self.storage_head.push(match tries.diff(&h.hash) {
+            let storage = match tries.diff(&h.hash) {
                 Some(d) => d.clone(),
                 // The storage database's own block: a stop came before the copy took it.
-                None => side.kept(n)?,
+                None => side.kept(n)?.storage,
+            };
+            // The small codes go into the slices, each longer one below.
+            let small = codes.iter().filter(|(_, c)| is_packed(c));
+            self.storage_head.push(Kept {
+                storage,
+                codes: small.cloned().collect(),
             });
         }
         self.head.push(d);
@@ -474,7 +481,7 @@ impl<C: WorkCopy> Follower<C> {
             let m7 = match &self.storage {
                 None => None,
                 Some(side) => {
-                    let above: Vec<(u64, &StorageDiff)> = self
+                    let above: Vec<(u64, &Kept)> = self
                         .head
                         .iter()
                         .map(|d| d.number)
@@ -500,7 +507,7 @@ impl<C: WorkCopy> Follower<C> {
         }
         if self.storage.is_some() {
             for (hash, code) in codes {
-                if !self.codes.insert(hash) {
+                if is_packed(&code) || !self.codes.insert(hash) {
                     continue;
                 }
                 let ((id, rec), chunks) = code_objects(chain, &hash, &code)?;

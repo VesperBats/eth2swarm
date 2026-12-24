@@ -9,7 +9,9 @@ use super::follow_tests::{MemCopy, Records};
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
-use super::storage_diff::{ContractDiff, StorageDiff, block_diff, merged, stream, union};
+use super::storage_diff::{
+    self as sd, Codes, ContractDiff, DiffFile, Kept, StorageDiff, block_diff, merged, stream, union,
+};
 use super::storage_replay::{Fetched, Hook};
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
@@ -20,6 +22,7 @@ use anyhow::{Result, anyhow, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::sread::Code;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
 use ethswarm_verify::state1::trie::streamed_root;
@@ -428,7 +431,13 @@ impl Setup {
             // The code, once a block brought it.
             if !self.chain.base.contains_key(&i) {
                 let id = ethswarm_verify::state1::storage::id::code(CHAIN, &a.code_hash);
-                assert!(self.out.0.contains_key(&id), "the code of contract {i}");
+                let got = v.code(&a, &mut fetch).unwrap();
+                // The one of 9,000 bytes has a record, the others are in the slices.
+                assert_eq!(self.out.0.contains_key(&id), i == 3, "contract {i}");
+                match got {
+                    Code::Inline(c) => assert_eq!(c, code(i), "contract {i} at {n}"),
+                    _ => assert_eq!(i, 3, "the code of contract {i} at {n}"),
+                }
             }
         }
     }
@@ -504,9 +513,11 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     let copy = f.copy;
     let next = t.chain.blocks[60].header.clone();
     assert_eq!(next.number, copy.block.0 + 1);
-    t.side("slices")
-        .keep(next.number, f_diff(&t, &next))
-        .unwrap();
+    let kept = Kept {
+        storage: f_diff(&t, &next).clone(),
+        codes: small(&t.chain.blocks[60].codes),
+    };
+    t.side("slices").keep(next.number, &kept).unwrap();
     t.chain
         .tries
         .as_mut()
@@ -545,6 +556,113 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
             "contract {i}"
         );
     }
+}
+
+fn small(codes: &[(B256, Vec<u8>)]) -> Codes {
+    let small = codes.iter().filter(|(_, c)| c.len() <= 255);
+    small.cloned().collect()
+}
+
+/// Many small codes in one block, as one transaction with a list of EIP-7702 delegations
+/// makes them: the follower stores them in proportion to their bytes, not one by one.
+#[test]
+fn many_small_codes_in_a_block_cost_their_bytes() {
+    let mut t = Setup::new("delegations");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 1, "");
+    t.run(&mut f);
+    let mut cost = |t: &mut Setup, codes: Vec<(B256, Vec<u8>)>| {
+        let before = t.out.0.len();
+        let to = t.chain.tip() + 2;
+        t.grow(to, "");
+        t.chain.blocks[(to - 1 - S - 1) as usize].codes = codes;
+        t.run(&mut f);
+        t.out.0.len() - before
+    };
+    let plain = cost(&mut t, vec![]);
+    let codes: Vec<(B256, Vec<u8>)> = (0..1000u64)
+        .map(|i| {
+            let target = keccak256(i.to_be_bytes());
+            let code = [&[0xef, 1, 0], &target[..20]].concat();
+            (keccak256(&code), code)
+        })
+        .collect();
+    let many = cost(&mut t, codes.clone());
+    // 170 to a leaf: 6 leaves, and an index in place of the empty root, in the one slice that
+    // ends at the block. A code record each took 1,000 more.
+    assert_eq!(many, plain + 6);
+    // Each is found, at the block and after merges.
+    let at = t.chain.tip() - 1;
+    t.grow(at + 200, "");
+    while f.step(&mut t.chain, &mut t.out).unwrap() {}
+    for n in [at, at + 1, at + 9, at + 200] {
+        t.check(n);
+        let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
+        let mut fetch = |id: B256| t.out.0.get(&id).cloned().ok_or_else(|| anyhow!("no {id}"));
+        let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+        for (h, c) in codes.iter().step_by(37) {
+            let a = Account {
+                code_hash: *h,
+                ..account(0, &Slots::new(), 1)
+            };
+            assert_eq!(v.code(&a, &mut fetch).unwrap(), Code::Inline(c.clone()));
+        }
+    }
+}
+
+/// A diff file gives back its contracts and its codes, and merged codes are those of both.
+#[test]
+fn a_diff_file_holds_the_small_codes_too() {
+    let t = Setup::new("codes-file");
+    let some = |r: std::ops::Range<u8>| -> Codes {
+        r.map(|i| vec![i; i as usize + 1])
+            .map(|c| (keccak256(&c), c))
+            .collect()
+    };
+    let contract = ContractDiff {
+        start: Form::Small,
+        end: Form::Large(8),
+        gone: false,
+        slots: [(B256::repeat_byte(1), (U256::ZERO, U256::from(7)))].into(),
+    };
+    let storage = StorageDiff::from([(B256::repeat_byte(2), contract)]);
+    let path = t.dir.join("one");
+    for (storage, codes) in [
+        (storage, some(0..255)),
+        (StorageDiff::new(), some(3..5)),
+        (StorageDiff::new(), Codes::new()),
+    ] {
+        let kept = Kept { storage, codes };
+        sd::write(&path, stream(&kept.storage), sd::code_stream(&kept.codes)).unwrap();
+        assert_eq!(sd::read(&path).unwrap(), kept);
+    }
+    let (a, b) = (some(0..90), some(40..200));
+    let both: Codes = sd::merged_codes(sd::code_stream(&a), sd::code_stream(&b))
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(both, some(0..200));
+    assert_eq!(both, sd::union_codes([&a, &b]));
+    // One changed byte, the offset's among them, is refused.
+    let good = std::fs::read(&path).unwrap();
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i] ^= 1;
+        std::fs::write(&path, bad).unwrap();
+        assert!(DiffFile::open(&path).is_err(), "byte {i}");
+    }
+}
+
+/// Slices made before the small codes were packed are not gone on from.
+#[test]
+fn slices_of_the_old_format_are_refused() {
+    let t = Setup::new("old");
+    drop(t.side("slices"));
+    let state = format!(r#"{{"chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[]}}"#);
+    std::fs::write(t.dir.join("slices").join("slices.json"), state).unwrap();
+    let e = StorageSlices::open(&t.dir.join("slices"), CHAIN, S).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("start over"), "{e}");
 }
 
 /// The diff of a head block, as the follower holds it.
