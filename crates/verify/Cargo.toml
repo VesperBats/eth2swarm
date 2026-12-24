@@ -7,34 +7,27 @@ description = "Verification of the eth2swarm datasets without I/O, shared by the
 publish = false
 
 [dependencies]
-# `k256`: SOC signer recovery (secp256k1, pure Rust, builds for wasm32).
+# The datasets' format: codecs and hashing, without Myotis.
+ethswarm-format = { path = "../format" }
 # No `std`: it would bring getrandom, which has no source of randomness in a wasm module
 # that imports nothing (and verifying needs none).
 alloy-primitives = { version = "1.7.3", default-features = false, features = ["k256"] }
-# The execution block types (header, body, receipts, transactions with sender recovery),
-# without `std` for the same reason; checked to build for wasm32 with no imports.
+# The execution header, without `std` for the same reason.
 alloy-consensus = { version = "2.7.0", default-features = false, features = ["k256"] }
-alloy-eips = { version = "2.7.0", default-features = false, features = ["k256"] }
 alloy-rlp = { version = "0.3.17", default-features = false }
 anyhow = "1.0.104"
 # Myotis's light-client verifier (BLS through blst), for lc1 (docs/lc1.md, owner's
 # decision 2026-12-03). Pinned to a commit of Myotis's main; bump it in a reviewed PR.
 myotis-consensus = { git = "https://github.com/VesperBats/myotis", rev = "8a28636c4a8abe4e0aa2d33744b7c94b4977d4c4" }
-# For the addr1 head record in the tool's saved state; the wasm module leaves it off.
-serde = { version = "1.0.229", default-features = false, features = ["derive"], optional = true }
-serde_json = "1.0.154"
-sha2 = "0.10.9"
-# blocks1's zstd files (blocks1/codec.rs): a pure-Rust decoder, no_std, so the wasm module
-# shares it. Decoding needs no pinning: what it decodes is checked against the header.
-ruzstd = { version = "0.9.1", default-features = false }
 
 [features]
-serde = ["dep:serde", "alloy-primitives/serde"]
+# For the addr1 head record in the tool's saved state; the wasm module leaves it off.
+serde = ["ethswarm-format/serde"]
 # Synthetic state1 bases for dependents' tests (`state1::testkit`).
 testkit = []
 
 [dev-dependencies]
 # The reference trie for state1's tests (crates/verify/src/state1/trie.rs).
 alloy-trie = "0.9.9"
-# Test fixtures in the JSON-RPC shape (`testdata/blocks1`).
-alloy = { version = "2.5.0", features = ["rpc-types"] }
+# The JSON fixtures of the state1 and postage tests.
+serde_json = "1.0.154"

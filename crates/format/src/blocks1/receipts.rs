@@ -216,7 +216,7 @@ mod tests {
         }
         assert!(
             std::fs::read(path).unwrap() == want,
-            "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-verify blocks1"
+            "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-format blocks1"
         );
     }
 

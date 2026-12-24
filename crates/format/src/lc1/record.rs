@@ -7,7 +7,7 @@
 //! | `keccak256("eth:<chain>:lc1:optimistic:<s>")` | 18 | `LightClientOptimisticUpdate`   |
 //! | `keccak256("eth:<chain>:lc1:summaries:<p>")`  | 19 | [`SummariesProof`]              |
 //! | `keccak256("eth:<chain>:lc1:bootstrap:<p>")`  | 20 | `LightClientBootstrap`          |
-//! | `keccak256("eth:<chain>:lc1:postage:<h>")`    | 31 | [`StorageProof`](super::postage::StorageProof) |
+//! | `keccak256("eth:<chain>:lc1:postage:<h>")`    | 31 | `StorageProof` (`ethswarm-verify`) |
 //! | `keccak256("eth:<chain>:lc1:fill:<h>")`       | 34 | [`Fill`](super::fill::Fill)     |
 //! | `keccak256("eth:<chain>:lc1:batches:<h>")`    | 46 | [`BatchList`](super::batches::BatchList) |
 //!
