@@ -62,7 +62,7 @@ low it buys the next, switches to it, and lets the old one expire with what it h
 Owner's decision, 2026-12-21 (`.claude/agent/postage.md`, rule 3, *Exception: the mainnet
 head batch*). The mainnet head publisher (`e2s-mainnet-head` on devcon1) stamps its records
 on one batch, `$DIR/batch-head` (on devcon1 `/data/e2s/eth2swarm-mainnet/batch-head`), which fills with each block's body and
-receipts (about 0.53 M chunks a day uncompressed, about a third with zstd since 2026-12-24,
+receipts (about 0.53 M chunks a day uncompressed, about 0.22 M expected with zstd since 2026-12-24,
 docs/mainnet-run.md) and used to need the owner to buy
 the next one in time. `head-roll.py` is a separate script, not `src/rolling.rs`: the head
 reads its batch once at start, so a new batch means a restart, and its batches are larger
