@@ -321,7 +321,8 @@ pub fn section8(
     sink(id::root(chain, level, hash), root.node.encode()?)
 }
 
-/// A record of the tree is not what the index above it says: either may be the wrong one.
+/// A record of the tree is empty, or not of the height the index above it says: either may be
+/// the wrong one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeTreeMismatch(String);
 

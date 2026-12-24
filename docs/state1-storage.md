@@ -430,7 +430,7 @@ After the version record, one round trip as for an account:
    slice stands in, and the reader asks the base for nothing), and, from each slice whose section 7 names the contract in form 1, its chunk of
    each of the contract's sections (from the newest complete one on). Rebuild the top nodes from the merged bucket, the nodes above from
    the merged groups, the root, and compare. For code: *Small codes*, whose roots are in
-   wave 1 when code is what is read, then the code record of the proven `codeHash`.
+   wave 1 when code is what is read, and the code record of the proven `codeHash`, for a code the slices do not have.
 
 Wave 2 fetches only slices in which the contract changed in form 1. A token that changes every block
 (USDT, `D` about 5) costs `D + 1` chunks a slice: about 60 for a cover of 10, beside wave

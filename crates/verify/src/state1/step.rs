@@ -43,9 +43,10 @@
 //!   bits the companion gives (its format included) may be honest under a wrong companion,
 //!   which is hashed into nothing ([`super::sread::StorageMismatch`]). So a garbled bucket
 //!   ends the step too, where for accounts it is refused alone.
-//! - In a [`CodeRead`] at a version, a record of a slice's small codes that is not what the
-//!   index above it says ([`super::codes::CodeTreeMismatch`]) may be right, and the index
-//!   wrong.
+//! - In a [`CodeRead`] at a version, a record of a slice's small codes that is empty or of
+//!   another height than the index above it says ([`super::codes::CodeTreeMismatch`]) may be
+//!   right, and the index wrong. (An index that leads to a wrong leaf of the right height is
+//!   not noticed: the code is then not in that slice, and is looked for in its record.)
 //!
 //! An ended step drops its records and refuses everything after: the caller starts again
 //! from other sources, with a new [`OpenBase`] for a [`StateRead`] that ended (its crown is a

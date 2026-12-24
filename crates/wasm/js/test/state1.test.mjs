@@ -728,7 +728,10 @@ test('versions: a changed or missing small-code record fails the read', async ()
   await whole.state.accountAt(many.address, header);
   const before = new Set(seen);
   await whole.state.codeAt(many.address, header);
-  const own = [...new Set(seen)].filter((a) => !before.has(a));
+  // Its code record is asked for beside the leaf, and is not there: the read did not need it.
+  const asked = [...new Set(seen)].filter((a) => !before.has(a));
+  const own = asked.filter((a) => chunks.has(a));
+  assert.equal(asked.length, own.length + 1);
   assert.ok(own.length >= 2, 'a root and a leaf');
   whole.state.close();
   for (const a of own) {

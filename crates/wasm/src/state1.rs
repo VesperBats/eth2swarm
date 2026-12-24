@@ -348,7 +348,8 @@ pub unsafe extern "C" fn s1v_read(
 /// Of a slot read at a version: the companion and each slice's section-7 chunk, and, once
 /// those are fed and the contract is large, the records of it they name; of one at the
 /// base, an empty list. Of a code read at a version: what the search of each slice's small
-/// codes stands at, at first their roots; at the base, an empty list.
+/// codes stands at, at first their roots, then the code record too, which need not exist; at
+/// the base, an empty list.
 #[unsafe(no_mangle)]
 pub extern "C" fn s1v_wave(h: u32) -> i32 {
     finish(with_step(h, |s| match s {
