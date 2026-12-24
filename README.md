@@ -26,12 +26,15 @@ Importer of Ethereum blocks into Ethereum Swarm.
   storage and code on Swarm, read by a light client and checked against the state root, with
   no trust in the publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md);
   `state1-build`, `state1-upload`, `state-get`); contract storage and code, written and read
-  at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`), at a
-  version planned ([docs/state1-storage.md](docs/state1-storage.md), whose status line still
-  calls the base writers "not yet"); and the versions follower `ethswarm state1-follow`, account changes
-  only ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-22: on mainnet
-  Swarm the whole base of block 26,651,700 (accounts, storage, code) and the follower's
-  account versions since are published
+  at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`); the
+  storage slices, built in the verification core, and the slot and code reads at a version, there and
+  in the browser module ([docs/state1-storage.md](docs/state1-storage.md)); and the versions
+  follower `ethswarm state1-follow`, account changes by default
+  ([docs/state1-versions.md](docs/state1-versions.md)), storage and code with
+  `--storage-slices` after `state1-storage-backfill` (run on mainnet blocks to disk only). As
+  of 2026-12-22: on mainnet Swarm the whole base of block 26,651,700 (accounts, storage,
+  code) and the follower's account versions since are published, storage
+  and code after that block not yet
   ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design:
   [docs/state-on-swarm.md](docs/state-on-swarm.md) (its status lines lag).
 - One-week explorer dataset with a block follower (on `main` since 2026-12-17, Berlin): one

@@ -5,6 +5,7 @@
 use super::disk::Disk;
 use super::follow::{Follower, Out};
 use super::rpc_source::RpcSource;
+use super::storage_slices::StorageSlices;
 use crate::sink::{Object, Saved, Sink};
 use alloy::primitives::B256;
 use anyhow::Result;
@@ -21,7 +22,7 @@ const GROUP: usize = 256;
 pub struct SinkOut {
     rt: tokio::runtime::Handle,
     sink: Sink,
-    buf: Vec<(B256, Vec<u8>)>,
+    buf: Vec<Object>,
     /// Where an export's committed length is kept, for [`crate::addr::export::ExportLog::open`]
     /// on a resume.
     export_len: std::path::PathBuf,
@@ -41,6 +42,14 @@ impl SinkOut {
 }
 
 impl SinkOut {
+    fn push(&mut self, object: Object) -> Result<()> {
+        self.buf.push(object);
+        if self.buf.len() >= GROUP {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
     /// The sink's save: an export's length kept, then what is stored released to its
     /// reader; on a Bee node every batch stamped so far (postage.md, rule 3).
     fn save(&self) -> Result<()> {
@@ -67,11 +76,14 @@ impl SinkOut {
 
 impl Out for SinkOut {
     fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
-        self.buf.push((id, record));
-        if self.buf.len() >= GROUP {
-            self.flush()?;
-        }
-        Ok(())
+        self.push(Object::Soc {
+            identifier: id,
+            payload: record,
+        })
+    }
+
+    fn put_chunk(&mut self, address: B256, wire: Vec<u8>) -> Result<()> {
+        self.push(Object::Chunk { address, wire })
     }
 
     fn put_record(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
@@ -92,12 +104,8 @@ impl Out for SinkOut {
         let sink = self.sink.clone();
         self.rt.block_on(async move {
             let mut w = sink.writer(sink.stamp(None).await?);
-            for (identifier, payload) in records {
-                w.put(Object::Soc {
-                    identifier,
-                    payload,
-                })
-                .await?;
+            for object in records {
+                w.put(object).await?;
             }
             w.finish().await
         })?;
@@ -112,11 +120,12 @@ impl Out for SinkOut {
 pub fn run(
     dir: &Path,
     copy: Disk,
+    storage: Option<StorageSlices>,
     mut src: RpcSource,
     out: &mut SinkOut,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
-    let mut f = Follower::open(dir, copy, out)?;
+    let mut f = Follower::open(dir, copy, storage, out)?;
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if !f.step(&mut src, out)? {

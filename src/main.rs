@@ -296,6 +296,44 @@ enum Command {
         #[arg(long)]
         wipe_absent: bool,
     },
+    /// Write the storage slices (docs/state1-storage.md) of the blocks from the base to the
+    /// block of a follower that has published accounts only, so that `state1-follow
+    /// --storage-slices` can publish storage from there on. Works on its own copy of the
+    /// storage database at the base block. Resumable: a run stops after --hours, and the next
+    /// one goes on; a run with a higher --to goes on from the last.
+    State1StorageBackfill {
+        /// The copy of the storage database (`state1-storage`'s), at the base block: it is
+        /// brought to block --to.
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The directory of the slices' state, for `state1-follow --storage-slices`.
+        #[arg(long)]
+        slices: std::path::PathBuf,
+        /// The base block.
+        #[arg(long)]
+        base: u64,
+        /// The block to bring the slices to: a final one, at the end the follower's.
+        #[arg(long)]
+        to: u64,
+        /// Erigon's RPC, for the block traces (our own node).
+        #[arg(long)]
+        erigon: Url,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// The directory the records are exported to.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Blocks traced at once: few, on a node that live followers read too.
+        #[arg(long, default_value_t = 4)]
+        ahead: usize,
+        /// Hours a run works before it stops (at most 8).
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
+    },
     /// Measure the storage tries of a copy of the follower's storage database for
     /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
     /// threshold, companion fill, large contracts' cuts and record counts. Changes no data
@@ -486,6 +524,10 @@ enum Command {
         /// The storage tries (`state1-storage`'s database), at the working copy's block.
         #[arg(long)]
         storage: std::path::PathBuf,
+        /// Publish contract storage and code too: the directory `state1-storage-backfill`
+        /// brought to the working copy's block, with the database it worked on as --storage.
+        #[arg(long)]
+        storage_slices: Option<std::path::PathBuf>,
         /// The storage database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
@@ -1370,6 +1412,87 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        Command::State1StorageBackfill {
+            db,
+            slices,
+            base,
+            to,
+            erigon,
+            cache_mib,
+            key,
+            out,
+            ahead,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let chain = 1;
+            std::fs::create_dir_all(&slices)?;
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
+            let erigon = chain::http_provider(erigon, rpc_timeout)?.erased();
+            // One run per directory and database (redb locks its own file, the slices theirs).
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // A full repair is a step of its own, as in state1-storage-stage.
+            if store.repaired() {
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
+            let start = std::time::Instant::now();
+            // A block that is reorganized away would stay in the only copy of the database.
+            if store.block()?.is_none_or(|n| n < to) {
+                let mut tries = 10;
+                // After a reboot Erigon may not answer, or name no final block, for a while.
+                let last = loop {
+                    let answer = erigon.get_block(alloy::eips::BlockId::finalized()).await;
+                    let why = match answer {
+                        Ok(Some(b)) => break b.header.number,
+                        Ok(None) => anyhow::anyhow!("it names none"),
+                        Err(e) => e.into(),
+                    };
+                    tries -= 1;
+                    if tries == 0 {
+                        return Err(why.context("asking Erigon for its last final block"));
+                    }
+                    println!("no final block from Erigon yet ({why:#}); asking again in a minute");
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                };
+                state1::storage_backfill::check_final(to, last)?;
+            }
+            let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
+            let meta = addr::export::ExportMeta::for_dataset("state1", chain, key.address());
+            let resume = std::fs::read_to_string(slices.join("export.len"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                // Stopped before the first save: nothing of the export counts yet.
+                .or_else(|| addr::export::unsaved(&out.join("state1")).then_some(0));
+            let log = addr::export::ExportLog::open(&out.join("state1"), &meta, resume)?;
+            let sink = sink::Sink::dir(log, key.clone());
+            let rt = tokio::runtime::Handle::current();
+            let done = tokio::task::spawn_blocking(move || {
+                let mut o = state1::follow_run::SinkOut::new(rt.clone(), sink, &slices);
+                let done = state1::storage_backfill::run(
+                    &rt,
+                    &store,
+                    &mut side,
+                    erigon,
+                    (chain, base),
+                    to,
+                    hours - start.elapsed().as_secs_f64() / 3600.0,
+                    ahead,
+                    &mut o,
+                )?;
+                println!(
+                    "storage slices up to block {}: {:?}; {} records written in this run",
+                    side.merged().0,
+                    side.stored(),
+                    o.sent
+                );
+                Ok::<_, anyhow::Error>(done)
+            })
+            .await??;
+            if !done {
+                println!("stopped after {hours} hours; run again to go on");
+            }
+        }
         Command::State1Storage {
             db,
             erigon_work,
@@ -1402,6 +1525,15 @@ async fn main() -> Result<()> {
             };
             let before = "this run ends before the check";
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // Its replay does not keep the forms, which storage slices are cut by. A finished
+            // run started again changes nothing.
+            let finished = store.block()? == Some(to) && store.meta("checked")? == Some(to);
+            anyhow::ensure!(
+                finished || store.meta("forms")?.is_none(),
+                "{} lists the contracts' forms (state1-storage-backfill or state1-follow \
+                 works on it): only those two can move it on",
+                db.display()
+            );
             // At the replay's end already, without a repair first: this run is the check's.
             let check_run = store.block()? == Some(to) && !store.repaired();
             // Only after a repair: it saves the allocator state, so the next open is quick
@@ -1596,6 +1728,7 @@ async fn main() -> Result<()> {
             erigon,
             geth,
             storage,
+            storage_slices,
             cache_mib,
             key,
             batch,
@@ -1661,7 +1794,23 @@ async fn main() -> Result<()> {
                     storage.display()
                 ),
             }
-            let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, store)?;
+            // Its forms and diffs would not follow the blocks, and storage could not be
+            // published again without a new backfill.
+            anyhow::ensure!(
+                storage_slices.is_some() || store.meta("forms")?.is_none(),
+                "the storage in {} lists the contracts' forms, as state1-storage-backfill \
+                 leaves it: --storage-slices is missing (to follow accounts only, take a copy \
+                 without them)",
+                storage.display()
+            );
+            let tries = match storage_slices {
+                Some(_) => state1::storage_tries::Tries::with_slices(store)?,
+                None => state1::storage_tries::Tries::new(store),
+            };
+            let slices = storage_slices
+                .map(|dir| state1::storage_slices::StorageSlices::open(&dir, chain, base))
+                .transpose()?;
+            let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, tries)?;
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
                 // Ctrl-C or SIGTERM (systemd's stop): a kill would cost a full repair of the
@@ -1687,7 +1836,7 @@ async fn main() -> Result<()> {
             }
             tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
-                state1::follow_run::run(&work, copy, src, &mut o, stop)
+                state1::follow_run::run(&work, copy, slices, src, &mut o, stop)
             })
             .await??;
         }

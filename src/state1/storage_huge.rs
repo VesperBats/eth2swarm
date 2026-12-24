@@ -37,7 +37,7 @@ fn nibble(k: &B256, i: usize) -> u8 {
 /// at each depth `k`, every group of keys sharing `k` nibbles must have first and last key
 /// differ at nibble `k`.
 #[derive(Default)]
-struct BranchCheck {
+pub(super) struct BranchCheck {
     prev: Option<B256>,
     /// Nibble `k` of the first key of the current group at depth `k`.
     first: [u8; DEPTHS],
@@ -45,7 +45,7 @@ struct BranchCheck {
 }
 
 impl BranchCheck {
-    fn push(&mut self, key: B256) {
+    pub(super) fn push(&mut self, key: B256) {
         let Some(prev) = self.prev else {
             for k in 0..DEPTHS {
                 self.first[k] = nibble(&key, k);
@@ -71,7 +71,7 @@ impl BranchCheck {
     }
 
     /// The first depth below `depth` with a non-branch node.
-    fn first_non_branch(mut self, depth: usize) -> Option<usize> {
+    pub(super) fn first_non_branch(mut self, depth: usize) -> Option<usize> {
         if let Some(last) = self.prev {
             for k in 0..DEPTHS {
                 self.close(k, &last);

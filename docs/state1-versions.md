@@ -44,7 +44,12 @@ it, and prices storage tries and code alongside.
   1,220 to 2,010 a month**. The spread is the base (47 to 54 M chunks), which falls either
   side of a batch depth; a sink that stamps one base on two batches would bring the upper
   end to about 590. It writes about 2.6 M chunks a day, 30 a second, which one node holds at
-  the measured 108 a second.
+  the measured 108 a second. **These figures are too low**: the base published on
+  2026-12-20 to 22 is 80.8 M chunks (mainnet-run.md), which needs depth 27, so neither the
+  567 nor the two-batch figure holds; and the writes are about 3.0 M a day or more,
+  extrapolated from 362 mainnet blocks with merges up to level 9 (state1-storage.md, *Cost*).
+  The upper figure, about 937 xBZZ per 14 days, is the one to budget from, as a lower bound.
+  No full-state figure in this document is recomputed, *Owner decisions* included.
 - **One batch for everything, 14 days** (the coordinator's model, with a new base every
   14 days): at 90 % fill accounts 173 xBZZ (depth 25), full state 692 (depth 27), as the
   coordinator estimated; at the half-full default 346 and 1,383. It keeps everything
@@ -123,8 +128,8 @@ below, this section holds:
     this rule can rebuild a slice with another `m`, so a dataset written before it starts
     anew (no head slice was published on mainnet before it). Storage slices
     (docs/state1-storage.md, section 7 and the contract sections) use section 0's
-    placement rule and `m` search; they take this rule, kind 47 included, when their
-    writer lands, and that document is changed with it.
+    placement rule and `m` search, and this rule, kind 47 included
+    (state1-storage.md, *Chunk parts*).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:
@@ -201,7 +206,7 @@ resumes from its work directory.
   tip; a node that is behind is waited for. The highest slice of levels 0 to 6 that ends at
   a head block is built from the diffs (a lower one lies inside it, and no cover reaches
   it); then the crown, the version record and, at a new beacon slot, the ready record. A
-  block whose cover is longer than a version holds (64 slices; not reached while merges
+  block whose cover is longer than a version holds (64 slices, 62 with storage; not reached while merges
   keep up) gets no version and no ready record, with a warning.
 - **Finality**: the oldest head block is written into the copy, its diff kept in a window
   of the last 64; the highest slice of level 7 and up that ends at the copy's block is
@@ -310,12 +315,13 @@ reorganized away is never named again.
 | `generation_start` | u64 | `S` |
 | `generation_bits` | u8 | 16, 18 or 20 (*Owner decisions*) |
 | `bucket_bits`, `crown_depth`, `path_depth` | u8 × 3 | as in `HeadRecord` |
-| `count` | u8 | the cover's entries, at most 64 |
+| `count` | u8 | the cover's entries, at most 64 (62 with storage) |
 | `cover` | `count` entries | newest first |
 
 A cover entry is `level` (u8), the last block's number (u64) and hash `h` (32 bytes), and
 per section the number of ranges `m` it is cut into (u32 each, five sections for the
-account trie, seven with storage): 61 or 69 bytes, so 64 entries fit one chunk.
+account trie, one more in kind 43): 61 or 65 bytes, so 64 entries fit one chunk, or 62 with
+storage.
 
 The record names no block: it describes the state `R`, and the reader takes `N` from the
 header it holds. The reader checks that the entries tile `(S, M]` exactly for some `M` at
