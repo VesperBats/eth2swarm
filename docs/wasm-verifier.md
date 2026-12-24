@@ -20,8 +20,8 @@ so the browser runs the code the tests run.
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
 | `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}`, `lc1::{record, verify, source::ChainSpec}` and `blocks1::{beacon, layout, receipts}`, `tx::{layout, lookup}`, `addr::layout` and the cover in `addr::slice` re-export the core, so their paths are unchanged; its blocks1 reader drives the core's `blocks1::read::Trusted`. |
 
-The owner decided on 2026-12-04 that this code lives here for now, and may move to Myotis
-once it has matured (app plan, decision 3).
+The owner decided on 2026-12-04 that this code lives here for now, and on 2026-12-24 that it
+moves to Myotis, except `ethswarm-format`, which stays here (app plan, *Owner decisions*, 3).
 
 ## The module
 
