@@ -29,6 +29,8 @@
 #              beacon period); 0 (default) stops after TO and a later run goes on
 #   BEE        the mainnet Bee (default the nuc's bee-mainnet, http://127.0.0.1:1633)
 #   CONCURRENCY  parallel uploads (default 8); the export fetches 8 blocks ahead
+#   BLOCKS1_CODEC  export: none or zstd, how blocks1 stores bodies and receipts from this
+#              start on; unset keeps the codec in $DIR/state (none for a new state)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -172,6 +174,7 @@ do_export() {
     --state "$DIR/state" --out "$DIR/export" --traces \
     --datasets "$sets" "${first[@]}" "${to[@]}" "${end[@]}" \
     --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 \
+    ${BLOCKS1_CODEC:+--blocks1-codec "$BLOCKS1_CODEC"} \
     > >(trap '' TERM INT; exec tee -a "$DIR/export.log") 2>&1 &
   pid=$!
   [ "$stopped" = 0 ] || kill -TERM "$pid" 2>/dev/null || true
