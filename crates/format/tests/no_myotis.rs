@@ -41,31 +41,46 @@ fn packages(lock: &str) -> Vec<Package<'_>> {
         .collect()
 }
 
-/// The packages `root` reaches through Cargo.lock (dev and optional dependencies too) that
-/// are not from crates.io.
-fn not_from_crates_io(lock: &str, root: &str) -> Vec<String> {
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+/// What this workspace's package `root` reaches through Cargo.lock (dev and optional
+/// dependencies too) that is not from crates.io, or is Myotis's or eth2swarm's by name.
+fn refused(lock: &str, root: &str) -> Vec<String> {
     let all = packages(lock);
+    // `name`, then the version and the `(source)` where the lock needs them to tell apart.
     let find = |dep: &str| {
-        let mut words = dep.split(' ');
-        let (name, version) = (words.next().unwrap(), words.next());
+        let words: Vec<&str> = dep.split(' ').collect();
+        let source = words.get(2).map(|s| s.trim_matches(['(', ')']));
         let found: Vec<usize> = (0..all.len())
-            .filter(|&i| all[i].name == name && version.is_none_or(|v| v == all[i].version))
+            .filter(|&i| {
+                let p = &all[i];
+                p.name == words[0]
+                    && words.get(1).is_none_or(|v| *v == p.version)
+                    // A git package's own source also ends in `#<commit>`.
+                    && source.is_none_or(|s| p.source.is_some_and(|q| q.starts_with(s)))
+            })
             .collect();
         assert!(!found.is_empty(), "{dep} is not in Cargo.lock");
         found
     };
+    let start = (0..all.len())
+        .find(|&i| all[i].name == root && all[i].source.is_none())
+        .expect("the root is a package of this workspace");
     let mut seen = BTreeSet::new();
-    let mut open = find(root);
-    let roots = open.clone();
+    let mut open = vec![start];
     while let Some(i) = open.pop() {
         if seen.insert(i) {
             open.extend(all[i].deps.iter().flat_map(|d| find(d)));
         }
     }
+    seen.remove(&start);
     seen.into_iter()
-        .filter(|i| !roots.contains(i))
         .map(|i| &all[i])
-        .filter(|p| p.source != Some("registry+https://github.com/rust-lang/crates.io-index"))
+        .filter(|p| {
+            p.source != Some(CRATES_IO)
+                || p.name.starts_with("myotis")
+                || p.name.starts_with("ethswarm")
+        })
         .map(|p| p.name.to_string())
         .collect()
 }
@@ -73,16 +88,13 @@ fn not_from_crates_io(lock: &str, root: &str) -> Vec<String> {
 #[test]
 fn the_format_depends_on_crates_io_only() {
     let lock = include_str!("../../../Cargo.lock");
-    assert_eq!(
-        not_from_crates_io(lock, "ethswarm-format"),
-        Vec::<String>::new()
-    );
+    assert_eq!(refused(lock, "ethswarm-format"), Vec::<String>::new());
     // The check sees Myotis where it is: the tool verifies with its light client.
-    assert!(not_from_crates_io(lock, "ethswarm").contains(&"myotis-consensus".to_string()));
+    assert!(refused(lock, "ethswarm").contains(&"myotis-consensus".to_string()));
 }
 
 #[test]
-fn a_package_from_git_or_by_path_is_found_below_another() {
+fn a_package_from_git_by_path_or_of_myotis_is_found_below_another() {
     let lock = r#"
 [[package]]
 name = "base"
@@ -92,12 +104,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "base"
+version = "0.1.0"
+source = "git+https://github.com/VesperBats/eth2swarm?rev=00#00"
+
+[[package]]
 name = "between"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
+ "base 0.1.0 (git+https://github.com/VesperBats/eth2swarm?rev=00)",
  "checkout",
- "renamed 0.1.0",
+ "myotis-core",
+ "renamed",
+ "twice 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -105,14 +125,27 @@ name = "checkout"
 version = "0.1.0"
 
 [[package]]
+name = "myotis-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
 name = "renamed"
 version = "0.1.0"
 source = "git+https://github.com/VesperBats/myotis?rev=00#00"
 
 [[package]]
-name = "renamed"
-version = "0.2.0"
+name = "twice"
+version = "0.1.0"
+source = "git+https://github.com/someone/twice?rev=00#00"
+
+[[package]]
+name = "twice"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 "#;
-    assert_eq!(not_from_crates_io(lock, "base"), ["checkout", "renamed"]);
+    assert_eq!(
+        refused(lock, "base"),
+        ["base", "checkout", "myotis-core", "renamed"]
+    );
 }
