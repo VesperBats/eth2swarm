@@ -4,7 +4,8 @@
 //! hash groups at depths 3 to 6.
 //!
 //! A bucket's entry follows from those two states alone, so every slice that ends at the
-//! same block from the same start is byte for byte the same, however it was computed:
+//! same block from the same start, its chunk counts by the same [`Search`], is byte for byte
+//! the same, however it was computed:
 //! - Its accounts at `end` do not fit one record (the base's rule): form 1, its top nodes at
 //!   `end`, and below them the records the representation at `start` does not already hold.
 //!   All of them when the bucket was a list at `start`. Otherwise a child of a written node
@@ -620,10 +621,10 @@ mod tests {
         // Each group alone fits; the count never passes 2^bits.
         assert_eq!(choose_m(&[(0, 4000), (1, 4000)], 1), 2);
         assert_eq!(choose_m(&[], 23), 1);
-        // A chunk in parts counts four records more: one more chunk is cheaper than parts,
-        // here three chunks than two of which one is in parts.
+        // A chunk in parts counts four records more: here four chunks, one of them empty,
+        // cost less than two of which one is in parts (three records and four).
         let pair = [(0u32, 2100usize), (3 << 20, 2100), (1 << 22, 3000)];
-        assert_eq!(choose_m(&pair, 23), 3);
+        assert_eq!(choose_m(&pair, 23), 4);
         // A pair that shares no chunk at any count tried: the lower bound, one chunk in parts.
         assert_eq!(choose_m(&[(0, 2100), (1, 2100)], 23), 2);
     }

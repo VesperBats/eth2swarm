@@ -583,7 +583,8 @@ fn check_root(out: &Records, root: B256, keys: &[B256], state: &State) {
 fn a_follower_from_before_the_cheapest_search_keeps_its_slices_and_goes_on_cheaper() {
     let dir = std::env::temp_dir().join(format!("state1-follow-m-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    // Two adjacent buckets, whose changes in one block do not fit one record together.
+    // Two adjacent buckets, whose changes in one block (contracts, about 110 bytes each) do
+    // not fit one record together.
     let spot = keccak256(b"spot");
     let mut next = spot;
     next.0[2] ^= 2;
@@ -609,8 +610,11 @@ fn a_follower_from_before_the_cheapest_search_keeps_its_slices_and_goes_on_cheap
         lag: 5,
         behind: 0,
     };
-    let block =
-        |i: u64| -> Changes { keys.iter().map(|k| (*k, Some(account(1000 + i)))).collect() };
+    let block = |i: u64| -> Changes {
+        keys.iter()
+            .map(|k| (*k, Some(account(3000 + 3 * i))))
+            .collect()
+    };
     let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
     // As that build: every slice by the first fit, and no such field in its file.
     f.state.cheapest_from = Some(u64::MAX);

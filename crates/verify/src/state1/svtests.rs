@@ -976,14 +976,20 @@ fn a_bad_top_of_an_older_slice_is_a_joint_refusal() {
         panic!("sections")
     };
     let mut bad = HashMap::new();
-    // Every record of the section but the first part of a chunk in parts.
-    let parts = (0..m[0]).flat_map(|i| (0..4).map(move |p| (i, p)));
-    for (i, p) in parts {
-        let chunk = id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, i, p);
-        let Ok(rec) = h.fetch(chunk) else { continue };
-        if rec[4] == versions::KIND_SLICE_MORE {
-            continue;
-        }
+    let id = |i, p| id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, i, p);
+    // Every record of the section but part 0 of a chunk in parts, whose count is after the
+    // header and the part byte.
+    let chunks = (0..m[0]).flat_map(|i| {
+        let first = h.fetch(id(i, 0)).unwrap();
+        let parts = match first[4] {
+            versions::KIND_SLICE_MORE => 1..u16::from_be_bytes([first[6], first[7]]) as u32,
+            _ => 0..1,
+        };
+        parts.map(move |p| (i, p))
+    });
+    for (i, p) in chunks {
+        let chunk = id(i, p);
+        let rec = h.fetch(chunk).unwrap();
         let of = ChunkOf::Contract {
             b: 4,
             t: 0,
