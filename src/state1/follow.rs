@@ -39,7 +39,7 @@ use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
-use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::slice::{self, Search};
 use ethswarm_verify::state1::storage::StorageVersion;
 use ethswarm_verify::state1::versions::{self, CoverEntry, Ready, Version};
 use serde::{Deserialize, Serialize};
@@ -182,6 +182,21 @@ pub struct FollowState {
     /// that changes nothing has the same root, and gets these bytes.
     #[serde(default)]
     pub finalized_version: Option<(B256, Vec<u8>)>,
+    /// The first block whose slices take their chunk counts by [`Search::Cheapest`]. Those
+    /// that end before it keep [`Search::FirstFit`]: the build that ran here before may have
+    /// stored them, whole or in part, and a rebuilt slice must be the same bytes. `None` in
+    /// the file of such a build, set when it is opened ([`cheapest_from`]).
+    #[serde(default)]
+    pub cheapest_from: Option<u64>,
+}
+
+/// The first block no build that wrote `state`, its copy at block `n`, can have sent a slice
+/// for: it kept the version or the slice of every head block it added, and may have been
+/// stopped while it sent the next one's.
+fn cheapest_from(state: &FollowState, n: u64) -> u64 {
+    let versions = state.versions.keys().map(|(b, _)| *b);
+    let stored = state.stored.keys().map(|(_, last)| *last);
+    versions.chain(stored).fold(n, u64::max) + 2
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -247,15 +262,20 @@ impl<C: WorkCopy> Follower<C> {
     ) -> Result<Self> {
         std::fs::create_dir_all(dir.join("diffs"))?;
         std::fs::create_dir_all(dir.join("sidecars"))?;
-        let state: FollowState = match std::fs::read(dir.join("follow.json")) {
+        let mut state: FollowState = match std::fs::read(dir.join("follow.json")) {
             Ok(b) => serde_json::from_slice(&b).context("reading follow.json")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FollowState {
                 merged: copy.base(),
+                cheapest_from: Some(0),
                 ..Default::default()
             },
             Err(e) => return Err(e.into()),
         };
         let (n, _) = copy.block();
+        let undecided = state.cheapest_from.is_none();
+        if undecided {
+            state.cheapest_from = Some(cheapest_from(&state, n));
+        }
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
         for b in low + 1..=n {
@@ -278,6 +298,10 @@ impl<C: WorkCopy> Follower<C> {
             "follow.json has merges up to {}, the copy is at {n}",
             f.state.merged
         );
+        // On disk before the first slice is sent: a later start must not move the block.
+        if undecided {
+            f.save()?;
+        }
         if f.state.merged < n {
             f.merge(out)?;
         }
@@ -342,6 +366,14 @@ impl<C: WorkCopy> Follower<C> {
             }
         }
         Ok(())
+    }
+
+    /// How the chunk counts of a slice that ends at block `last` are searched.
+    fn search(&self, last: u64) -> Search {
+        match self.state.cheapest_from {
+            Some(from) if last >= from => Search::Cheapest,
+            _ => Search::FirstFit,
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -467,7 +499,7 @@ impl<C: WorkCopy> Follower<C> {
             let len = 1u64 << level;
             let range = self.diffs_from(n - len + 1)?;
             let (bc, hc) = range_changes(&range);
-            let built = slice::build(chain, cut, level, &h.hash, &bc, &hc)?;
+            let built = slice::build(chain, cut, level, &h.hash, self.search(n), &bc, &hc)?;
             for (id, rec) in built.records {
                 out.put(id, rec)?;
             }
@@ -741,6 +773,7 @@ impl<C: WorkCopy> Follower<C> {
                     cut,
                     level,
                     &hash,
+                    self.search(n),
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, copy))),
                     &hashes,
                     &mut |id, rec| out.put(id, rec),

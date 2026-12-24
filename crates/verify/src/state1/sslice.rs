@@ -20,7 +20,7 @@
 //!   its sections, by the account sections' rules.
 
 use super::records::{Cut, MAX_RECORD};
-use super::slice::choose_m_in;
+use super::slice::{Search, choose_m_in};
 use super::sproof::slot_leaf;
 use super::storage::{
     ChildChange, ChunkOf, ContractChange, MAX_INLINE_CHANGES, Place, STORAGE_CHUNK_ROOM,
@@ -455,7 +455,7 @@ fn pack(
     sink: &mut dyn FnMut(u32, u32, Vec<u8>) -> Result<()>,
 ) -> Result<u32> {
     let sizes: Vec<(u32, usize)> = groups.iter().map(|(g, b)| (*g, b.len())).collect();
-    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM);
+    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM, Search::Cheapest);
     let mut groups = groups.into_iter().peekable();
     for i in 0..m {
         let mut mine = Vec::new();
@@ -650,7 +650,7 @@ pub fn section7(of: SliceOf, entries: &mut Entries, sink: &mut Sink) -> Result<u
         sizes.push((prefix, group(cut, prefix, list)?.0.len()));
         Ok(())
     })?;
-    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM);
+    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM, Search::Cheapest);
     let mut at = 0u32;
     let mut seen = 0usize;
     let mut chunk: Vec<Vec<u8>> = Vec::new();

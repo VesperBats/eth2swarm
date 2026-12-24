@@ -889,7 +889,7 @@ fn a_list_below_the_cut_that_overflows_is_written_with_all_its_children() {
 /// sections': the number is part of the format.
 #[test]
 fn the_storage_chunk_count_is_pinned() {
-    use super::super::slice::{choose_m, choose_m_in};
+    use super::super::slice::{Search, choose_m, choose_m_in};
     use super::super::storage::STORAGE_CHUNK_ROOM;
     let groups: Vec<(u32, usize)> = (0..2).map(|i| (i << 22, 4091)).collect();
     assert_eq!(STORAGE_CHUNK_ROOM, 4090);
@@ -897,7 +897,10 @@ fn the_storage_chunk_count_is_pinned() {
     // 4,091 bytes are one record there, a byte too many here.
     let one = [(0u32, 2045usize), (1 << 22, 2046)];
     assert_eq!(choose_m(&one, 23), 1);
-    assert_eq!(choose_m_in(&one, 23, STORAGE_CHUNK_ROOM), 2);
+    assert_eq!(
+        choose_m_in(&one, 23, STORAGE_CHUNK_ROOM, Search::Cheapest),
+        2
+    );
 }
 
 /// A section-7 entry that names another chunk count: the contract's honest chunk does not
@@ -973,17 +976,21 @@ fn a_bad_top_of_an_older_slice_is_a_joint_refusal() {
         panic!("sections")
     };
     let mut bad = HashMap::new();
-    for i in 0..m[0] {
-        let chunk = id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, i, 0);
+    // Every record of the section but the first part of a chunk in parts.
+    let parts = (0..m[0]).flat_map(|i| (0..4).map(move |p| (i, p)));
+    for (i, p) in parts {
+        let chunk = id::contract_section_part(CHAIN, 0, &hash(S + 1), &A, 0, i, p);
+        let Ok(rec) = h.fetch(chunk) else { continue };
+        if rec[4] == versions::KIND_SLICE_MORE {
+            continue;
+        }
         let of = ChunkOf::Contract {
             b: 4,
             t: 0,
             i,
             m: m[0],
         };
-        let StorageChunk::Buckets(mut groups) =
-            StorageChunk::decode(&h.fetch(chunk).unwrap(), of).unwrap()
-        else {
+        let StorageChunk::Buckets(mut groups) = StorageChunk::decode(&rec, of).unwrap() else {
             panic!("buckets")
         };
         for g in &mut groups {

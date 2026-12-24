@@ -575,3 +575,80 @@ fn check_root(out: &Records, root: B256, keys: &[B256], state: &State) {
         assert_eq!(v.account(k, &mut fetch).unwrap().as_ref(), state.get(k));
     }
 }
+
+/// A follower started over the directory of a build from before [`Search::Cheapest`]: the
+/// head slices it sends again, and the one that build was sending when it stopped, are the
+/// same bytes ([`Records`] refuses others); the slices after them take the cheaper counts.
+#[test]
+fn a_follower_from_before_the_cheapest_search_keeps_its_slices_and_goes_on_cheaper() {
+    let dir = std::env::temp_dir().join(format!("state1-follow-m-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Two adjacent buckets, whose changes in one block do not fit one record together.
+    let spot = keccak256(b"spot");
+    let mut next = spot;
+    next.0[2] ^= 2;
+    let keys: Vec<B256> = [keys_under(&spot, 23, 25, 1), keys_under(&next, 23, 25, 2)].concat();
+    let accounts: State = keys.iter().map(|k| (*k, account(1))).collect();
+    let prefixes: BTreeSet<u32> = accounts.keys().map(prefix_of).collect();
+    assert_eq!(prefixes.len(), 2);
+    let at_base = Header {
+        number: S,
+        hash: hash(S),
+        parent: B256::ZERO,
+        state_root: B256::ZERO,
+        slot: S,
+    };
+    let copy = fixture_copy(&at_base, &accounts, &[]);
+    let base: Vec<Entry> = accounts.clone().into_iter().collect();
+    let synthetic = testkit::mainnet(CHAIN, S, hash(S), &base, &[], &[]);
+    let mut out = Records(synthetic.records.into_iter().collect());
+    let mut chain = Chain {
+        blocks: vec![],
+        base: accounts,
+        prefixes,
+        lag: 5,
+        behind: 0,
+    };
+    let block =
+        |i: u64| -> Changes { keys.iter().map(|k| (*k, Some(account(1000 + i)))).collect() };
+    let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
+    // As that build: every slice by the first fit, and no such field in its file.
+    f.state.cheapest_from = Some(u64::MAX);
+    for i in 0..20 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    let old = f.tip().0;
+    assert_eq!(old, S + 20);
+    let first_fit = f.state.stored[&(0, old - 1)].m[0];
+    let path = dir.join("follow.json");
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file.as_object_mut().unwrap().remove("cheapest_from");
+    // Stopped while it sent the slice of the next block: sent, but not in its file.
+    chain.push(block(20), "");
+    run(&mut f, &mut chain, &mut out);
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+    let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+    assert_eq!(f.state.cheapest_from, Some(old + 2));
+    for i in 21..90 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    // A second start keeps the block.
+    let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+    assert_eq!(f.state.cheapest_from, Some(old + 2));
+    run(&mut f, &mut chain, &mut out);
+    let last = f.tip().0;
+    let level0 = (last - 1..=last).find(|n| n % 2 == 1).unwrap();
+    let cheapest = f.state.stored[&(0, level0)].m[0];
+    assert!(
+        cheapest < first_fit,
+        "{cheapest} chunks, before {first_fit}"
+    );
+    for n in S + 1..=last {
+        check(&out, &chain, n, &keys[20..30]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

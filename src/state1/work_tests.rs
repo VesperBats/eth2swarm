@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, group_ref, ref_bytes};
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
-use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::slice::{self, Search};
 use ethswarm_verify::state1::testkit::{self, Upper, filler, keys_under, upper};
 use ethswarm_verify::state1::versions::{self, CoverEntry, Version};
 use ethswarm_verify::state1::vread::OpenVersion;
@@ -218,7 +218,16 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                 .filter(|d| d.number > n - len && d.number <= n)
                 .collect();
             let (bc, hc) = range_changes(&range);
-            let built = slice::build(CHAIN, Cut::Mainnet, level, &hash(n), &bc, &hc).unwrap();
+            let built = slice::build(
+                CHAIN,
+                Cut::Mainnet,
+                level,
+                &hash(n),
+                Search::Cheapest,
+                &bc,
+                &hc,
+            )
+            .unwrap();
             // The same slice merged from its halves' sidecars and the state at n, streamed,
             // and its own sidecar: byte for byte what the blocks give.
             let side = |l: u8, last: u64| sides.join(format!("{l}-{last}"));
@@ -240,6 +249,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                     Cut::Mainnet,
                     level,
                     &hash(n),
+                    Search::Cheapest,
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, &end))),
                     &hashes,
                     &mut |id, rec| {
