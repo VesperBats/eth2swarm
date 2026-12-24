@@ -61,6 +61,9 @@ struct History {
     slices: BTreeMap<(u8, u64), Built>,
     /// The trie above the buckets of each state, computed once.
     uppers: Vec<Upper>,
+    /// Level-0 slices of odd blocks write every node of a split bucket: more than they need,
+    /// as the rule before issue 228 did for a subtree below a split extension.
+    whole_nodes: bool,
 }
 
 impl History {
@@ -98,6 +101,7 @@ impl History {
             records,
             slices: BTreeMap::new(),
             uppers: vec![],
+            whole_nodes: false,
         };
         h.uppers = (0..h.states.len()).map(|n| h.compute_upper(n)).collect();
         assert_eq!(h.upper(0).root, h.base.root, "the base's root");
@@ -153,13 +157,18 @@ impl History {
         );
         if !self.slices.contains_key(&(level, last)) {
             let (a, b) = (self.buckets(first), self.buckets(end));
+            let whole = self.whole_nodes && level == 0 && !last.is_multiple_of(2);
             let changes: Vec<BucketChange> = a
                 .into_iter()
                 .zip(b)
                 .filter(|((_, x), (_, y))| x != y)
                 .map(|((p, start), (_, end))| BucketChange {
                     prefix: p,
-                    start,
+                    // No accounts at the start: a list, so all that is split now is written.
+                    start: match whole && !slice::bucket_fits(&end) {
+                        true => vec![],
+                        false => start,
+                    },
                     end,
                 })
                 .collect();
@@ -356,7 +365,11 @@ fn run(cut: Cut, states: Vec<State>) -> History {
 }
 
 fn run_at(cut: Cut, s: u64, states: Vec<State>) -> History {
-    let mut h = History::at(cut, s, states);
+    run_on(History::at(cut, s, states))
+}
+
+fn run_on(mut h: History) -> History {
+    let s = h.s;
     let n_max = s + h.states.len() as u64 - 1;
     // The base block's own version: an empty cover.
     let root = h.version(s, &[]);
@@ -608,6 +621,86 @@ fn an_empty_half_of_a_split_bucket_fills_up() {
     );
     let s2 = with(&s1, &[(second[4], Some(account(3001))), (first[8], None)]);
     run(Cut::Mainnet, vec![s0, s1, s2]);
+}
+
+/// Issue 228: a key that comes and goes above a large subtree splits and joins the extension
+/// over it. The subtree is the same node at the same path, so a slice writes the nodes on
+/// the key's path and nothing below them.
+#[test]
+fn a_split_extension_does_not_rewrite_what_lies_below_it() {
+    // 300 accounts below one extension of 4 nibbles (depth 6 to 10) under a top node, and a
+    // key that parts from them at nibble 8.
+    let at = keccak256(b"below an extension");
+    let ground = keys_under(&at, 40, 300, 1);
+    let mut near = at;
+    near.0[4] ^= 0x80;
+    let toggled = keys_under(&near, 40, 1, 2)[0];
+    let s0: State = ground
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    let on = with(&s0, &[(toggled, Some(account(4000)))]);
+    // Below the split while it lasts: the new parents' nodes are written, the rest is not.
+    let on_changed = with(&on, &[(ground[7], Some(account(4001)))]);
+    let off_changed = with(&s0, &[(ground[7], Some(account(4001)))]);
+    let states = vec![
+        s0.clone(),
+        on.clone(),
+        s0.clone(),
+        on,
+        on_changed,
+        off_changed,
+        s0,
+    ];
+    let h = run(Cut::Mainnet, states);
+    let below = |last: u64| {
+        h.slices[&(0, last)]
+            .records
+            .iter()
+            .filter(|(_, r)| r[4] == versions::KIND_SLICE_NODE)
+            .count()
+    };
+    let base = h
+        .base
+        .records
+        .values()
+        .filter(|r| r[4] == super::records::KIND_NODE)
+        .count();
+    assert!(base > 16, "{base} records below the top");
+    let counts: Vec<usize> = (S + 1..=S + 6).map(below).collect();
+    assert_eq!(counts, [3, 0, 3, 4, 0, 2], "of {base} in the base");
+}
+
+/// Random changes to a split bucket of clustered keys, whose extensions split and join at
+/// every depth: every state reads through every tiling, also where some slices of a cover
+/// hold more nodes than they need.
+#[test]
+fn a_bucket_of_clustered_keys_reads_through_every_tiling() {
+    for seed in 0..3u64 {
+        let pool = testkit::clustered_keys(seed, 130);
+        let mut states: Vec<State> = vec![
+            pool[..110]
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, account(i as u64)))
+                .collect(),
+        ];
+        for n in 0..6u64 {
+            let mut s = states.last().unwrap().clone();
+            for j in 0..1 + n % 3 {
+                let r = keccak256([seed, n, j].map(u64::to_be_bytes).concat());
+                let k = pool[r[0] as usize % pool.len()];
+                if r[2] % 4 == 0 || s.remove(&k).is_none() {
+                    s.insert(k, account(500 + n));
+                }
+            }
+            states.push(s);
+        }
+        let mut h = History::new(Cut::Flat, states);
+        h.whole_nodes = seed > 0;
+        run_on(h);
+    }
 }
 
 #[test]

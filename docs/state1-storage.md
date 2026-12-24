@@ -293,7 +293,9 @@ bucket, one entry per contract that changed, sorted by account key:
   prefix), section `t` from 1 to `D` its hash groups (group key the parent's
   `4(t − 1)`-bit position). These follow the account sections' forms and rules, with slot
   entries for accounts and no crown, in kind-44 records (`part` 1) and kind-45 records below
-  the cut. `complete` is set in the slice of a re-cut: every bucket complete and every group
+  the cut, where a node the contract held before at the same path is not written again,
+  whatever changed above it (state1-versions.md, *Below the cut*). `complete` is set in the
+  slice of a re-cut: every bucket complete and every group
   of the trie, so no older slice or base record of it is needed. A bucket without a slot
   and a node that is not there have no group: absent from a complete contract means empty.
   A slice is complete when the contract's form or `b` differs between its two ends, whatever

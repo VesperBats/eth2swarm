@@ -20,7 +20,7 @@
 //!   its sections, by the account sections' rules.
 
 use super::records::{Cut, MAX_RECORD};
-use super::slice::choose_m_in;
+use super::slice::{AtStart, StartNode, choose_m_in, held_at_start};
 use super::sproof::slot_leaf;
 use super::storage::{
     ChildChange, ChunkOf, ContractChange, MAX_INLINE_CHANGES, Place, STORAGE_CHUNK_ROOM,
@@ -181,8 +181,12 @@ fn bucket_entry(
             nodes.push((vec![], 0));
             continue;
         };
-        let start_rlp = match start {
-            Some(s) => subtree_rlp(&leaves(under(s, &path)), path.len())?,
+        // A top is held in node form however little lies below it.
+        let from = match start {
+            Some(s) => subtree_rlp(&leaves(under(s, &path)), path.len())?.map(|rlp| StartNode {
+                path: path.clone(),
+                rlp,
+            }),
             None => None,
         };
         let mask = children(
@@ -190,7 +194,7 @@ fn bucket_entry(
             &rlp,
             end,
             start.unwrap_or_default(),
-            start_rlp.as_deref(),
+            from.as_ref(),
             &mut below,
         )?;
         nodes.push((rlp, mask));
@@ -219,24 +223,31 @@ fn child_steps(node: &[u8]) -> Result<Vec<(Vec<u8>, B256, u8)>> {
 }
 
 /// The records below the node at `path` (RLP `rlp`, slots `end`) that the slice writes, and
-/// the mask of its children it writes one of: `super::slice`'s rule. `start_rlp` is the node
-/// at `path` as the representation at the start holds it in node form.
+/// the mask of its children it writes one of: `super::slice`'s rule. `from` is where the
+/// start's nodes at and below `path` are reached from ([`AtStart::Other`]).
 fn children(
     path: &[u8],
     rlp: &[u8],
     end: &[Slot],
     start: &[Slot],
-    start_rlp: Option<&[u8]>,
+    from: Option<&StartNode>,
     out: &mut Below,
 ) -> Result<u16> {
-    let at_start = start_rlp.map(child_steps).transpose()?.unwrap_or_default();
+    let node_at = |p: &[u8]| {
+        let slots = under(start, p);
+        if slots.is_empty() || node_fits(p.len(), slots) {
+            return Ok(None);
+        }
+        subtree_rlp(&leaves(slots), p.len())
+    };
     let mut mask = 0u16;
     for (step, h, bit) in child_steps(rlp)? {
-        if at_start.iter().any(|(p, r, _)| *p == step && *r == h) {
-            continue;
-        }
-        mask |= 1 << bit;
         let child = [path, &step[..]].concat();
+        let AtStart::Other(below) = held_at_start(from, &child, &NodeRef::Hash(h), &node_at)?
+        else {
+            continue;
+        };
+        mask |= 1 << bit;
         let end_under = under(end, &child);
         ensure!(
             !end_under.is_empty(),
@@ -250,17 +261,7 @@ fn children(
                 keccak256(&rlp) == h,
                 "state1: a storage trie and its slots differ"
             );
-            // The child had a node record at the start if its parent did, it was a child
-            // there, and its slots there did not fit a leaf record.
-            let start_under = under(start, &child);
-            let had =
-                at_start.iter().any(|(p, _, _)| *p == step) && !node_fits(child.len(), start_under);
-            let start_rlp = if had {
-                subtree_rlp(&leaves(start_under), child.len())?
-            } else {
-                None
-            };
-            let m = children(&child, &rlp, end_under, start, start_rlp.as_deref(), out)?;
+            let m = children(&child, &rlp, end_under, start, below.as_ref(), out)?;
             StorageSliceNodeBody::Node(rlp, m)
         };
         out.push(StorageSliceNode { path: child, body });
@@ -834,4 +835,57 @@ pub(super) fn complete_for_tests(
         buckets.push((q, entry, below));
     }
     Ok((buckets, complete(slots, b)?.hashes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// As `super::slice`'s test of the same name, for slots: some of them deep enough, or
+    /// small enough, to be embedded in their parent.
+    #[test]
+    fn a_split_bucket_writes_only_the_nodes_the_start_does_not_hold() {
+        let nodes = |below: Below| -> BTreeSet<(Vec<u8>, B256)> {
+            below
+                .into_iter()
+                .map(|n| {
+                    let body = match n.body {
+                        StorageSliceNodeBody::Slots(s) => format!("{s:?}"),
+                        StorageSliceNodeBody::Node(n, _) => format!("{n:?}"),
+                    };
+                    (n.path, keccak256(body))
+                })
+                .collect()
+        };
+        let list =
+            |s: &BTreeMap<B256, U256>| -> Vec<Slot> { s.iter().map(|(k, v)| (*k, *v)).collect() };
+        for seed in 0..12u64 {
+            let pool = crate::state1::testkit::clustered_keys(seed, 500);
+            let mut state: BTreeMap<B256, U256> =
+                pool[..420].iter().map(|k| (*k, U256::ONE)).collect();
+            let complete = |s: &[Slot]| nodes(bucket_entry(0, 0, None, s).unwrap().1);
+            let mut held = complete(&list(&state));
+            for n in 0..12u64 {
+                let before = state.clone();
+                for j in 0..1 + n % 3 {
+                    let r = keccak256([seed, n, j].map(u64::to_be_bytes).concat());
+                    let k = pool[u16::from_be_bytes([r[0], r[1]]) as usize % pool.len()];
+                    if r[2] % 4 == 0 || state.remove(&k).is_none() {
+                        state.insert(k, U256::from(100 + n));
+                    }
+                }
+                let (start, end) = (list(&before), list(&state));
+                assert!(!storage_bucket_fits(&start) && !storage_bucket_fits(&end));
+                let below = bucket_entry(0, 0, Some((&start, &[])), &end).unwrap().1;
+                let all = complete(&end);
+                assert_eq!(
+                    nodes(below),
+                    all.difference(&held).cloned().collect(),
+                    "seed {seed}, change {n}"
+                );
+                held = all;
+            }
+        }
+    }
 }

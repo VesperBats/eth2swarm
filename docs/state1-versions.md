@@ -156,15 +156,17 @@ below, this section holds:
   same accounts fit both or neither) or form 1 (the node's RLP and the mask of its children
   this slice holds). A slice writes the records below a top that the bucket's
   representation before it does not already hold: all of them when the bucket was a list
-  before. Otherwise, going down from the tops, a child of a written node is skipped only
-  when that node's own node before the slice (at the same path, held in node form) named
-  the child by the same step and reference; below a node written with no node at its path
-  before, everything is written, even a subtree held before at the same paths through
-  another parent. A node whose shape changed (a branch collapsed, an extension split) has a
-  new reference, so it is simply written again, and so is what lies below it when its path
-  is new: one account that splits or joins an extension above a split subtree rewrites
-  that subtree. Extensions below depth 6 are rare in the account trie, so the rule is kept
-  simple.
+  before. Otherwise, going down from the tops, a child of a written node is skipped when
+  that representation holds a record of the same node (the same reference) at the same
+  path, whatever the nodes above it were. Whether it does is found by following the nodes
+  before the slice from their top down to that path, as a reader follows an older source.
+  So a node is written only where it changed: one account that splits or joins an extension
+  above a split subtree costs the nodes on its own path, not the subtree.
+  - **The rule before** (issue 228) skipped a child only when the node at its parent's own
+    path before the slice named it by the same step, so such an account had the whole
+    subtree written again, at every block if it came and went. Slices written by that rule
+    hold more records than needed and read the same: one cover may name slices of both, and
+    the reader did not change.
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the

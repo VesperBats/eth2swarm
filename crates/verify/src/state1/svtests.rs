@@ -11,12 +11,12 @@ use super::super::sslice::{
 };
 use super::super::step::{Need, SlotRead, read_over};
 use super::super::storage::{
-    Companion, Contract, ContractChange, Place, SBody, Section7Body, Slot, StorageBucket,
-    StorageBucketEntry, StorageChunk, StorageNode, StoragePath, StorageSliceNodeBody,
-    StorageVersion, id, key_prefix, slot_entries_len, storage_bucket_group_bytes,
-    storage_chunk_record, top_depth,
+    Companion, Contract, ContractChange, KIND_STORAGE_NODE, KIND_STORAGE_SLICE_NODE, Place, SBody,
+    Section7Body, Slot, StorageBucket, StorageBucketEntry, StorageChunk, StorageNode, StoragePath,
+    StorageSliceNodeBody, StorageVersion, id, key_prefix, slot_entries_len,
+    storage_bucket_group_bytes, storage_chunk_record, top_depth,
 };
-use super::super::testkit::{keys_under, small_storage};
+use super::super::testkit::{self, keys_under, small_storage};
 use super::super::trie::streamed_root;
 use super::super::versions::{self, CoverEntry, Version};
 use super::super::vread::OpenVersion;
@@ -633,6 +633,139 @@ fn an_overfull_bucket_is_split_and_joined_again() {
     // Refused by the stale node itself, not for want of a record.
     let what = "is not the node its parent names";
     assert!(said.iter().any(|e| e.contains(what)), "{said:?}");
+}
+
+/// Issue 228, as `vtests` has it for accounts: one slot that comes and goes above a large
+/// subtree splits and joins the extension over it. The contract picks its slots, and with
+/// all of them below two nibbles its trie has no branch near the root, so it is cut at 0
+/// bits whatever its size.
+#[test]
+fn a_split_extension_does_not_rewrite_the_slots_below_it() {
+    let ground = keys_under(&B256::ZERO, 8, 800, 1);
+    let toggled = keys_under(&B256::repeat_byte(0x10), 8, 1, 2)[0];
+    let off: Slots = ground
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, U256::from(i + 1)))
+        .collect();
+    let on = with(off.clone(), |s| {
+        s.insert(toggled, U256::from(1u64));
+    });
+    let edit = |s: &Slots| {
+        with(s.clone(), |s| {
+            s.insert(ground[7], U256::from(77_777u64));
+        })
+    };
+    let states = [
+        off.clone(),
+        on.clone(),
+        off.clone(),
+        on.clone(),
+        edit(&on),
+        edit(&off),
+        off,
+    ];
+    let mut h = History::new(
+        Cut::Mainnet,
+        one(A, states.map(|s| (Form::Large(0), s)).to_vec()),
+    );
+    for (n, levels) in [
+        (1, &[0u8][..]),
+        (2, &[0, 0]),
+        (3, &[0, 1]),
+        (4, &[0, 0, 0, 0]),
+        (4, &[2]),
+        (5, &[0, 1, 1]),
+        (6, &[0, 0, 0, 0, 0, 0]),
+        (6, &[1, 2]),
+    ] {
+        let v = h.version(S + n, levels);
+        let slots = h.states[n as usize][&A].1.clone();
+        let acc = account(&slots);
+        for k in ground.iter().step_by(37).chain([&ground[7], &toggled]) {
+            let got = v
+                .slot_by_key(&A, &acc, k, &mut |id| h.fetch(id))
+                .unwrap_or_else(|e| panic!("block {n}, cover {levels:?}: {e:#}"));
+            assert_eq!(got, slots.get(k).copied().unwrap_or_default());
+        }
+    }
+    let base = h
+        .records
+        .values()
+        .filter(|r| r[4] == KIND_STORAGE_NODE)
+        .count();
+    assert!(base > 16, "{base} records below the root");
+    let counts: Vec<usize> = (1..=6).map(|n| nodes_in_slice(&mut h, n)).collect();
+    assert_eq!(counts, [2, 0, 2, 3, 0, 2], "of {base} in the base");
+}
+
+/// Random changes to a split bucket of clustered keys, as `vtests` has it for accounts.
+#[test]
+fn a_bucket_of_clustered_slots_reads_at_every_cover() {
+    for seed in 0..4u64 {
+        let pool = testkit::clustered_keys(seed, 500);
+        let mut states: Vec<Slots> = vec![
+            pool[..420]
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, U256::from(i % 200 + 1)))
+                .collect(),
+        ];
+        for n in 0..4u64 {
+            let mut s = states.last().unwrap().clone();
+            for j in 0..1 + n % 3 {
+                let r = keccak256([seed, n, j].map(u64::to_be_bytes).concat());
+                let k = pool[u16::from_be_bytes([r[0], r[1]]) as usize % pool.len()];
+                if r[2] % 4 == 0 || s.remove(&k).is_none() {
+                    s.insert(k, U256::from(1000 + n));
+                }
+            }
+            states.push(s);
+        }
+        let mut h = History::new(
+            Cut::Mainnet,
+            one(
+                A,
+                states.iter().map(|s| (Form::Large(0), s.clone())).collect(),
+            ),
+        );
+        for (n, levels) in [
+            (1, &[0u8][..]),
+            (2, &[0, 0]),
+            (2, &[1]),
+            (3, &[0, 1]),
+            (4, &[0, 0, 0, 0]),
+            (4, &[1, 1]),
+            (4, &[2]),
+        ] {
+            let v = h.version(S + n, levels);
+            let slots = &h.states[n as usize][&A].1;
+            let acc = account(slots);
+            for (i, k) in pool.iter().enumerate() {
+                let changes = states.windows(2).any(|w| w[0].get(k) != w[1].get(k));
+                if i % 16 != 0 && !changes {
+                    continue;
+                }
+                let got = v
+                    .slot_by_key(&A, &acc, k, &mut |id| h.fetch(id))
+                    .unwrap_or_else(|e| {
+                        panic!("seed {seed}, block {n}, cover {levels:?}, {k}: {e:#}")
+                    });
+                assert_eq!(got, slots.get(k).copied().unwrap_or_default());
+            }
+        }
+    }
+}
+
+/// The records below the cut that block `S + n`'s own slice writes.
+fn nodes_in_slice(h: &mut History, n: u64) -> usize {
+    let before = std::mem::take(&mut h.records);
+    h.slices.remove(&(0, S + n));
+    h.slice(0, S + n);
+    let mine = std::mem::replace(&mut h.records, before);
+    mine.values()
+        .filter(|r| r[4] == KIND_STORAGE_SLICE_NODE)
+        .count()
 }
 
 #[test]
