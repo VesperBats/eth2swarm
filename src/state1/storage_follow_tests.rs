@@ -548,7 +548,8 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
 }
 
 /// Issue 228: a directory from before the rule for unchanged subtrees keeps the old one for
-/// every block whose slices may be sent, and says so once; a new one never uses it.
+/// every block whose slices may be sent, and says so once; a new one keeps it for its first
+/// block only.
 #[test]
 fn an_older_directory_keeps_the_old_rule_for_the_blocks_it_sent() {
     fn json(p: std::path::PathBuf) -> serde_json::Value {
@@ -561,7 +562,7 @@ fn an_older_directory_keeps_the_old_rule_for_the_blocks_it_sent() {
     t.run(&mut f);
     let files = [dir.join("follow.json"), t.dir.join("slices/slices.json")];
     let old_to = || files.clone().map(|p| json(p)["old_to"].as_u64());
-    assert_eq!(old_to(), [Some(S), Some(S)]);
+    assert_eq!(old_to(), [Some(S + 1), Some(S + 1)]);
     let (tip, merged) = (f.tip().0, f.copy.block.0);
     assert!(tip > merged + 1);
     drop(f.storage);

@@ -99,7 +99,8 @@ impl StorageSlices {
                 merged: base,
                 hash: None,
                 slices: vec![],
-                old_to: Some(base),
+                // A build from before the rule may have stopped before its first save.
+                old_to: Some(base + 1),
             },
             Err(e) => return Err(e.into()),
         };
@@ -181,7 +182,8 @@ impl StorageSlices {
 
     /// The slice of `level` that ends at block `last` (`hash`), from its blocks' diffs: the
     /// finalized ones here, and `head`, the blocks above them, oldest first. `end` is the
-    /// storage at `last`, `reuse` the rule for the records it leaves out. Returns its section 7's chunk count.
+    /// storage at `last`, `reuse` the rule for the records it leaves out. Returns its section
+    /// 7's chunk count.
     #[allow(clippy::too_many_arguments)]
     pub fn slice(
         &self,
@@ -210,9 +212,9 @@ impl StorageSlices {
         self.build(cut, level, hash, sd::stream(&diff), end, reuse, sink)
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Writes one slice's contract sections and section 7. The entries of section 7, which
     /// is written last and reads them twice, wait in a file.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &self,
         cut: Cut,

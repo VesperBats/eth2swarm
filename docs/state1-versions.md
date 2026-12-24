@@ -170,7 +170,9 @@ below, this section holds:
     the reader did not change. A follower or a backfill whose directory is from before the
     rule keeps the old one for the blocks it may have sent, up to one past the last it
     recorded, so that a resume sends the same bytes again (`old_to` in `follow.json` and
-    `slices.json`).
+    `slices.json`; a new directory keeps it for the first block after the base). A new
+    directory for blocks already uploaded by the old rule under the same key cannot know
+    that: there the old directory is resumed, or the key is a new one.
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the

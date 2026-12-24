@@ -101,6 +101,7 @@ struct History {
     records: HashMap<B256, Vec<u8>>,
     /// Each built slice's section 7: its `m` and entries.
     slices: BTreeMap<(u8, u64), (u32, Vec<sslice::Entry>)>,
+    reuse: Reuse,
 }
 
 impl History {
@@ -110,6 +111,7 @@ impl History {
             states,
             records: HashMap::new(),
             slices: BTreeMap::new(),
+            reuse: Reuse::SamePath,
         };
         h.base();
         h
@@ -220,7 +222,7 @@ impl History {
             cut: self.cut,
             level,
             hash: &h,
-            reuse: Reuse::SamePath,
+            reuse: self.reuse,
         };
         let out = RefCell::new(Vec::new());
         let mut sink = |id, rec| {
@@ -699,6 +701,10 @@ fn a_split_extension_does_not_rewrite_the_slots_below_it() {
     assert!(base > 16, "{base} records below the root");
     let counts: Vec<usize> = (1..=6).map(|n| nodes_in_slice(&mut h, n)).collect();
     assert_eq!(counts, [2, 0, 2, 3, 0, 2], "of {base} in the base");
+    // The rule before wrote the subtree each time.
+    h.reuse = Reuse::SameParent;
+    let counts: Vec<usize> = (1..=6).map(|n| nodes_in_slice(&mut h, n)).collect();
+    assert_eq!(counts, [19, 17, 19, 3, 17, 2]);
 }
 
 /// Random changes to a split bucket of clustered keys, as `vtests` has it for accounts.

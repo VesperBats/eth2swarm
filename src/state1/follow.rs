@@ -256,7 +256,8 @@ impl<C: WorkCopy> Follower<C> {
             Ok(b) => serde_json::from_slice(&b).context("reading follow.json")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FollowState {
                 merged: copy.base(),
-                old_to: Some(copy.base()),
+                // A build from before the rule may have stopped before its first save.
+                old_to: Some(copy.base() + 1),
                 ..Default::default()
             },
             Err(e) => return Err(e.into()),
