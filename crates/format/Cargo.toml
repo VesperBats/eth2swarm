@@ -1,0 +1,38 @@
+[package]
+name = "ethswarm-format"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The eth2swarm datasets' format without I/O: record codecs, Swarm chunk and file hashing, the chain table"
+publish = false
+
+# The base of the dependency order: format <- readers (Myotis) <- the ethswarm tool. This
+# crate must never depend on Myotis, directly or through another crate, or the two
+# repositories would depend on each other in a circle. tests/no_myotis.rs checks it, by
+# allowing crates.io packages only (nothing by path or from git, under any name), and no
+# `myotis*` or `ethswarm*` package from there either.
+[dependencies]
+# `k256`: SOC signer recovery (secp256k1, pure Rust, builds for wasm32).
+# No `std`: it would bring getrandom, which has no source of randomness in a wasm module
+# that imports nothing (and verifying needs none).
+alloy-primitives = { version = "1.7.3", default-features = false, features = ["k256"] }
+# The execution block types (header, body, receipts, transactions with sender recovery),
+# without `std` for the same reason; checked to build for wasm32 with no imports.
+alloy-consensus = { version = "2.7.0", default-features = false, features = ["k256"] }
+alloy-eips = { version = "2.7.0", default-features = false, features = ["k256"] }
+alloy-rlp = { version = "0.3.17", default-features = false }
+anyhow = "1.0.104"
+# For the addr1 head record in the tool's saved state; the wasm module leaves it off.
+serde = { version = "1.0.229", default-features = false, features = ["derive"], optional = true }
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+# blocks1's zstd files (blocks1/codec.rs): a pure-Rust decoder, no_std, so the wasm module
+# shares it. Decoding needs no pinning: what it decodes is checked against the header.
+ruzstd = { version = "0.9.1", default-features = false }
+
+[features]
+serde = ["dep:serde", "alloy-primitives/serde"]
+
+[dev-dependencies]
+# Test fixtures in the JSON-RPC shape (`testdata/blocks1`).
+alloy = { version = "2.5.0", features = ["rpc-types"] }

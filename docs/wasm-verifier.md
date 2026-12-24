@@ -15,12 +15,13 @@ so the browser runs the code the tests run.
 
 | Crate | Path | What |
 |---|---|---|
-| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`); blocks1's records, the beacon branch check, body and receipts checks (`alloy-consensus` without `std`, with `k256`) and its reader's decisions (`blocks1::read`); tx1's records, lookup and record checks (`tx1::{layout, lookup, read}`), with addr1's layout, the slice cover tx1 shares and addr1's record checks (`addr::{layout, cover, read}`; `HeadRecord`'s serde derive behind the `serde` feature, which the tool turns on); state1's trie core (RLP, accounts, trie nodes and proofs) and its step reader. |
+| `ethswarm-format` | `crates/format` | The datasets' format without I/O, for publishers and readers: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table; the records of lc1 (but the postage proofs), blocks1, tx1 and addr1, with the slice cover tx1 and addr1 share; blocks1's beacon branch check and body and receipts checks (`alloy-consensus` without `std`, with `k256`). `HeadRecord`'s serde derive is behind the `serde` feature, which the tool turns on. It never depends on Myotis (`tests/no_myotis.rs`). |
+| `ethswarm-verify` | `crates/verify` | What a reader decides, without I/O, over that format, whose modules it re-exports under its own paths: lc1's light client (Myotis's `myotis-consensus`, BLS through `blst`) and postage proofs; the reader's decisions for blocks1 (`blocks1::read`), tx1 (`tx1::{lookup, read}`) and addr1 (`addr::read`); state1's records, trie core (RLP, accounts, trie nodes and proofs) and step reader. |
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
 | `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}`, `lc1::{record, verify, source::ChainSpec}` and `blocks1::{beacon, layout, receipts}`, `tx::{layout, lookup}`, `addr::layout` and the cover in `addr::slice` re-export the core, so their paths are unchanged; its blocks1 reader drives the core's `blocks1::read::Trusted`. |
 
-The owner decided on 2026-12-04 that this code lives here for now, and may move to Myotis
-once it has matured (app plan, decision 3).
+The owner decided on 2026-12-04 that this code lives here for now, and on 2026-12-24 that it
+moves to Myotis, except `ethswarm-format`, which stays here (app plan, *Owner decisions*, 3).
 
 ## The module
 
@@ -89,7 +90,7 @@ published as SOCs by a test key (`crates/wasm/tests/lc1-socs.bin`). The Rust tes
 made-up chain the tool's reader tests publish (`crates/wasm/tests/blocks1-store.bin`, kept
 current by `the_node_fixture_is_current` in `src/blocks1/read.rs`) and mainnet block
 26,547,105's body and receipts (`crates/wasm/tests/blocks1-mainnet.bin`, by
-`the_node_mainnet_fixture_is_current` in `crates/verify/src/blocks1/receipts.rs`). tx1's
+`the_node_mainnet_fixture_is_current` in `crates/format/src/blocks1/receipts.rs`). tx1's
 Node test runs `testdata/tx1-reader-vectors.txt` and reads a made-up chain published to
 blocks1 and tx1 (`crates/wasm/tests/tx1-store.bin`, kept current by
 `the_node_fixture_is_current` in `src/tx/node_fixture.rs`). addr1's runs

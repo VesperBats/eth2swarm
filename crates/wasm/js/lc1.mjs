@@ -320,7 +320,7 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
   return null;
 }
 
-/** The most batches a batch-list record lists (crates/verify/src/lc1/batches.rs, `BATCHES_MAX`). */
+/** The most batches a batch-list record lists (crates/format/src/lc1/batches.rs, `BATCHES_MAX`). */
 const LIST_BATCHES_MAX = 48;
 const LIST_LABEL = /^[A-Za-z0-9_ .-]{1,40}$/;
 
@@ -385,7 +385,7 @@ export async function batchList(e2s, src, { chainId, owner, now, interval = null
   return null;
 }
 
-/** The most batches a fill record lists (crates/verify/src/lc1/fill.rs, `BATCHES_MAX`). */
+/** The most batches a fill record lists (crates/format/src/lc1/fill.rs, `BATCHES_MAX`). */
 const FILL_BATCHES_MAX = 100;
 
 /**

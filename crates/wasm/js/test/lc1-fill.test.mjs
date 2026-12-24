@@ -16,7 +16,7 @@ const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
 const e2s = await load(readFileSync(wasmPath));
 
-// The bytes the Rust encoder writes for its test object (crates/verify/src/lc1/fill.rs, `GOLDEN`).
+// The bytes the Rust encoder writes for its test object (crates/format/src/lc1/fill.rs, `GOLDEN`).
 const GOLDEN = '0000000069391a700002636363636363636363636363636363636363636363636363636363636363636316100100000031e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e014100000000010';
 const bytes = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
 

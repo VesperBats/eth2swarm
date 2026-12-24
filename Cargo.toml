@@ -1,11 +1,12 @@
 [workspace]
-# The tool (this package), the verification core it shares with the browser, the wasm
-# module built from that core (docs/wasm-verifier.md), and the browser's EVM, a wasm
-# module of its own (docs/wasm-evm.md). `cargo test` and `cargo clippy` at the root cover
-# the first three; the EVM, which the tool does not use, is no default member (a root
-# build never compiles revm): `--workspace` covers all four, as CI runs them.
-members = ["crates/verify", "crates/wasm", "crates/evm"]
-default-members = [".", "crates/verify", "crates/wasm"]
+# The tool (this package), the datasets' format (crates/format, which never depends on
+# Myotis), the verification core the tool shares with the browser, the wasm module built
+# from that core (docs/wasm-verifier.md), and the browser's EVM, a wasm module of its own
+# (docs/wasm-evm.md). `cargo test` and `cargo clippy` at the root cover the first four; the
+# EVM, which the tool does not use, is no default member (a root build never compiles
+# revm): `--workspace` covers all five, as CI runs them.
+members = ["crates/format", "crates/verify", "crates/wasm", "crates/evm"]
+default-members = [".", "crates/format", "crates/verify", "crates/wasm"]
 # Git worktrees of this repository inside a checkout are packages of their own, not members.
 exclude = [".claude"]
 

@@ -1,7 +1,7 @@
 // blocks1.mjs in Node, on a made-up chain the Rust tests publish and keep current
 // (crates/wasm/tests/blocks1-store.bin, `the_node_fixture_is_current` in src/blocks1/read.rs),
 // and on mainnet block 26,547,105's body and receipts (crates/wasm/tests/blocks1-mainnet.bin,
-// `the_node_mainnet_fixture_is_current` in crates/verify/src/blocks1/receipts.rs). Run after
+// `the_node_mainnet_fixture_is_current` in crates/format/src/blocks1/receipts.rs). Run after
 // building the module, as lc1.test.mjs says.
 //
 // The `F_k` search of `trust()` needs lc1 finality records over a walked light client and is

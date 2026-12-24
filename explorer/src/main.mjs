@@ -1731,7 +1731,7 @@ function lightClientLine(t) {
   return [
     h('p', { class: 'muted' }, 'Finalized by the light client: ',
       // A Gloas light-client header carries an execution block's hash, not its number, and
-      // that block is an earlier slot's (crates/verify/src/blocks1/beacon.rs): the time is
+      // that block is an earlier slot's (crates/format/src/blocks1/beacon.rs): the time is
       // said to be the slot's.
       s.blockNumber === null ? [h('code', {}, short(s.blockHash)), `, as of slot ${count(s.finalizedSlot)}`] : blockLink(s.blockNumber),
       ', ', timeOf(slotTime(s.finalizedSlot)), '. ',

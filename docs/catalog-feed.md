@@ -25,7 +25,7 @@ The explorer's own entry point (`ethOnSwarm.eth`) is fixed, but it leads to a we
 
 | | From |
 |---|---|
-| Software that reads the records | the record formats in `docs/`; `crates/verify` and `crates/wasm` (Apache-2.0, not published as packages yet) |
+| Software that reads the records | the record formats in `docs/`; `crates/format`, `crates/verify` and `crates/wasm` (Apache-2.0, not published as packages yet) |
 | Access to Swarm | a Bee node or a gateway |
 | The chain ID, and each dataset's owner, range and record kinds | **the catalog** |
 | How long the data is paid for | **the catalog** (a claim, *Trust*) |

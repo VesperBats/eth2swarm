@@ -511,7 +511,7 @@ test('Freedom unavailable and refused methods', async () => {
 
 /**
  * A file tree as Swarm builds it (a level that ends in a single reference carries it up,
- * crates/verify/src/file.rs `ChunkTree::finish`), under made-up addresses, unique across
+ * crates/format/src/file.rs `ChunkTree::finish`), under made-up addresses, unique across
  * trees (Freedom checks each chunk's address, not the transport): `{root, chunks}`,
  * `chunks` mapping a hex address to `{span, data}` as `swarm_readChunk` answers.
  */

@@ -208,12 +208,12 @@ whichever checkpoint writes it, and none is written twice. Most epochs write a f
 slices (the low bits of `N`) and, every 2^L blocks, the level-`L` slice that completes.
 
 The functions are addr1's (`src/addr/slice.rs`, re-exporting
-`crates/verify/src/addr/cover.rs`: `cover`, `held`, `expansion`, `resolve`,
+`crates/format/src/addr/cover.rs`: `cover`, `held`, `expansion`, `resolve`,
 `resolve_after`). They count in units, so `U` does not concern them, but `cover` and
 `new_slice` pass addr1's `L_MAX` = 16 to `cover_with` and `new_slice_with`, which are
 private: logs1 needs those (and whatever else stops at level 16) to take `L_max` = 22, and
 a function for the difference of two covers. `U` matters wherever a unit becomes a block:
-the codecs and block-number helpers of `crates/verify/src/addr/layout.rs` (`first_block`,
+the codecs and block-number helpers of `crates/format/src/addr/layout.rs` (`first_block`,
 `last_block`, `held_first_block`, `MAX_UNITS`, the head's `first_block` and `last_block`),
 the import schedule, the stamp lifetimes, and the browser reader
 (`crates/wasm/js/sliced.mjs`). A start that moves back (*Extending the start back*) needs
@@ -375,7 +375,7 @@ than one page at a time:
   pass `M`. `M` is a soft bound: a page always takes at least one block, so a block larger
   than `M` is held alone, and the hard bound is max(`M`, 2 × 64 MiB): a block's receipts
   and its body are one file each, and blocks1 refuses one that decodes to more than 64 MiB
-  (`MAX_DECODED` in `crates/verify/src/blocks1/codec.rs`).
+  (`MAX_DECODED` in `crates/format/src/blocks1/codec.rs`).
 - **Requests:** at most `C` chunk requests in flight (default 16), paced the way the explorer
   paces its reads (Freedom's read budget), so that a query never floods the Bee node or
   gateway it reads from.
