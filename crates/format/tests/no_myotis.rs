@@ -38,17 +38,67 @@ fn reached(lock: &str, root: &str) -> BTreeSet<String> {
     seen
 }
 
+/// The packages Cargo.lock takes from a repository named myotis (or a fork named after it),
+/// whatever the packages are called.
+fn from_myotis(lock: &str) -> BTreeSet<&str> {
+    lock.split("[[package]]")
+        .skip(1)
+        .filter(|p| {
+            p.lines()
+                .any(|l| l.starts_with("source = ") && l.to_lowercase().contains("/myotis"))
+        })
+        .filter_map(|p| p.lines().find_map(|l| l.strip_prefix("name = ")))
+        .map(name)
+        .collect()
+}
+
+/// What `root` reaches of Myotis, by name or by source, and of this workspace.
+fn above(lock: &str, root: &str) -> Vec<String> {
+    let myotis = from_myotis(lock);
+    let mut all = reached(lock, root);
+    all.remove(root);
+    all.into_iter()
+        .filter(|c| {
+            c.starts_with("myotis") || c.starts_with("ethswarm") || myotis.contains(c.as_str())
+        })
+        .collect()
+}
+
 #[test]
 fn the_format_does_not_depend_on_myotis() {
     let lock = include_str!("../../../Cargo.lock");
-    let above = |root| -> Vec<String> {
-        let mut all = reached(lock, root);
-        all.remove(root);
-        all.into_iter()
-            .filter(|c| c.starts_with("myotis") || c.starts_with("ethswarm"))
-            .collect()
-    };
-    assert_eq!(above("ethswarm-format"), Vec::<String>::new());
-    // The check sees Myotis where it is: the reader's light client.
-    assert!(above("ethswarm-verify").contains(&"myotis-consensus".to_string()));
+    assert_eq!(above(lock, "ethswarm-format"), Vec::<String>::new());
+    // The check sees Myotis where it is: the tool verifies with its light client.
+    assert!(
+        above(lock, "ethswarm")
+            .iter()
+            .any(|c| c.starts_with("myotis"))
+    );
+    assert!(from_myotis(lock).contains("myotis-consensus"));
+}
+
+#[test]
+fn a_myotis_package_under_another_name_is_found() {
+    let lock = r#"
+[[package]]
+name = "base"
+version = "0.1.0"
+dependencies = [
+ "between",
+]
+
+[[package]]
+name = "between"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "renamed 0.1.0",
+]
+
+[[package]]
+name = "renamed"
+version = "0.1.0"
+source = "git+https://github.com/VesperBats/myotis?rev=00#00"
+"#;
+    assert_eq!(above(lock, "base"), ["renamed"]);
 }
