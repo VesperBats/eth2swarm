@@ -1,7 +1,8 @@
 //! The dependency order between the two repositories: this crate, then Myotis's readers,
 //! then the `ethswarm` tool. If this crate came to depend on Myotis, or on a crate of this
 //! workspace that does, the order would be a circle. So it depends on crates.io only:
-//! nothing by path and nothing from git, whatever it is called.
+//! nothing by path and nothing from git, whatever it is called, and no `myotis*` or
+//! `ethswarm*` package from there either.
 
 use std::collections::BTreeSet;
 
@@ -81,7 +82,7 @@ fn refused(lock: &str, root: &str) -> Vec<String> {
                 || p.name.starts_with("myotis")
                 || p.name.starts_with("ethswarm")
         })
-        .map(|p| p.name.to_string())
+        .map(|p| format!("{} ({})", p.name, p.source.unwrap_or("by path")))
         .collect()
 }
 
@@ -90,7 +91,11 @@ fn the_format_depends_on_crates_io_only() {
     let lock = include_str!("../../../Cargo.lock");
     assert_eq!(refused(lock, "ethswarm-format"), Vec::<String>::new());
     // The check sees Myotis where it is: the tool verifies with its light client.
-    assert!(refused(lock, "ethswarm").contains(&"myotis-consensus".to_string()));
+    assert!(
+        refused(lock, "ethswarm")
+            .iter()
+            .any(|p| p.starts_with("myotis-consensus "))
+    );
 }
 
 #[test]
@@ -115,6 +120,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
  "base 0.1.0 (git+https://github.com/VesperBats/eth2swarm?rev=00)",
  "checkout",
+ "ethswarm-verify",
  "myotis-core",
  "renamed",
  "twice 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -123,6 +129,11 @@ dependencies = [
 [[package]]
 name = "checkout"
 version = "0.1.0"
+
+[[package]]
+name = "ethswarm-verify"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 
 [[package]]
 name = "myotis-core"
@@ -146,6 +157,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 "#;
     assert_eq!(
         refused(lock, "base"),
-        ["base", "checkout", "myotis-core", "renamed"]
+        [
+            "base (git+https://github.com/VesperBats/eth2swarm?rev=00#00)".to_string(),
+            "checkout (by path)".to_string(),
+            format!("ethswarm-verify ({CRATES_IO})"),
+            format!("myotis-core ({CRATES_IO})"),
+            "renamed (git+https://github.com/VesperBats/myotis?rev=00#00)".to_string(),
+        ]
     );
 }
