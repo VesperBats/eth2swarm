@@ -321,8 +321,21 @@ pub fn section8(
     sink(id::root(chain, level, hash), root.node.encode()?)
 }
 
+/// A record of the tree is not what the index above it says: either may be the wrong one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeTreeMismatch(String);
+
+impl std::fmt::Display for CodeTreeMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "state1: {}", self.0)
+    }
+}
+
+impl std::error::Error for CodeTreeMismatch {}
+
 /// The code with hash `want` in section 8 of a slice, `None` if it is not there. What the
-/// tree says is not proved, only a code it gives.
+/// tree says is not proved, only a code it gives. Records that do not fit together are a
+/// [`CodeTreeMismatch`].
 pub fn find(
     chain: u64,
     level: u8,
@@ -347,23 +360,32 @@ pub fn find(
         };
         node = CodeTree::decode(&fetch(id::at(chain, level, hash, below, i))?)?;
         let got = match &node {
-            CodeTree::Leaf(codes) => {
-                ensure!(!codes.is_empty(), "state1: an empty leaf below an index");
-                0
+            CodeTree::Leaf(codes) if codes.is_empty() => {
+                bail!(CodeTreeMismatch("an empty leaf below an index".into()))
             }
+            CodeTree::Leaf(_) => 0,
             CodeTree::Index { height, .. } => *height,
         };
         ensure!(
             got == below,
-            "state1: a code tree record of height {got} at height {below}"
+            CodeTreeMismatch(format!(
+                "a code tree record of height {got} at height {below}"
+            ))
         );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
+    use super::super::records::Cut;
+    use super::super::sread::Code;
+    use super::super::step::{CodeRead, Need, read_over};
+    use super::super::storage::{self, CodeRec};
+    use super::super::versions::{CoverEntry, Version};
+    use super::super::vread::OpenVersion;
     use super::*;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const H: B256 = B256::repeat_byte(7);
 
@@ -416,6 +438,118 @@ mod tests {
                 assert_eq!(look(&recs, &h).0, None);
             }
         }
+    }
+
+    /// A version whose cover has a slice for each of `slices`' codes, and their records.
+    fn version(slices: &[BTreeMap<B256, Vec<u8>>]) -> (OpenVersion, BTreeMap<B256, Vec<u8>>) {
+        let mut recs = BTreeMap::new();
+        let mut cover = vec![];
+        for (i, codes) in slices.iter().enumerate() {
+            let hash = B256::repeat_byte(i as u8 + 1);
+            let it = codes.iter().map(|(h, c)| Ok((*h, c.clone())));
+            section8(1, 0, &hash, it, &mut |id, rec| {
+                recs.insert(id, rec);
+                Ok(())
+            })
+            .unwrap();
+            cover.push(CoverEntry {
+                level: 0,
+                last: 100 - i as u64,
+                hash,
+                m: [1; 5],
+            });
+        }
+        let v = OpenVersion {
+            chain: 1,
+            state_root: B256::ZERO,
+            version: Version {
+                generation_start: 100 - slices.len() as u64,
+                generation_bits: 18,
+                cut: Cut::Mainnet,
+                cover,
+            },
+            m7: Some(vec![1; slices.len()]),
+        };
+        (v, recs)
+    }
+
+    fn holder(code_hash: B256) -> Account {
+        Account {
+            nonce: 1,
+            balance: Default::default(),
+            storage_root: EMPTY_ROOT,
+            code_hash,
+        }
+    }
+
+    /// The code, and the round trips after the account's when each wave is fetched at once.
+    fn step(v: &OpenVersion, recs: &BTreeMap<B256, Vec<u8>>, want: B256) -> (Code, usize) {
+        let mut r = CodeRead::at_version(v.clone(), holder(want));
+        let mut have: BTreeSet<B256> = v.code_wave().into_iter().collect();
+        let mut trips = 0;
+        loop {
+            match r.next().unwrap() {
+                Need::Done(c) => return (c, trips),
+                Need::Record(id) => {
+                    if !have.contains(&id) {
+                        trips += 1;
+                        have.insert(id);
+                        have.extend(r.wave());
+                    }
+                    r.feed(id, recs[&id].clone()).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_searches_the_slices_side_by_side_then_reads_the_code_record() {
+        let slices = [
+            codes(400, 23),
+            codes(0, 23),
+            codes(300, 45),
+            codes(5_000, 200),
+        ];
+        let (v, mut recs) = version(&slices);
+        for (i, trips) in [(0, 1), (2, 1), (3, 1)] {
+            let (h, c) = slices[i].iter().nth(150).unwrap();
+            assert_eq!(step(&v, &recs, *h), (Code::Inline(c.clone()), trips), "{i}");
+        }
+        // A longer code: its record is fetched beside the leaves.
+        let long = vec![7u8; 3_000];
+        let h = keccak256(&long);
+        let rec = CodeRec::Inline(long.clone()).encode().unwrap();
+        recs.insert(storage::id::code(1, &h), rec);
+        assert_eq!(step(&v, &recs, h), (Code::Inline(long.clone()), 1));
+        // With no index among the slices it is the next round trip.
+        let (v, mut recs) = version(&[codes(100, 23), codes(0, 23)]);
+        let rec = CodeRec::Inline(long.clone()).encode().unwrap();
+        recs.insert(storage::id::code(1, &h), rec);
+        assert_eq!(step(&v, &recs, h), (Code::Inline(long), 1));
+        assert_eq!(step(&v, &recs, EMPTY_CODE), (Code::Empty, 0));
+    }
+
+    #[test]
+    fn a_leaf_that_does_not_fit_its_index_ends_the_step() {
+        let all = codes(400, 23);
+        let (v, recs) = version(std::slice::from_ref(&all));
+        let hash = v.version.cover[0].hash;
+        let root = CodeTree::Index {
+            height: 2,
+            first: 0,
+            separators: vec![],
+        };
+        let mut r = CodeRead::at_version(v, holder(*all.keys().next().unwrap()));
+        r.feed(id::root(1, 0, &hash), root.encode().unwrap())
+            .unwrap();
+        // The right leaf, garbled: refused alone.
+        let below = id::at(1, 0, &hash, 1, 0);
+        assert_eq!(r.next().unwrap(), Need::Record(below));
+        let e = r.feed(below, vec![1, 2, 3]).unwrap_err();
+        assert!(!read_over(&e), "{e:#}");
+        let leaf = recs[&id::at(1, 0, &hash, 0, 0)].clone();
+        let e = r.feed(below, leaf).unwrap_err();
+        assert!(read_over(&e), "{e:#}");
     }
 
     #[test]

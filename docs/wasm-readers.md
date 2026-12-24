@@ -239,7 +239,8 @@ The module keeps the records a read was fed until it ends; the reader drops it t
 With `account()` a balance is at `S` only; with `accountAt()` at any block a follower has
 published a version of. `storage()` and `code()` read at `S`; `storageAt()` at any version
 that publishes storage (none on a chain yet, state1-storage.md, *Slices*); `codeAt()` at any
-version, where the code's record is stored. The page says which block it is from (`block`).
+version, where the code's record is stored; a code of at most 255 bytes that a block after `S`
+brought has none, and is read at the versions that publish storage. The page says which block it is from (`block`).
 
 ## What the module adds
 

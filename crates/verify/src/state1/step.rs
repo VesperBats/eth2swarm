@@ -43,6 +43,9 @@
 //!   bits the companion gives (its format included) may be honest under a wrong companion,
 //!   which is hashed into nothing ([`super::sread::StorageMismatch`]). So a garbled bucket
 //!   ends the step too, where for accounts it is refused alone.
+//! - In a [`CodeRead`] at a version, a record of a slice's small codes that is not what the
+//!   index above it says ([`super::codes::CodeTreeMismatch`]) may be right, and the index
+//!   wrong.
 //!
 //! An ended step drops its records and refuses everything after: the caller starts again
 //! from other sources, with a new [`OpenBase`] for a [`StateRead`] that ended (its crown is a
@@ -56,14 +59,16 @@
 //! of the contract's own for each slice of the cover, so its work grows with their square.
 
 use super::account::Account;
+use super::codes::CodeTreeMismatch;
 use super::read::{Base, RootMismatch};
 use super::records::{MAX_RECORD, Origin, id};
 use super::sproof::code_needed;
 use super::sread::{self, Code, StorageMismatch};
+use super::storage;
 use super::vread::OpenVersion;
 use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Result, bail, ensure};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// What a step needs next.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,6 +462,9 @@ pub struct CodeRead {
     chain: u64,
     account: Account,
     version: Option<OpenVersion>,
+    /// The slices of the cover searched to their end without the code: not searched again,
+    /// since every run hashes each code of the leaves it reads.
+    without: BTreeSet<usize>,
     fed: Fed,
 }
 
@@ -466,6 +474,7 @@ impl CodeRead {
             chain: base.chain,
             account,
             version: None,
+            without: BTreeSet::new(),
             fed: Fed::default(),
         }
     }
@@ -476,6 +485,7 @@ impl CodeRead {
             chain: version.chain,
             account,
             version: Some(version),
+            without: BTreeSet::new(),
             fed: Fed::default(),
         }
     }
@@ -485,47 +495,54 @@ impl CodeRead {
         &self.account
     }
 
-    /// The slices of the cover to search for the code.
-    fn slices(&self) -> std::ops::Range<usize> {
+    /// The slices of the cover left to search for the code, newest first.
+    fn slices(&self) -> impl Iterator<Item = usize> + '_ {
         let n = match &self.version {
             Some(v) if v.m7.is_some() && code_needed(&self.account).is_some() => {
                 v.version.cover.len()
             }
             _ => 0,
         };
-        0..n
+        (0..n).filter(|i| !self.without.contains(i))
+    }
+
+    /// Whether slice `i` has the code, as far as `fed` goes, and how many of its records the
+    /// search has asked for.
+    fn slice(&self, v: &OpenVersion, i: usize, fed: &Fed) -> Result<(Need<Option<Vec<u8>>>, u32)> {
+        let mut depth = 0;
+        let need = fed.run(|fetch| {
+            v.small_code(i, &self.account.code_hash, &mut |id| {
+                depth += 1;
+                fetch(id)
+            })
+        })?;
+        Ok((need, depth))
     }
 
     /// Searches the slices left as far as `fed` goes. All of them go down their trees
     /// together: the records asked for next are those highest up, so that a caller that
     /// fetches them at once makes one round trip for each height, not for each slice.
     fn search(&self, fed: &Fed) -> Result<Search> {
-        let mut asked: Vec<(usize, B256)> = vec![];
+        let mut asked: Vec<(u32, B256)> = vec![];
         if let Some(v) = &self.version {
             for i in self.slices() {
-                let mut depth = 0;
-                let need = fed.run(|fetch| {
-                    v.small_code(i, &self.account.code_hash, &mut |id| {
-                        depth += 1;
-                        fetch(id)
-                    })
-                })?;
-                match need {
-                    Need::Done(Some(c)) => return Ok(Search::Found(c)),
-                    Need::Done(None) => {}
-                    Need::Record(id) => asked.push((depth, id)),
+                match self.slice(v, i, fed)? {
+                    (Need::Done(Some(c)), _) => return Ok(Search::Found(c)),
+                    (Need::Done(None), _) => {}
+                    (Need::Record(id), depth) => asked.push((depth, id)),
                 }
             }
         }
-        let top = asked.iter().map(|(d, _)| *d).min();
-        asked.retain(|(d, _)| Some(*d) == top);
-        Ok(Search::At(asked.into_iter().map(|(_, id)| id).collect()))
+        let depth = asked.iter().map(|(d, _)| *d).min().unwrap_or(0);
+        asked.retain(|(d, _)| *d == depth);
+        let ids = asked.into_iter().map(|(_, id)| id).collect();
+        Ok(Search::At { ids, depth })
     }
 
     fn run(&self, fed: &Fed) -> Result<Need<Code>> {
         match self.search(fed)? {
             Search::Found(c) => Ok(Need::Done(Code::Inline(c))),
-            Search::At(ids) => match ids.first() {
+            Search::At { ids, .. } => match ids.first() {
                 Some(id) => Ok(Need::Record(*id)),
                 None => fed.run(|fetch| sread::code(self.chain, &self.account, fetch)),
             },
@@ -534,11 +551,19 @@ impl CodeRead {
 
     /// The records of the slices' small codes a caller may fetch at once and feed as `next`
     /// asks for them, each time `next` asks for one it has not fetched: at first every
-    /// slice's root ([`OpenVersion::code_wave`]). Empty at the base, at a version without
-    /// storage, and once the search is over: the code record, if there is one, follows.
+    /// slice's root ([`OpenVersion::code_wave`]). Below the roots the code record is among
+    /// them: most codes are not in the slices and have one, so it does not cost those a round
+    /// trip after the search. It need not be there, and may not be asked for. Empty at the
+    /// base, at a version without storage, and once the search is over: the code record, if
+    /// there is one, follows.
     pub fn wave(&self) -> Vec<B256> {
         match self.search(&self.fed) {
-            Ok(Search::At(ids)) => ids,
+            Ok(Search::At { mut ids, depth }) => {
+                if depth > 1 {
+                    ids.push(storage::id::code(self.chain, &self.account.code_hash));
+                }
+                ids
+            }
             _ => vec![],
         }
     }
@@ -551,11 +576,22 @@ impl CodeRead {
         self.run(&self.fed)
     }
 
-    /// Hands over the payload of the record `next` asked for. A refusal concerns that
-    /// record only.
+    /// Hands over the payload of the record `next` asked for. Records of a tree of small codes
+    /// that do not fit together ([`CodeTreeMismatch`]) end the step ([`read_over`]); any other
+    /// refusal concerns the record fed.
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
         let mut fed = std::mem::take(&mut self.fed);
-        let done = fed.feed(id, payload, |fed| self.run(fed), |_| false);
+        let over = |e: &anyhow::Error| e.is::<CodeTreeMismatch>();
+        let done = fed.feed(id, payload, |fed| self.run(fed), over);
+        if done.is_ok()
+            && let Some(v) = &self.version
+        {
+            let ended: Vec<usize> = self
+                .slices()
+                .filter(|i| matches!(self.slice(v, *i, &fed), Ok((Need::Done(None), _))))
+                .collect();
+            self.without.extend(ended);
+        }
         self.fed = fed;
         done
     }
@@ -565,5 +601,9 @@ impl CodeRead {
 enum Search {
     Found(Vec<u8>),
     /// The records it needs next, none when no slice has the code.
-    At(Vec<B256>),
+    At {
+        ids: Vec<B256>,
+        /// How far down the trees these are: 1 for the roots.
+        depth: u32,
+    },
 }

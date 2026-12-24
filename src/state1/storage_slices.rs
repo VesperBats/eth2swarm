@@ -115,6 +115,13 @@ impl StorageSlices {
             state.base
         );
         ensure!(
+            state.format <= FORMAT,
+            "{} was written by a newer version of this tool (format {}, this one knows \
+             {FORMAT}): use that one",
+            path.display(),
+            state.format
+        );
+        ensure!(
             state.format == FORMAT,
             "{} is of slices without the small codes (format {}, now {FORMAT}): the backfill \
              has to start over, in an empty directory and from a copy of the storage \

@@ -38,7 +38,7 @@ the writers upload to.
 |---|---|---|
 | A slot, or that it is zero | the storage trie rebuilt from the records equals the account's `storageRoot`, the account proven as today | 2 for a small contract, 3 for a large one |
 | Code of at most 255 bytes that a block after the base brought | `keccak256(code)` equals the account's `codeHash` | 2, one more for each height of a slice's tree of small codes above its leaves |
-| Any other code | as above | 3 for code up to 4,088 bytes, 4 for longer code (the record names its data chunks) |
+| Any other code | as above | 3 for code up to 4,088 bytes, 4 for longer code (the record names its data chunks); at a version, one more for each height above the leaves after the first |
 
 The counts assume nothing is split. Every split level (a ground companion, a storage
 bucket that overflows, a slice's chunk below the cut) adds one round trip, as a split
@@ -381,7 +381,8 @@ gas buys a quarter of a chunk at a slice's first level.
 **Reading.** At a version that publishes storage, after the account is proven: the slices of
 the cover are searched side by side, their roots fetched in the account's own wave (their
 names hang on the version alone). An index leads to the child whose range holds the code
-hash. A code found is checked by its hash. If no slice has it, the code record is read. At
+hash. A code found is checked by its hash. If no slice has it, the code record is read; it is
+fetched with the first records below the roots, since most codes are not in the slices. At
 the base, and at a version of accounts only, the code record alone. Nothing proves that a
 code is missing from a tree: a wrong tree ends as a record that is not there, never as a
 wrong code.
@@ -404,6 +405,12 @@ the base's accounts, and no code record for them. Of the 3.03 M distinct codes a
 26,476,544 some 0.77 M have at most 255 bytes, 112 MB together: about 28,000 chunks
 instead of 770,000. The kinds of that base's head and versions say so to a reader: new ones,
 with the bytes of today's. The base at block 26,651,700 stays as it is.
+
+**Versions of accounts only.** The versions published before storage (*The slices written
+before storage*) name no small code, so a small code that one of their blocks brought is
+read only at a later version, one with storage, whose cover holds the block's slice. At the
+versions before, it is missing. Writing a record for each of these codes would keep them
+readable there, at the cost this section removes.
 
 **Readers released before this** (webapp-v0.4.0 and older) look for a code record only. At a
 version with storage they report a small code brought after the base as missing, until a

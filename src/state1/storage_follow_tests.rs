@@ -658,11 +658,14 @@ fn a_diff_file_holds_the_small_codes_too() {
 fn slices_of_the_old_format_are_refused() {
     let t = Setup::new("old");
     drop(t.side("slices"));
-    let state = format!(r#"{{"chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[]}}"#);
-    std::fs::write(t.dir.join("slices").join("slices.json"), state).unwrap();
-    let e = StorageSlices::open(&t.dir.join("slices"), CHAIN, S).err();
-    let e = format!("{:#}", e.expect("refused"));
-    assert!(e.contains("start over"), "{e}");
+    let rest = format!(r#""chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[]}}"#);
+    for (format, says) in [("", "start over"), (r#""format":99,"#, "newer version")] {
+        let state = format!("{{{format}{rest}");
+        std::fs::write(t.dir.join("slices").join("slices.json"), state).unwrap();
+        let e = StorageSlices::open(&t.dir.join("slices"), CHAIN, S).err();
+        let e = format!("{:#}", e.expect("refused"));
+        assert!(e.contains(says), "{e}");
+    }
 }
 
 /// The diff of a head block, as the follower holds it.
