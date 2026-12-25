@@ -115,8 +115,8 @@ function hexBytes(s) {
 
 /**
  * The `read` an EVM world asks for state through (evm.mjs, `World.call`), over a state1
- * reader at the base's block, whose verified header is `header`: each account with its
- * code (`State1.code()`), slots per account (`State1.storage()`), all proved against the
+ * reader at the base's block, or `atVersion` of one at a version's, whose verified header is
+ * `header`: each account with its code (`code()`), slots per account (`storage()`), all proved against the
  * header's state root. An address the base does not hold (a part) cannot be read: the call
  * fails with `Outside`.
  */
@@ -124,6 +124,16 @@ export function stateReader(state, header) {
   const make = (budget) => Object.assign(reader(state, header, budget), { withBudget: make });
   return make({ left: Infinity });
 }
+
+/**
+ * A state1 reader's versioned reads (`accountAt()`, `codeAt()`, `storageAt()`) under the
+ * names `stateReader` reads by, for a header above the base's block.
+ */
+export const atVersion = (state) => ({
+  account: (address, header) => state.accountAt(address, header),
+  code: (address, header) => state.codeAt(address, header),
+  storage: (address, slots, header) => state.storageAt(address, slots, header),
+});
 
 function reader(state, header, budget) {
   const outside = (a) => Object.assign(new Error(`the state data this explorer reads does not hold ${a}`), { name: 'Outside' });
@@ -176,25 +186,28 @@ function reader(state, header, budget) {
 }
 
 /** Failures that are not a token's own: the list stops, and the read throws them. */
-const NOT_THE_TOKEN = new Set(['Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
+const NOT_THE_TOKEN = new Set(['NoStorage', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
 
-function notTheToken(e) {
+export function notTheToken(e) {
   return NOT_THE_TOKEN.has(e?.name) || e instanceof WebAssembly.RuntimeError || /trapped earlier/.test(e?.message ?? '');
 }
 
 /**
  * The balances of `holder` in `tokens` (`[{address, symbol?}]`) in `world` (an EVM world at
- * the base's block): `[{address, symbol, listed, decimals, balance, notes}]`. `symbol` is the
+ * the block read): `[{address, symbol, listed, decimals, balance, notes}]`. `symbol` is the
  * list's for a listed token (`listed` true), else what the contract answers (null when it
  * does not, or not as text the page shows); `decimals` as the token answers, or null;
  * `balance` a bigint; `notes` what of `decimals` and `symbol` could not be read (the balance
  * stands). `{address, error}` for a token whose `balanceOf` failed: not a contract, a revert,
- * or state that could not be read (`missing` true when it is not on the node yet). Failures
+ * or state that could not be read (`missing` true when it is not on the node yet, `unread`
+ * the failure's name, `Missing` or `VerifyError`, when another block's may do). Failures
  * that are not the token's (a node that refuses, a chain replaced, a module that trapped)
  * end the list and are thrown; so does `stop()` turning true before a token or a call. One
- * token at a time: its reads are paced like the rest of the page's.
+ * token at a time: its reads are paced like the rest of the page's. A call that fails with
+ * an error `again` accepts (one lost request of the thousands a version's list takes) is
+ * run once more: what it read already is cached.
  */
-export async function balances(world, read, holder, tokens, stop = () => false) {
+export async function balances(world, read, holder, tokens, stop = () => false, again = () => false) {
   const out = [];
   const halt = () => {
     if (stop()) throw Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
@@ -207,7 +220,13 @@ export async function balances(world, read, holder, tokens, stop = () => false) 
     const readOne = typeof read === 'function' && read.withBudget ? read.withBudget(budget) : read;
     const run = async (data) => {
       halt();
-      const r = await world.call(address, data, readOne);
+      const left = budget.left;
+      const r = await world.call(address, data, readOne).catch((e) => {
+        if (notTheToken(e) || !again(e)) throw e;
+        halt();
+        budget.left = left;
+        return world.call(address, data, readOne);
+      });
       return r.status === 'done' ? r.output : null;
     };
     let balance;
@@ -215,7 +234,7 @@ export async function balances(world, read, holder, tokens, stop = () => false) 
       balance = decodeUint((await run(calls.balanceOf(holder))) ?? '0x');
     } catch (e) {
       if (notTheToken(e)) throw e;
-      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside' });
+      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside', unread: e.name === 'Missing' || e.name === 'VerifyError' ? e.name : null });
       continue;
     }
     if (balance === null) {

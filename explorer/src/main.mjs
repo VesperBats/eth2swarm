@@ -1405,7 +1405,7 @@ function balanceLine(address) {
 
 // The address's ERC-20 balances (docs/explorer-app.md, *Token balances*): each token's own
 // balanceOf, decimals and symbol run in the browser's EVM over state proved from state1, at
-// the base's block. The chain's fixed list is read on its own once the page is drawn, and
+// the newest block published with storage, else the base's. The chain's fixed list is read on its own once the page is drawn, and
 // the tokens the address holds shown; any token's address pasted in is read on request.
 function tokenSection(address, seq) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
@@ -1424,12 +1424,15 @@ function tokenSection(address, seq) {
   };
   // `tokens` read into `body`; `nonZero`: the fixed list, read on its own, shows only the
   // tokens the address holds (the owner's request, 2026-12-18), a pasted one always.
-  const read = async (tokens, body, nonZero) => {
+  // `current` false: at the base block only. Gives the answer shown.
+  const read = async (tokens, body, nonZero, current = true) => {
     clear(body);
     body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), `Running balanceOf for ${tokens.length === 1 ? 'the token' : `${tokens.length} tokens`} in the browser, over state proved from state1…`));
     let r;
     try {
-      r = await askx('tokenBalances', { address, tokens });
+      r = await askx('tokenBalances', { address, tokens, current });
+      // Moved off Freedom's node meanwhile (`ask`): no budget to spare.
+      if (r?.atBase === 'Asked' && app.node?.kind !== 'freedom') r = await askx('tokenBalances', { address, tokens }).catch(() => r);
     } catch (e) {
       clear(body);
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
@@ -1441,9 +1444,17 @@ function tokenSection(address, seq) {
     if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
-    const at = ['As of block ', blockAt(r.block, r.timestamp), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance: contract storage is published for that block only, so a transfer since then does not show here.'];
+    const at = ['As of block ', blockAt(r.block, r.timestamp), r.atBase ? ', the state1 base' : r.head ? ' (not final yet)' : '', ', verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root.',
+      r.atBase ? h('span', r.atBase === 'VerifyError' ? { class: 'warn' } : {}, ` Not the current balance: ${{
+        Asked: 'reading the newest block takes far more of Freedom\'s read budget, so it waits for your request',
+        NoVersion: 'no newer block whose state is published could be read from this node',
+        NoStorage: 'contract storage is published for that block only',
+        Missing: 'the newer contract storage is not readable from this node yet',
+        VerifyError: 'this node served newer contract storage that does not verify',
+      }[r.atBase]}. A transfer since then does not show here.`) : ''];
+    const olderWhy = (o) => (o.why === 'VerifyError' ? 'this node served newer storage that does not verify' : 'the newer storage is not readable from this node yet');
     if (!shown.length) {
-      const gotten = r.tokens.filter((t) => !t.missing);
+      const gotten = r.tokens.filter((t) => !t.missing && !t.older);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
     } else {
       body.append(
@@ -1457,10 +1468,27 @@ function tokenSection(address, seq) {
             h('td', {}, t.error
               ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : shownAsData(t.error, 200))
               : [t.decimals === null ? `${count(t.balance)} (raw: no decimals read)` : units(t.balance, t.decimals),
+                t.older ? h('span', { class: t.older.why === 'VerifyError' ? 'warn' : 'muted' }, ' (as of block ', blockAt(t.older.block, t.older.timestamp), `, the state1 base: ${olderWhy(t.older)})`) : null,
                 t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
             h('td', {}, addrLink(t.address)))))))));
     }
+    // Read at the base only, and none held there: not said of the newer block.
+    const none = nonZero ? r.tokens.filter((t) => t.older && t.balance === 0n) : [];
+    for (const t of none) body.append(h('p', { class: t.older.why === 'VerifyError' ? 'warn' : 'muted' }, `${t.symbol}: none as of block `, blockAt(t.older.block, t.older.timestamp), `, the state1 base; ${olderWhy(t.older)}.`));
+    if (r.atBase === 'Asked') {
+      // The base's stay until the newest are read, and the button comes back if they are not.
+      const out = h('div', {});
+      const button = h('button', { type: 'button', onclick: async () => {
+        button.disabled = true;
+        const got = await read(tokens, out, nonZero);
+        button.disabled = false;
+        if (got && !got.atBase && !got.tokens.some((t) => t.error && !t.missing)) body.replaceChildren(out);
+        else if (got?.atBase) out.replaceChildren(h('p', { class: 'muted' }, 'The newest block\'s contract storage could not be read from this node. Try again shortly.'));
+      } }, 'Read the current balances');
+      body.append(h('p', {}, button, h('span', { class: 'muted' }, ' About 3,000 small reads for the whole list: several minutes in Freedom Browser.')), out);
+    }
     if (missing) body.append(h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`));
+    return r;
   };
   const add = async () => {
     let a;
@@ -1481,7 +1509,9 @@ function tokenSection(address, seq) {
     }
   };
   // The fixed list is read on its own once the page is drawn, unless it was left first.
-  if (fixed.length) whenShown(listBody, seq, () => read(fixed, listBody, true));
+  // In Freedom, whose read budget the list at a new block would take for minutes, at the
+  // base block, with a button for the newest (measured 2026-12-25: some 3,200 chunks, against 163).
+  if (fixed.length) whenShown(listBody, seq, () => read(fixed, listBody, true, app.node?.kind !== 'freedom'));
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),
     listBody,
@@ -2168,11 +2198,11 @@ const pages = {
         wholeStateInRelease()
           ? 'Not always current: a balance is as of the newest block whose account changes the publisher has stored, a few blocks behind the head while it keeps up, and otherwise as of the older base block. The page names the block; it cannot tell whether a newer one was held back.'
           : 'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
-        ...(wholeStateInRelease() ? ['Token balances and ENS names are as of the base block, named beside them: changes to contract storage since then are not published, so a later transfer or record change does not show.'] : []),
+        ...(wholeStateInRelease() ? ['Token balances are as of the newest block too where the publisher stores contract storage with it, and otherwise as of the base block; ENS names are as of the base block, so a later record change does not show. Each names its block.'] : []),
         (app.config.state1Sources ?? []).some((b) => b.nibble === null) && (app.config.state1Sources ?? []).some((b) => b.nibble !== null)
-          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block only, where the node holds them.'
+          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block, and at newer blocks where the publisher stores them, where the node holds them.'
           : (app.config.state1Sources ?? []).length && app.config.state1Sources.every((b) => b.nibble === null)
-            ? 'Coverage: every account. Contract storage and code: at the base block only, where the node holds them.'
+            ? 'Coverage: every account. Contract storage and code: at the base block, and at newer blocks where the publisher stores them, where the node holds them.'
             : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
       // Only for a release that names its batches (`funding`): the mainnet config has none

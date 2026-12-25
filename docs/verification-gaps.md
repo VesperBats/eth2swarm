@@ -122,13 +122,12 @@ keeps up; with no version within 8 slots of the head it is read at the base bloc
 not follow the chain. The page names the block. Whether a newer version was withheld is not
 provable: an older one is shown, labelled with its block.
 
-Not covered yet: storage changes after the base block. The mainnet release reads every
-account, and every storage slot and code at the base block
-([mainnet-run.md](mainnet-run.md)), but the follower publishes account versions only, so
-token balances and ENS records stay at the base block, and the page says so.
+Token balances are read the same way where the follower publishes storage with its versions
+([state1-storage.md](state1-storage.md)), and at the base block otherwise, one token of a
+list included; the page says which. ENS records are read at the base block only, and the page names it.
 
 Token balances (mainnet's release reads a whole base with storage since 2026-12-22): every account, slot and
-code a token's call reads is proved against the base block's state root, and the balance
+code a token's call reads is proved against the state root of the block shown for it, and the balance
 is what the EVM shipped with the release computes from them ([wasm-evm.md](wasm-evm.md)).
 Not proved: that the token list is complete for an address (the release ships the list),
 and the symbol and decimals, which are what the contract says of itself. A pasted

@@ -7,7 +7,7 @@
 // what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
-import { balances, stateReader } from './tokens.mjs';
+import { atVersion, balances, notTheToken, stateReader } from './tokens.mjs';
 
 /** The token-balance reads one EVM world serves before a new one is made. */
 const WORLD_READS = 50;
@@ -98,6 +98,8 @@ function joinGaps(gaps) {
  */
 export class Chain {
   constructor({ e2s, src, config, trust, readers, now = () => Date.now() / 1000 }) {
+    // The EVM's open worlds (`#inWorld`): `{base, version}`, each once it is read.
+    this.evmWorlds = {};
     this.e2s = e2s;
     this.config = config;
     this.trust = trust;
@@ -133,7 +135,7 @@ export class Chain {
     // state1's bases in the config's order (config.mjs, `state1Sources`).
     const bases = this.config.state1Sources ?? [];
     this.state1 = this.readers.State1
-      ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, notUntil: 0, noVersionsUntil: 0 }))
+      ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, notUntil: 0, noVersionsUntil: 0, noStorageUntil: 0 }))
       : [];
     // Whether the node has a base is asked of the node itself, past the cache, which keeps
     // what any node served (worker.mjs, cache.mjs `uncached`).
@@ -158,8 +160,8 @@ export class Chain {
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
-    if (this.evmWorld) this.#retireWorld(this.evmWorld);
-    this.evmWorld = null;
+    for (const w of Object.values(this.evmWorlds)) this.#retireWorld(w);
+    this.evmWorlds = {};
     this.#closeState1();
     this.state1 = [];
     this.#retireSegments();
@@ -1151,13 +1153,13 @@ export class Chain {
 
   /**
    * The first whole base (no nibble), in the config's order, that this node has: its reader
-   * and owner, `{reader, owner}`, or null. For reads that need every account of a base.
+   * and owner, `{reader, owner, base}` (`base` its entry in `state1`), or null. For reads that need every account of a base.
    */
   async wholeBase() {
     const bases = this.state1;
     for (const b of bases) {
       if (b.nibble !== null) continue;
-      if (b === bases.at(-1) || (await this.#hasBase(b))) return bases === this.state1 && !this.disposed ? { reader: b.reader, owner: b.owner } : null;
+      if (b === bases.at(-1) || (await this.#hasBase(b))) return bases === this.state1 && !this.disposed ? { reader: b.reader, owner: b.owner, base: b } : null;
     }
     return null;
   }
@@ -1221,18 +1223,66 @@ export class Chain {
   }
 
   /**
-   * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
-   * eth_calls in the browser's EVM over state proved against that block's verified header
-   * (the owner's decision, 2026-12-14: the base block first), from the first whole base this
-   * node has (`wholeBase`: a part cannot run a call). `{block, blockHash, owner, tokens}`,
+   * ERC-20 balances of `holder` (tokens.mjs, `balances`) at the newest block with a stored
+   * version, as `balance` reads the account, when that version publishes storage; else at
+   * state1's base block. From local eth_calls in the browser's EVM over state proved against
+   * that block's verified header, from the first whole base this
+   * node has (`wholeBase`: a part cannot run a call). `{block, blockHash, timestamp, head,
+   * atBase, owner, tokens}`: `head` for a block not final yet, `atBase` null, or why
+   * the base's block: `Asked` (`current` false), `NoVersion` (none within reach),
+   * `NoStorage` (the version publishes accounts only), `Missing` or `VerifyError` (the first
+   * token's state). A token whose state that version does not give is read at the base,
+   * `older` its `{block, timestamp, why}`; when the first one's is not given, the whole list is.
    * `{noWholeBase: true}` when the node has none of the release's whole bases, or null when
    * the release names no state1 or this build reads none; a build without the
-   * EVM throws `NoEvm`. The EVM module loads on the first
-   * call; one world per base, kept while the base is, so a second token reuses what the
-   * first read (a proxy's implementation, the caller, the coinbase).
+   * EVM throws `NoEvm`. The EVM module loads on the first call; a second token at the same
+   * block reuses what the first read (`#inWorld`).
    */
-  async tokenBalances(holder, tokens) {
-    return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => ({ tokens: await balances(world, read, holder, tokens, stop) })));
+  async tokenBalances(holder, tokens, { current = true } = {}) {
+    const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop, (e) => nodeFailure(e) && e.name !== 'TimeoutError') });
+    return this.#onWholeBase(async (state, bases, b) => {
+      const atBase = async (some, why) => ({ ...(await this.#inWorld(state, bases, list(some))), head: false, atBase: why });
+      if (!current) return atBase(tokens, 'Asked');
+      if (b.noStorageUntil > this.now()) return atBase(tokens, 'NoStorage');
+      const v = tokens.length ? await this.#versionHeader(b) : null;
+      if (!v) return atBase(tokens, 'NoVersion');
+      // A record that does not verify is never dropped unsaid (docs/wasm-readers.md, *Errors*).
+      const said = (t, block = v.header.number) => {
+        if (t.unread === 'VerifyError') console.warn(`token ${t.address} at block ${block}: ${t.error}`);
+      };
+      let r;
+      try {
+        // The first token alone: a version whose state this node does not have, or that
+        // does not verify, costs one token's reads, not the list's.
+        r = await this.#inWorld(state, bases, list(tokens.slice(0, 1)), v.header);
+        if (r.tokens[0].unread) {
+          said(r.tokens[0]);
+          return atBase(tokens, r.tokens[0].unread);
+        }
+        if (tokens.length > 1) r.tokens.push(...(await this.#inWorld(state, bases, list(tokens.slice(1)), v.header)).tokens);
+      } catch (e) {
+        // The follower publishes accounts only: not tried again for a minute.
+        if (e?.name !== 'NoStorage') throw e;
+        b.noStorageUntil = this.now() + 60;
+        return atBase(tokens, 'NoStorage');
+      }
+      const unread = r.tokens.flatMap((t, i) => (t.unread ? [i] : []));
+      if (unread.length) {
+        for (const i of unread) said(r.tokens[i]);
+        // Those from the base, each with its block; a base not read leaves them as they are.
+        try {
+          const old = await atBase(unread.map((i) => tokens[i]), 'Unread');
+          old.tokens.forEach((t, k) => {
+            said(t, old.block);
+            if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp, why: r.tokens[unread[k]].unread } };
+          });
+        } catch (e) {
+          if (this.disposed || bases !== this.state1 || notTheToken(e)) throw e;
+          console.warn(`the base's token balances: ${e.message}`);
+        }
+      }
+      return { ...r, head: v.head, atBase: null };
+    });
   }
 
   /**
@@ -1563,7 +1613,7 @@ export class Chain {
     return one;
   }
 
-  // `run(state, bases)` on the first whole base this node has (`wholeBase`: a part cannot
+  // `run(state, bases, b)` on the first whole base `b` this node has (`wholeBase`: a part cannot
   // run a call), with the base's owner added to what it gives: `{noWholeBase: true}` when
   // the node has none of the release's whole bases, or null when the release names no
   // state1 or this build reads none; a build without the EVM throws `NoEvm`. A chain
@@ -1588,7 +1638,7 @@ export class Chain {
         if (unsure) throw Object.assign(new Error(`the node did not answer whether it has state1 base ${unsure.owner}: try again shortly`), { name: 'NodeError' });
         return { noWholeBase: true };
       }
-      r = { ...(await run(whole.reader, bases)), owner: whole.owner };
+      r = { ...(await run(whole.reader, bases, whole.base)), owner: whole.owner };
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.#onWholeBase(run, retried + 1);
@@ -1599,23 +1649,25 @@ export class Chain {
     return r;
   }
 
-  // `use(world, read, stop)` in the EVM world at base `state`'s block: `{block, blockHash,
-  // timestamp, …what use gives}`. The EVM module loads on the first call; one world per base, kept
-  // while the base is, so a second read reuses what the first read (a proxy's
-  // implementation, the registry, the caller, the coinbase).
-  async #inWorld(state, bases, use) {
-    const base = await state.base();
-    const header = await this.#header(base.block);
+  // `use(world, read, stop)` in the EVM world at base `state`'s block, or at the version of
+  // the verified header `at`: `{block, blockHash, timestamp, …what use gives}`. The EVM
+  // module loads on the first call; one world for the base and one for the newest version
+  // read, each kept while its block is, so a second read reuses what the first read (a
+  // proxy's implementation, the registry, the caller, the coinbase).
+  async #inWorld(state, bases, use, at = null) {
+    const base = at ? { block: at.number, blockHash: at.hash } : await state.base();
+    const header = at ?? (await this.#header(base.block));
+    const kept = at ? 'version' : 'base';
     // The worker keeps the module (one for every chain), and loads it again if it trapped.
     const evm = await this.readers.loadEvm();
     if (this.disposed) throw new Error('the light client was replaced');
-    let w = this.evmWorld;
+    let w = this.evmWorlds[kept];
     // A world keeps all it was handed: a new one after WORLD_READS reads, so a long visit
     // does not grow the module's memory without end; and one in a module loaded since.
     if (!w || w.evm !== evm || w.state !== state || w.blockHash !== base.blockHash || w.reads >= WORLD_READS) {
       if (w) this.#retireWorld(w);
-      this.evmWorld = null;
-      w = this.evmWorld = { evm, state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, reads: 0, retired: false };
+      delete this.evmWorlds[kept];
+      w = this.evmWorlds[kept] = { evm, state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, reads: 0, retired: false };
     }
     // A world is closed only once no read runs in it.
     w.uses++;
@@ -1623,7 +1675,7 @@ export class Chain {
     // A chain replaced or a reader swapped meanwhile stops the read at its next step.
     const stop = () => this.disposed || bases !== this.state1;
     try {
-      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, stateReader(state, header), stop)) };
+      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, stateReader(at ? atVersion(state) : state, header), stop)) };
     } finally {
       w.uses--;
       if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
@@ -1656,11 +1708,10 @@ export class Chain {
     return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
   }
 
-  // The account at the newest block with a stored version, or null: no head publisher, no
-  // ready record within 8 slots of the head, a head, ready record or header that cannot be
-  // read, or a version or record not there (the base is read then). A version's record
-  // that does not verify is thrown, as for the base.
-  async #versionBalance(b, address) {
+  // The verified header of the newest block with a stored version, `{header, head}` (`head`:
+  // not final yet), or null: no head publisher, no ready record within 8 slots of the head,
+  // or a head, ready record or header that cannot be read.
+  async #versionHeader(b) {
     const state = b.reader;
     // A part of a base never has versions (a follower starts from a whole base), and a
     // release that had no ready record a minute ago is not asked again yet: no misses on
@@ -1690,11 +1741,22 @@ export class Chain {
       // The head, a ready record or a header that cannot be read: the base, which never
       // needed them. A replaced light client is handed on.
       if (e?.name === 'Replaced' || this.disposed) throw e;
+      if (e?.name === 'VerifyError') console.warn(`the newest version: ${e.message}`);
       return null;
     }
+    return { header, head: n > finalized };
+  }
+
+  // The account at the newest block with a stored version (`#versionHeader`), or null: no
+  // such block, or a version or record not there (the base is read then). A version's
+  // record that does not verify is thrown, as for the base.
+  async #versionBalance(b, address) {
+    const v = await this.#versionHeader(b);
+    if (!v) return null;
+    const { header, head } = v;
     try {
-      const r = await state.accountAt(address, header);
-      return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
+      const r = await b.reader.accountAt(address, header);
+      return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
     } catch (e) {
       if (e?.name === 'Missing') return null;
       throw e;
