@@ -288,7 +288,12 @@ impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
         let started = Instant::now();
         let b = tokio::time::timeout(left, self.blocks.indexed(number, hash)).await;
         *self.left.lock().unwrap() = left.saturating_sub(started.elapsed());
-        b.with_context(|| format!("block {number}: the reads took longer than {READ_TIME:?}"))?
+        match b {
+            Ok(b) => b,
+            // The reads before it used most of the time: the next block goes on.
+            Err(_) if left < READ_TIME => Ok(None),
+            Err(_) => anyhow::bail!("block {number}: no answer within {READ_TIME:?}"),
+        }
     }
 
     async fn put(&self, objects: Vec<Object>) -> Result<()> {

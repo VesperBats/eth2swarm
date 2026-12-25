@@ -176,6 +176,9 @@ pub struct Published {
     /// No block is read before this, after a read failed.
     #[serde(skip)]
     quiet: Option<Instant>,
+    /// The blocks of a piece whose reads were not finished: kept for the next try.
+    #[serde(skip)]
+    open: Option<(u64, u64)>,
     /// Blocks read, by hash; not saved.
     #[serde(skip)]
     read: BTreeMap<B256, Indexed>,
@@ -183,7 +186,8 @@ pub struct Published {
 
 /// Where a missing block is read, and where objects go.
 pub trait Io {
-    /// The block `number` with hash `hash`, or `None` where the node has no such block.
+    /// The block `number` with hash `hash`, or `None` where the node has no such block or the
+    /// time for reads is used up. An error keeps the publisher off the node for a while.
     async fn read(&self, number: u64, hash: B256) -> Result<Option<Indexed>>;
     /// Publishes `objects`, and returns once all are stored.
     async fn put(&self, objects: Vec<Object>) -> Result<()>;
@@ -195,6 +199,8 @@ enum Stop {
     Put(anyhow::Error),
     /// This block gets no anchor (yet).
     Skip(anyhow::Error),
+    /// The same, for a block that is not to be had now: nothing went wrong, or it was said.
+    Wait,
 }
 
 impl Published {
@@ -223,14 +229,21 @@ impl Published {
         let number = b.number;
         self.read.insert(hash, b);
         let done = self.publish(io, chain_id, number, hash).await;
-        self.read.retain(|_, b| b.number + KEEP > number);
+        let open = self.open;
+        self.read.retain(|_, b| {
+            b.number + KEEP > number || open.is_some_and(|(a, z)| (a..=z).contains(&b.number))
+        });
         self.blocks.retain(|_, p| p.last + KEEP > number);
         self.groups.retain(|_, p| p.last + REMEMBER > number);
         match done {
             Ok(anchored) => Ok(anchored),
             Err(Stop::Put(e)) => Err(e.context(format!("the tip index of block {number}"))),
+            Err(Stop::Wait) => {
+                tracing::debug!("head: block {number} gets no tip index anchor yet");
+                Ok(false)
+            }
             Err(Stop::Skip(e)) => {
-                tracing::warn!("head: block {number} gets no tip index: {e:#}");
+                tracing::warn!("head: block {number} gets no tip index anchor: {e:#}");
                 Ok(false)
             }
         }
@@ -327,16 +340,12 @@ impl Published {
                 btree_map::Entry::Occupied(e) => e.into_mut(),
                 btree_map::Entry::Vacant(e) => {
                     if self.quiet.is_some_and(|t| Instant::now() < t) {
-                        return Err(Stop::Skip(anyhow::anyhow!(
-                            "a read failed less than {QUIET:?} ago"
-                        )));
+                        return Err(Stop::Wait);
                     }
-                    let read = io
-                        .read(n, h)
-                        .await
-                        .and_then(|b| b.with_context(|| format!("the node has no block {n} {h}")));
-                    match read {
-                        Ok(b) => e.insert(b),
+                    self.open = Some((first, last));
+                    match io.read(n, h).await {
+                        Ok(Some(b)) => e.insert(b),
+                        Ok(None) => return Err(Stop::Wait),
                         Err(why) => {
                             self.quiet = Some(Instant::now() + QUIET);
                             return Err(Stop::Skip(why));
@@ -348,6 +357,7 @@ impl Published {
             hashes.push(h);
             h = parent;
         }
+        self.open = None;
         let all = hashes.iter().flat_map(|h| &self.read[h].appearances);
         let built = build(chain_id, level, last, &hash, all).map_err(Stop::Skip)?;
         io.put(built.objects).await.map_err(Stop::Put)?;
@@ -468,6 +478,49 @@ mod tests {
         assert!(p.groups.is_empty());
     }
 
+    /// A node that answers `.0` more blocks, then has no time.
+    struct Slow(std::sync::Mutex<usize>);
+
+    fn numbered(n: u64) -> (B256, Indexed) {
+        let hash = |n| B256::from(alloy::primitives::U256::from(n));
+        let b = Indexed {
+            number: n,
+            parent: hash(n - 1),
+            appearances: vec![],
+        };
+        (hash(n), b)
+    }
+
+    impl Io for Slow {
+        async fn read(&self, n: u64, _: B256) -> Result<Option<Indexed>> {
+            let mut left = self.0.lock().unwrap();
+            if *left == 0 {
+                return Ok(None);
+            }
+            *left -= 1;
+            Ok(Some(numbered(n).1))
+        }
+        async fn put(&self, _: Vec<Object>) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_read_in_part_goes_on_where_it_stopped() {
+        let io = Slow(Default::default());
+        let mut p = Published::default();
+        // Three reads a block: a group below the head takes three blocks, once the first
+        // four groups are there, far below what is kept of the head.
+        for n in 1000..1060 {
+            *io.0.lock().unwrap() = 3;
+            let (hash, b) = numbered(n);
+            assert!(!p.block(&io, 1, hash, b).await.unwrap());
+        }
+        // The groups that end at 1007 to 1055, and 60 x 3 blocks below in groups of 8.
+        assert_eq!(p.groups.len(), 7 + 60 * 3 / 8);
+        assert!(p.quiet.is_none());
+    }
+
     /// A node that answers no block.
     #[derive(Default)]
     struct Down(std::sync::Mutex<(usize, usize)>);
@@ -488,24 +541,15 @@ mod tests {
         let io = Down::default();
         let mut p = Published::default();
         for n in 1000..1003u64 {
-            let b = Indexed {
-                number: n,
-                parent: B256::from(alloy::primitives::U256::from(n - 1)),
-                appearances: vec![],
-            };
-            let hash = B256::from(alloy::primitives::U256::from(n));
+            let (hash, b) = numbered(n);
             assert!(!p.block(&io, 1, hash, b).await.unwrap());
         }
         let (reads, puts) = *io.0.lock().unwrap();
         assert_eq!(reads, 1);
         assert!(puts >= 3, "each block's own piece is published: {puts}");
         p.quiet = None;
-        let b = Indexed {
-            number: 1003,
-            parent: B256::from(alloy::primitives::U256::from(1002)),
-            appearances: vec![],
-        };
-        p.block(&io, 1, B256::repeat_byte(3), b).await.unwrap();
+        let (hash, b) = numbered(1003);
+        p.block(&io, 1, hash, b).await.unwrap();
         assert_eq!(io.0.lock().unwrap().0, 2);
     }
 }
