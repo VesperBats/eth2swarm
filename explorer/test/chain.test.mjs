@@ -999,10 +999,15 @@ test('segments: logs over two older indexes that both grew', async () => {
   }
 });
 
-test('segments: a hash lookup waits for how far a partly covered older index goes by now', async () => {
+test('segments: a hash not found waits for how far a partly covered older index goes by now', async () => {
   const r = segmentReaders([]);
   let covered = 55;
-  r.Tx1.prototype.head = async function () { return this.owner === addr(0x70) ? { firstBlock: 40, lastBlock: covered } : { firstBlock: 89, lastBlock: 100 }; };
+  let answer = null;
+  r.Tx1.prototype.head = async function () {
+    if (this.owner !== addr(0x70)) return { firstBlock: 89, lastBlock: 100 };
+    await answer;
+    return { firstBlock: 40, lastBlock: covered };
+  };
   let epoch = 7;
   const lc = trust();
   const { refresh } = lc;
@@ -1010,7 +1015,14 @@ test('segments: a hash lookup waits for how far a partly covered older index goe
   const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
   assert.equal((await c.tx(txHash(60, 1))).missing, true);
   [covered, epoch] = [88, 8];
-  assert.equal((await c.tx(txHash(60, 1))).header?.number, 60);
+  let go;
+  answer = new Promise((ok) => { go = ok; });
+  assert.equal((await c.tx(txHash(52, 1))).header?.number, 52, 'at once in what it covered before');
+  const later = c.tx(txHash(60, 1));
+  await new Promise((ok) => setTimeout(ok, 0));
+  go();
+  assert.equal((await later).header?.number, 60);
+  assert.deepEqual((await c.tx(hash(0x5eed))).window, { firstBlock: 40, lastBlock: 100, lastTimestamp: 107 * 12 });
 });
 
 test('segments: a disposed chain hands a read of an older segment on', async () => {

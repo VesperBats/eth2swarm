@@ -837,11 +837,14 @@ export class Chain {
     return this.#use(async ({ lc, head: b }) => {
       const unverified = [];
       const outside = [];
+      const asked = []; // the older indexes being asked how far they go by now
       let window = null;
       const first = await this.#firstBlock();
-      for (const seg of segs) {
+      const add = (list, c) => list.some((x) => x.block === c.block && x.position === c.position) || list.push(c);
+      const look = async (seg) => {
         const head = await this.#indexHead(seg, lc, b);
-        window = { firstBlock: head.firstBlock, lastBlock: window?.lastBlock ?? head.lastBlock };
+        if (seg.index?.reading) asked.push({ seg, read: seg.index.reading, covered: head.lastBlock });
+        window = { firstBlock: Math.min(window?.firstBlock ?? Infinity, head.firstBlock), lastBlock: window?.lastBlock ?? head.lastBlock };
         // Its last block's time where it is the light client's block (null: not known here).
         window.lastTimestamp = window.lastBlock === lc.state.blockNumber ? this.#slotTime(lc.state.finalizedSlot) : null;
         const r = await this.#withSummaries(b, () => seg.reader.find(hash, head, b.reader, b.trusted));
@@ -850,11 +853,11 @@ export class Chain {
           if (hint && r.header.number !== hint.block) hintWrong = true; // found elsewhere
           return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
         }
-        unverified.push(...(r?.unverified ?? []));
+        for (const c of r?.unverified ?? []) add(unverified, c);
         // Below the newest blocks1 segment: an older segment verifies it (`#block`).
         for (const c of r?.outside ?? []) {
           if (c.block < first) {
-            outside.push(c);
+            add(outside, c);
             continue;
           }
           const blk = await this.#block(c.block);
@@ -863,6 +866,17 @@ export class Chain {
           if (hint && c.block !== hint.block) hintWrong = true;
           return { tx: this.#txOut(t, blk.receipts[c.position]), header: this.#headerOut(blk.header), hintWrong };
         }
+        return null;
+      };
+      for (const seg of segs) {
+        const found = await look(seg);
+        if (found) return found;
+      }
+      // In nothing they covered before: once more in those that cover more by now.
+      for (const { seg, read, covered } of asked.splice(0)) {
+        await read;
+        const found = seg.index?.head.lastBlock === covered ? null : await look(seg);
+        if (found) return found;
       }
       if (unverified.length || outside.length) return { unverified, outside, window, hintWrong };
       if (notYet) throw notYet;
@@ -875,8 +889,7 @@ export class Chain {
   // block, once per epoch; for an older segment, its last block, once for the reader's life if
   // its index covers it all, else (one still being uploaded) once per epoch too, or a
   // minute after a read that failed, but off the reads' path: that search is long while
-  // nothing new is there, and the head held meanwhile still holds. A hash lookup waits for it:
-  // it comes here only when no newer index has the hash, and cannot say what is not covered.
+  // nothing new is there, and the head held meanwhile still holds.
   async #indexHead(seg, lc, b) {
     const list = this.segs.tx1.includes(seg) ? this.segs.tx1 : this.segs.addr1;
     const newest = seg === list.at(-1);
@@ -899,9 +912,7 @@ export class Chain {
           },
         );
       }
-      if (list === this.segs.addr1) return held.head;
-      await held.reading;
-      if (seg.index) return seg.index.head;
+      return held.head;
     }
     const head = await reader.head(n);
     if (newest) seg.index = { epoch, head };
