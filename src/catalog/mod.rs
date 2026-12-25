@@ -62,7 +62,7 @@ pub enum Command {
         check_bee: Option<Url>,
         /// Private key of the feed's owner, used for nothing else.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
-        key: PrivateKeySigner,
+        key: String,
         /// Start the feed: required for update 0 only, refused after it.
         #[arg(long)]
         first: bool,
@@ -130,6 +130,7 @@ pub async fn run(bee: &Bee, command: Command) -> Result<()> {
             confirm_wait,
         } => {
             let list = List::load(&list)?;
+            let key = signer(&key)?;
             let p = publish::Publisher {
                 bee: bee.clone(),
                 check_bee: other(check_bee)?,
@@ -172,16 +173,17 @@ pub async fn run(bee: &Bee, command: Command) -> Result<()> {
         Command::Feed { owner, key } => {
             let owner = match owner {
                 Some(owner) => owner,
-                // Its value is never repeated in the error.
-                None => key
-                    .and_then(|k| k.trim().parse::<PrivateKeySigner>().ok())
-                    .context("the key (ETH2SWARM_KEY) is not a private key")?
-                    .address(),
+                None => signer(&key.context("no owner")?)?.address(),
             };
             print_feed(&feed_of(owner))?
         }
     }
     Ok(())
+}
+
+/// The signer of a private key.
+fn signer(key: &str) -> Result<PrivateKeySigner> {
+    (key.trim().parse().ok()).context("the key (ETH2SWARM_KEY) is not a private key")
 }
 
 /// The catalog feed of `owner`.

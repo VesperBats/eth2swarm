@@ -9,21 +9,36 @@ import { DATASETS, SEGMENTED } from './config.mjs';
 export const DAILY_S = 24 * 3600;
 export const HOURLY_S = 3600;
 
-// An older blocks1 segment is read from its end record, which only an ended one has. So of the
-// others only the newest segment is taken: the live one or, without one, a retiring one that
-// reaches past every ended one.
-function blocks1List(entries) {
-  const ended = entries.filter((e) => e.status === 'ended');
+// The catalog's entries of the shipped config's chain with, for each dataset whose live entry
+// this version cannot read, the retiring one it replaces in its place: the one that reaches
+// furthest, past every ended one, while its batch lasts. Without one the dataset has no entry:
+// its ended ones alone would show an ended dataset where the shipped owner may still be read.
+// blocks1 without any live entry the same, but there the ended ones stay.
+function readable(catalog, { chain, anchor }, now) {
+  const today = new Date(now * 1000).toISOString().slice(0, 10); // as `paidUntil`
   const end = (e) => e.last ?? Infinity;
-  const newest = entries.find((e) => e.status === 'live')
-    ?? entries.find((e) => e.status === 'retiring' && ended.every((o) => end(o) <= end(e)));
-  return newest ? [newest, ...ended] : ended;
+  const datasets = [...new Set(catalog.datasets.map((e) => e.dataset))].flatMap((d) => {
+    const list = entriesOf(catalog, chain, d);
+    const unread = catalog.datasets.some((e) => e.chain === chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length);
+    if (list.some((e) => e.status === 'live') || (!unread && d !== 'blocks1')) return list;
+    const ended = list.filter((e) => e.status === 'ended');
+    const old = list
+      .filter((e) => e.status === 'retiring' && (e.paidUntil ?? today) >= today && ended.every((o) => end(o) <= end(e))
+        && (d !== 'lc1' || e.firstPeriod <= anchor.period))
+      .reduce((a, e) => (a && end(a) >= end(e) ? a : e), null);
+    if (!old) return unread ? [] : list;
+    return [{ ...old, status: 'live' }, ...list.filter((e) => e !== old)];
+  });
+  return { ...catalog, datasets };
 }
 
 // The segments of a dataset (config.mjs, `segments`) from its entries: every block is the
 // first entry's that covers it, in their order of preference, so no two overlap.
 function segmentsOf(dataset, entries) {
-  const list = dataset === 'blocks1' ? blocks1List(entries) : entries;
+  // An older blocks1 segment is read from its end record, which only an ended one has: of the
+  // others only the first is taken, and a retiring one only where nothing else is there.
+  const lasting = entries.filter((e, i) => i === 0 || e.status === 'ended');
+  const list = dataset === 'blocks1' ? lasting : entries;
   const out = [];
   for (const e of list) {
     let from = e.first;
@@ -47,13 +62,11 @@ function segmentsOf(dataset, entries) {
  * older than the release, or need a newer one. So does one whose live entry is not readable,
  * unless a readable retiring one still stands in for it. No catalog: `shipped` itself.
  */
-export function withCatalog(shipped, catalog) {
+export function withCatalog(shipped, catalog, now = Date.now() / 1000) {
   if (!catalog) return shipped;
-  // A live entry this version cannot read: its other entries alone would show an ended
-  // dataset where the shipped owner may still be read.
-  const unread = (d) => catalog.datasets.some((e) => e.chain === shipped.chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length)
-    && entriesOf(catalog, shipped.chain, d).every((e) => e.status === 'ended');
-  const entries = (d) => (unread(d) ? [] : entriesOf(catalog, shipped.chain, d));
+  const { chain } = shipped;
+  const usable = readable(catalog, shipped, now);
+  const entries = (d) => entriesOf(usable, chain, d);
   const owners = { ...shipped.owners };
   const segments = { ...shipped.segments };
   let { state1Sources } = shipped;
@@ -63,11 +76,9 @@ export function withCatalog(shipped, catalog) {
     segments[d] = list;
     owners[d] = list.at(-1).owner;
   }
-  const lc1 = unread('lc1') ? null : lc1Entry(catalog, shipped.chain, shipped.anchor.period);
+  const lc1 = lc1Entry(usable, chain, shipped.anchor.period);
   if (lc1) owners.lc1 = lc1.owner;
-  // The head being replaced, while the new one needs a newer version.
-  const head = headEntry(catalog, shipped.chain)
-    ?? (needsNewer(catalog, shipped.chain).includes('head') ? entries('head').find((e) => e.status === 'retiring') : null);
+  const head = headEntry(usable, chain);
   if (head) owners.head = head.owner;
   // The newest state first, then older bases where a node lacks it: live, ended, retiring.
   const rank = ['live', 'ended', 'retiring'];
