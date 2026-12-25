@@ -15,7 +15,7 @@ use anyhow::{Result, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, group_ref, halves, stored};
 use ethswarm_verify::state1::records::Cut;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// A bucket's accounts, sorted by key: every one, below the cut too.
 pub trait Buckets {
@@ -151,25 +151,95 @@ pub struct View<'a> {
     pub buckets: &'a dyn Buckets,
     pub refs: &'a dyn Refs,
     pub above: &'a [BlockDiff],
+    /// Which of `above` hold what; without it each is asked, newest first.
+    pub index: Option<&'a Index>,
+}
+
+/// Which of a run of block diffs changed each bucket and reference: their numbers, oldest
+/// first. Hundreds of blocks wait above the copy while a merge runs ([`super::merging`]), and
+/// a block looks up tens of thousands of references.
+#[derive(Debug, Default)]
+pub struct Index {
+    buckets: HashMap<u32, Vec<u64>>,
+    refs: HashMap<(u8, u32), Vec<u64>>,
+}
+
+/// Takes block `n`, the first (`oldest`) or the last of those under each of `keys`, away.
+fn forget<K: std::hash::Hash + Eq>(
+    m: &mut HashMap<K, Vec<u64>>,
+    keys: impl Iterator<Item = K>,
+    n: u64,
+    oldest: bool,
+) {
+    for k in keys {
+        let v = m.get_mut(&k).expect("an indexed key");
+        let gone = if oldest { Some(v.remove(0)) } else { v.pop() };
+        assert_eq!(gone, Some(n), "the index of the head's blocks");
+        if v.is_empty() {
+            m.remove(&k);
+        }
+    }
+}
+
+impl Index {
+    /// `d` is the newest block now.
+    pub fn push(&mut self, d: &BlockDiff) {
+        for b in d.buckets.keys() {
+            self.buckets.entry(*b).or_default().push(d.number);
+        }
+        for k in d.refs.keys() {
+            self.refs.entry(*k).or_default().push(d.number);
+        }
+    }
+
+    /// `d`, the oldest block (`oldest`) or the newest, is gone.
+    pub fn remove(&mut self, d: &BlockDiff, oldest: bool) {
+        let n = d.number;
+        forget(&mut self.buckets, d.buckets.keys().copied(), n, oldest);
+        forget(&mut self.refs, d.refs.keys().copied(), n, oldest);
+    }
 }
 
 impl View<'_> {
+    /// The newest diff above the tables that `held` finds something in; with the index, the
+    /// one it names (`blocks`).
+    fn newest<T>(
+        &self,
+        blocks: impl Fn(&Index) -> Option<&Vec<u64>>,
+        held: impl Fn(&BlockDiff) -> Option<T>,
+    ) -> Result<Option<T>> {
+        let Some(index) = self.index else {
+            return Ok(self.above.iter().rev().find_map(held));
+        };
+        let Some(n) = blocks(index).and_then(|v| v.last()) else {
+            return Ok(None);
+        };
+        self.above
+            .first()
+            .and_then(|d| self.above.get(n.checked_sub(d.number)? as usize))
+            .and_then(held)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("state1: the index names block {n}, which lacks it"))
+    }
+
     pub fn bucket(&self, b: u32) -> Result<Vec<Entry>> {
-        for d in self.above.iter().rev() {
-            if let Some((_, after)) = d.buckets.get(&b) {
-                return Ok(after.clone());
-            }
+        let above = self.newest(
+            |i| i.buckets.get(&b),
+            |d| d.buckets.get(&b).map(|(_, after)| after.clone()),
+        )?;
+        match above {
+            Some(after) => Ok(after),
+            None => self.buckets.get(b),
         }
-        self.buckets.get(b)
     }
 
     pub fn reference(&self, depth: u8, pos: u32) -> Result<B256> {
-        for d in self.above.iter().rev() {
-            if let Some((_, after)) = d.refs.get(&(depth, pos)) {
-                return Ok(*after);
-            }
+        let k = (depth, pos);
+        let above = self.newest(|i| i.refs.get(&k), |d| d.refs.get(&k).map(|(_, a)| *a))?;
+        match above {
+            Some(after) => Ok(after),
+            None => self.refs.get(depth, pos),
         }
-        self.refs.get(depth, pos)
     }
 
     /// The account under `key`.

@@ -4,6 +4,7 @@
 
 use super::disk::Disk;
 use super::follow::{Follower, Out};
+use super::merging::Pace;
 use super::rpc_source::RpcSource;
 use super::storage_slices::StorageSlices;
 use crate::sink::{Object, Saved, Sink};
@@ -116,16 +117,19 @@ impl Out for SinkOut {
 }
 
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new.
+/// new. A merge's records are sent at `merge_rate` a second (0: as fast as they are made).
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     dir: &Path,
     copy: Disk,
     storage: Option<StorageSlices>,
     mut src: RpcSource,
     out: &mut SinkOut,
+    merge_rate: u32,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut f = Follower::open(dir, copy, storage, out)?;
+    f.pace = Pace::new(merge_rate);
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if !f.step(&mut src, out)? {
@@ -137,6 +141,13 @@ pub fn run(
                 "state1 follow: head {tip}, finalized {}, {} records sent",
                 f.copy.state.block, out.sent
             );
+            if let Some((last, sent, took)) = f.merging() {
+                eprintln!(
+                    "state1 follow: merging the slices up to block {last} for {} s, {sent} of \
+                     their records sent",
+                    took.as_secs()
+                );
+            }
             report = Instant::now();
         }
     }

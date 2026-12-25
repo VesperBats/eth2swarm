@@ -202,6 +202,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
             buckets: &buckets,
             refs: &refs,
             above: &diffs,
+            index: None,
         };
         let d = view.apply(n, hash(n), hash(n - 1), root, c).unwrap();
         // A wrong state root is refused.
@@ -232,6 +233,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                     buckets: &buckets,
                     refs: &refs,
                     above: &diffs,
+                    index: None,
                 };
                 let hashes = sidecar::merged_hashes(&older, &newer, &end).unwrap();
                 let mut merged = Vec::new();
@@ -269,6 +271,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
             buckets: &buckets,
             refs: &refs,
             above: &diffs,
+            index: None,
         };
         let crown = view.crown().unwrap();
         for part in 0..3u8 {

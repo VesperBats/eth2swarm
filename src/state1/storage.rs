@@ -326,6 +326,30 @@ pub struct Layer {
     pub forms: BTreeMap<B256, Option<FormRow>>,
 }
 
+impl Layer {
+    /// Puts the layer above this one into it: what a [`View`] reads through the two is read
+    /// through the one.
+    pub fn take_over(&mut self, above: &Layer) {
+        let Layer {
+            contracts,
+            slots,
+            subs,
+            freed,
+            next_id,
+            roots,
+            forms,
+        } = above;
+        self.contracts.extend(contracts);
+        self.slots
+            .extend(slots.iter().map(|(k, v)| (*k, v.clone())));
+        self.subs.extend(subs.iter().map(|(k, v)| (*k, v.clone())));
+        self.freed.extend(freed);
+        self.next_id = next_id.or(self.next_id);
+        self.roots.extend(roots);
+        self.forms.extend(forms);
+    }
+}
+
 /// The storage as of the database's block and the layers above it, oldest first.
 pub struct View<'a> {
     db: &'a Store,

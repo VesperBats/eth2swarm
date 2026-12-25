@@ -306,6 +306,7 @@ impl Source for RpcSource {
 mod tests {
     use super::super::storage::{Changes, Store};
     use super::*;
+    use alloy::providers::Provider;
 
     #[test]
     fn a_blocks_changes_read_the_balance_left_to_a_vanished_contract() {
@@ -362,6 +363,35 @@ mod tests {
         drop(source);
         drop(rt);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// How long a block's changes take with hundreds of blocks above the storage database, as
+    /// while a merge runs: `ETH2SWARM_STORAGE` a database Erigon (`ETH2SWARM_ERIGON`) still
+    /// holds the next blocks of, `ETH2SWARM_BLOCKS` how many. The database is not written.
+    #[test]
+    #[ignore = "needs a storage database and a live Erigon (ETH2SWARM_STORAGE, ETH2SWARM_ERIGON)"]
+    fn a_deep_heads_blocks_take_no_longer() {
+        let var = |k: &str| std::env::var(k).unwrap();
+        let node = || {
+            let timeout = std::time::Duration::from_secs(60);
+            crate::chain::http_provider(var("ETH2SWARM_ERIGON").parse().unwrap(), timeout)
+                .unwrap()
+                .erased()
+        };
+        let store = Store::open(var("ETH2SWARM_STORAGE").as_ref(), 4 << 30).unwrap();
+        let tries = Tries::new(store);
+        let (base, _) = tries.at().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut source = RpcSource::new(rt.handle().clone(), node(), node(), 1, tries).unwrap();
+        let mut at = std::time::Instant::now();
+        for i in 1..=var("ETH2SWARM_BLOCKS").parse().unwrap() {
+            let h = source.header(base + i).unwrap();
+            source.changes(&h).unwrap();
+            if i % 50 == 0 {
+                eprintln!("{i} blocks above: {:?} a block", at.elapsed() / 50);
+                at = std::time::Instant::now();
+            }
+        }
     }
 
     #[test]

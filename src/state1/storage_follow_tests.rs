@@ -6,6 +6,7 @@
 
 use super::follow::{Follower, Header, Out, Source};
 use super::follow_tests::{MemCopy, Records};
+use super::merging::Pace;
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
@@ -27,6 +28,8 @@ use ethswarm_verify::state1::vread::OpenVersion;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const CHAIN: u64 = 1;
 const S: u64 = 64;
@@ -544,6 +547,89 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
             other.view(&[]).form(&key(i)).unwrap(),
             "contract {i}"
         );
+    }
+}
+
+/// While the merge at block 256 (level 7) is held back, the head goes on: its blocks are
+/// published and read, through a reorganization, and none is finalized. A stop in the middle
+/// loses no more than the merge, which is made again with the same bytes; then the blocks
+/// that became final meanwhile are, and the slice takes its halves' place.
+#[test]
+fn the_head_goes_on_while_a_merge_runs() {
+    let mut t = Setup::new("beside");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    // The merge's first record waits, and a step next to not at all.
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    let merge = 256;
+    t.grow(merge + 70, "");
+    let to_tip = |t: &mut Setup, f: &mut Follower<MemCopy>| {
+        let mut idle = 0;
+        // Steps at the tip while the merge waits: a few, to see it stay.
+        while idle < 5 {
+            assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+            idle = if f.tip().1 == t.chain.blocks.last().unwrap().header.hash
+                && f.merging().is_some()
+            {
+                idle + 1
+            } else {
+                0
+            };
+        }
+    };
+    to_tip(&mut t, &mut f);
+    assert_eq!(f.merging().unwrap().0, merge);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 70));
+    t.grow(merge + 100, "");
+    to_tip(&mut t, &mut f);
+    t.chain.blocks.truncate((merge + 95 - S) as usize);
+    t.grow(merge + 140, "fork");
+    to_tip(&mut t, &mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
+    assert!(!f.state.stored.contains_key(&(7, merge)));
+    assert_eq!(f.state.merged, merge - 1);
+    for n in [
+        merge,
+        merge + 1,
+        merge + 71,
+        merge + 96,
+        merge + 128,
+        merge + 140,
+    ] {
+        t.check(n);
+    }
+
+    // A stop: the merge's thread ends with the follower, and the directories are free.
+    let copy = f.copy.clone();
+    drop(f);
+    assert_eq!(Arc::strong_count(&copy), 1);
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    to_tip(&mut t, &mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
+
+    // The merge let go: it ends, and the blocks final by now are finalized one by one while
+    // new blocks still come first.
+    f.pace = Pace::new(0);
+    while f.merging().is_some() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.merged, merge);
+    assert!(f.state.stored[&(7, merge)].m7.is_some());
+    for i in 1..=10 {
+        t.grow(merge + 140 + i, "fork");
+        for _ in 0..2 {
+            assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+        }
+        assert_eq!(f.tip().0, merge + 140 + i);
+        assert_eq!(f.copy.block.0, merge + i);
+    }
+    t.run(&mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge + 80, merge + 150));
+    for n in [merge, merge + 64, merge + 100, merge + 141, merge + 150] {
+        t.check(n);
     }
 }
 
