@@ -400,7 +400,6 @@ fn hash_groups(cut: Cut, t: u8, bits: u32, sorted: &[HashChange]) -> Result<Vec<
 }
 
 /// Builds the slice of level `level` whose last block has hash `hash`, in memory.
-#[allow(clippy::too_many_arguments)]
 pub fn build(
     chain: u64,
     cut: Cut,
@@ -576,7 +575,9 @@ pub(super) enum AtStart {
     Held,
     /// Another node there.
     Changed,
-    /// No node there. The start's extension that passes the path, if one does: from it
+    /// No record of a node found there by the rule: none is there, only a leaf-form record
+    /// further up holds it, or ([`Reuse::SameParent`]) it is not one step below the parent's
+    /// own path. The start's extension that passes the path, if one does: from it
     /// everything the start holds below the path is reached.
     Absent(Option<StartNode>),
 }

@@ -427,10 +427,11 @@ backfill to that `n` (it goes on from an earlier run, so the bulk is done while 
 runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
 stored (a version is sent only after everything it names), then start the follower with the
 backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
-`n` it had published keep their versions. `--cheapest-chunk-counts` (state1-versions.md,
-*Changing the search*) is given to each of the two commands that is to use it: the follower
-does not take it from the backfill. Only the block after the last one the backfill finished
-stays with the backfill's search, since it may have begun it. Once the follower has written
+`n` it had published keep their versions. `--cheapest-chunk-counts` and
+`--reuse-held-nodes` (state1-versions.md, *Changing the search*, *Changing the rule*) are
+given to each of the two commands that is to use them: the follower does not take them from
+the backfill. Only the block after the last one the backfill finished
+stays with the backfill's rules, since it may have begun it. Once the follower has written
 storage slices, a backfill refuses to go on in that directory; one a
 follower of an older build wrote from is not known, so none may be run there. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
