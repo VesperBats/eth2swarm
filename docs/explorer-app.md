@@ -93,7 +93,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   first, the newest open. The head and the home page read the newest; a block of an older,
   ended segment is read through that segment's end record (found once per reader); a hash
   is looked up in the newest tx1 first, a candidate below the live blocks1 verified through
-  the older one; an address's history runs from the newest addr1 into the older ones.
+  the older one; an address's history runs from the newest addr1 into the older ones. What
+  the pages do while an older segment is still being uploaded: *Older segments*, below.
 - **Head blocks** (*Head blocks* there): with `owners.head`, the home page shows the newest
   optimistic update the light client verifies and the blocks from it down by parent hash,
   every slot while visible, marked not finalized with the signers; a head block has a
@@ -212,6 +213,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, the worker's verified read of the release's postage records (`provenFunding`, docs/lc1-postage.md) or `eth_call`s of PostageStamp on Gnosis Chain through the RPC the visitor chose, their own or the release's public ones in turn (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
 | `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. `metamaskLink` and `isMobile`: the MetaMask app's link, offered on a phone with no wallet. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances and ENS lookups at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
+| `explorer/src/rpc.mjs` | A small JSON-RPC subset over the worker's reads, for an app that embeds the worker (*The RPC subset*). The explorer's own pages do not use it. |
 | `explorer/src/ens.mjs` | ENS names (*ENS names*): the normalized form of a name typed or linked (ENSIP-15, for ASCII names only), whether a primary name is its own normalized form, and which chains have names (`ensOn`, `ensRefusal`). |
 | `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`. |
 | `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; a block's time beside its number (`when`: an age within a day, else its date); role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
@@ -318,6 +320,70 @@ in use, why the last read failed, and which datasets need a newer release.
 
 **The anchor is never taken from it**: whoever holds the feed's key could then forge the
 chain (catalog-feed.md, *Trust*).
+
+## Older segments
+
+How `Chain` reads the segments below the newest one, for the explorer's pages and for the
+RPC subset alike, while their upload is not finished or the node has only a part of them:
+
+- **An older blocks1 segment without an end record** is read under the newest segment's
+  trusted block: a closed period verifies through its period record and the summaries, as
+  always. That block is taken again when the light client enters a new period, or, if the
+  newest segment's trusted block was behind the light client, in the next epoch.
+- **An older addr1 segment that the node did not return** ends the history there:
+  `addressEntries` names its blocks in `unread`, and the address page says so. It may be on
+  another node, or come with another try.
+- **An older index that covers a part of its segment** is used as far as it goes.
+  `addressEntries` names in `gaps` the blocks among the segments that no index covers, and
+  the address page names them too. Whether it covers more by now is asked once per
+  light-client epoch, beside the reads and not in front of them: an address page may show
+  the older state once, while `logs` waits for the answer when its range has blocks the
+  index did not cover, and a lookup by hash when it did not find the transaction
+  without it.
+- **`historyReach()`** asks the node how far each segment goes, as a hint for the page: an
+  older index's `last` is the newest block it covers. The reads after it go at least that far.
+
+## The RPC subset
+
+An app that speaks Ethereum's JSON-RPC (a wallet) can run this worker in an RPC's place:
+the worker's op `rpc({method, params})` answers `{result}` or `{error: {code, message,
+data}}` (`explorer/src/rpc.mjs`), and its op `baseBlock()` names the block it answers at.
+Nothing in it asks an RPC node.
+
+- **One block.** Every state read answers at state1's base block, which is `latest`,
+  `finalized` and `safe` here and what `eth_blockNumber` gives: a nonce, an owner list and a
+  balance read together are of one state. It is the base's age old, so an app must show the
+  block and must not sign or send on it unawares. Another block's state, `pending` and
+  `earliest` are errors. It needs a whole base (`Chain.wholeBase`); blocks and logs whose
+  blocks are named by number, and transactions, need none.
+- **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
+  `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
+  only), `eth_getTransactionByHash` (without the
+  signatures; an authorization names its `authority`), `eth_getTransactionReceipt`
+  (without the bloom) and `eth_getLogs` (one contract). Any other is `-32601`.
+- **Errors, never guesses.** State or a record not on the node, a node without a whole base,
+  a transaction not found (tx1 covers a window, so `null` would claim too much) and logs from
+  before the history starts or from blocks no address index covers (`data.firstBlock`: the
+  first block after them) are `-32001`; a request past its read limit
+  `-32005`; a call field the module cannot honour (a value, a gas limit below its 30,000,000,
+  an override) `-32602`. A revert is code 3 with its output.
+- **State that is still current.** The op `newestAccount({address})` gives the account at the
+  newest block the node has a version for, and `unchanged`: its storage root and code hash
+  are the base's. Then every slot of that one contract read at the base is proved for the
+  newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
+- **Logs after the state's block.** `latest` is the state's block for logs too, but a filter
+  may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
+  verified and that addr1 covers. An app that shows them must say that they are newer than
+  the state beside them.
+- **An address's history, page by page.** The op `addressEntries` names the places,
+  and `txAt({number, index})` gives the transaction at one of them (`index` is the entry's `slot` less
+  one) with its receipt. Its block's files are read at once and checked whole, but only that
+  transaction's sender is recovered, which is most of the cost of a body.
+- **Older segments while they are uploaded** (*Older segments*, above). A page of a history
+  must say what `gaps` and `unread` of `addressEntries` name.
+- **Logs** are found through addr1 (`EMITTER`) and taken from verified receipts. A log cannot
+  be forged, but one would be missing if addr1 left its block out: that no block is left out
+  is its publisher's word, not proved.
 
 ## Building and running
 
