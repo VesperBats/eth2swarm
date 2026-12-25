@@ -307,9 +307,9 @@ The worker starts with the catalog this browser kept, or the shipped owners, and
 feed beside the pages, which never wait for it: at start when the last read is a day old,
 then daily, and when a page's records are missing, at most once an hour. If it names other
 owners, the readers start over on them (the light client only if lc1's owner changed, from
-the anchor in use) and the page is drawn again. A dataset the catalog has no readable entry for keeps
-its shipped owner. Of blocks1, only `live` and `ended` entries make older segments: a
-`retiring` one has no end record to read it from. The settings say which update is in use,
+the anchor in use) and the page is drawn again. A dataset the catalog has no readable entry for, or
+a `live` one that needs a newer release, keeps its shipped owner. Of blocks1, only `ended`
+entries make older segments: they are read from the end record, which the others lack. The settings say which update is in use,
 why the last read failed, and which datasets need a newer release.
 
 **The anchor is never taken from it**: whoever holds the feed's key could then forge the

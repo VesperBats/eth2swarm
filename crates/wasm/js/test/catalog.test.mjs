@@ -121,6 +121,15 @@ test('the kept catalog stands in for one that cannot be read', async () => {
   assert.equal(again.length, 2);
   const kept = await C.keptCatalog(e2s, store, { owner });
   assert.deepEqual([kept.index, kept.at, kept.catalog.datasets.length], [6, 6, 7]);
+  // Another tab keeps update 6 while this one reads 5 from a node behind.
+  const two = memory();
+  const behind = source({ drop: upTo(6) });
+  const racing = { ...behind, chunk: async (a) => {
+    if (!two.m.size) await C.currentCatalog(e2s, source(), two, { owner, now: 7 });
+    return behind.chunk(a);
+  } };
+  assert.equal((await C.currentCatalog(e2s, racing, two, { owner, now: 8 })).index, 6);
+  assert.equal((await C.keptCatalog(e2s, two, { owner })).index, 6);
   // A file this version does not read is as none.
   for (const v of store.m.values()) v.file = new TextEncoder().encode('{"schema": 2}');
   assert.equal(await C.keptCatalog(e2s, store, { owner }), null);

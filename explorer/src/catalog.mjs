@@ -12,10 +12,10 @@ export const HOURLY_S = 3600;
 // The segments of a dataset (config.mjs, `segments`) from its entries: every block is the
 // first entry's that covers it, in their order of preference, so no two overlap.
 function segmentsOf(dataset, entries) {
-  // An older blocks1 segment is read from its end record, which only an ended one has: a
-  // retiring one is taken only where nothing else is there.
-  const lasting = entries.filter((e) => e.status !== 'retiring');
-  const list = dataset === 'blocks1' && lasting.length ? lasting : entries;
+  // An older blocks1 segment is read from its end record, which only an ended one has: of the
+  // others only the first is taken, and a retiring one only where nothing else is there.
+  const lasting = entries.filter((e, i) => i === 0 || e.status === 'ended');
+  const list = dataset === 'blocks1' ? lasting : entries;
   const out = [];
   for (const e of list) {
     let from = e.first;
@@ -35,12 +35,15 @@ function segmentsOf(dataset, entries) {
 
 /**
  * `shipped` (config.mjs's config) with the owners the `catalog` names for its chain. A
- * dataset the catalog has no readable entry for keeps the shipped one: the catalog may be
+ * dataset the catalog has no readable entry for, or a live one that is not, keeps the shipped one: the catalog may be
  * older than the release, or need a newer one. No catalog: `shipped` itself.
  */
 export function withCatalog(shipped, catalog) {
   if (!catalog) return shipped;
-  const entries = (d) => entriesOf(catalog, shipped.chain, d);
+  // A live entry this version cannot read: its other entries alone would show an ended
+  // dataset where the shipped owner may still be read.
+  const unread = (d) => catalog.datasets.some((e) => e.chain === shipped.chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length);
+  const entries = (d) => (unread(d) ? [] : entriesOf(catalog, shipped.chain, d));
   const owners = { ...shipped.owners };
   const segments = { ...shipped.segments };
   let { state1Sources } = shipped;
@@ -50,9 +53,9 @@ export function withCatalog(shipped, catalog) {
     segments[d] = list;
     owners[d] = list.at(-1).owner;
   }
-  const lc1 = lc1Entry(catalog, shipped.chain, shipped.anchor.period);
+  const lc1 = unread('lc1') ? null : lc1Entry(catalog, shipped.chain, shipped.anchor.period);
   if (lc1) owners.lc1 = lc1.owner;
-  const head = headEntry(catalog, shipped.chain);
+  const head = unread('head') ? null : headEntry(catalog, shipped.chain);
   if (head) owners.head = head.owner;
   // The newest state first, then older bases where a node lacks it: live, ended, retiring.
   const rank = ['live', 'ended', 'retiring'];

@@ -818,11 +818,14 @@ export class Chain {
           continue;
         }
         const r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
-        found.push(...r.entries);
+        // An index may reach below its segment (config.mjs, catalog.mjs): from there on the
+        // next segment answers.
+        const own = r.entries.filter((e) => seg.first === null || e.block >= seg.first);
+        const rest = r.more && own.length === r.entries.length;
+        found.push(...own);
         indexFirst = r.firstBlock;
-        if (r.more) more = true;
-        else if (found.length >= limit && i < segs.length - 1) more = true;
-        if (r.more) break;
+        if (rest || (found.length >= limit && i < segs.length - 1)) more = true;
+        if (rest) break;
       }
       indexFirst = this.segs.addr1[0].first ?? indexFirst;
       const firstBlock = await this.#firstBlock();

@@ -36,6 +36,14 @@ test('a catalog of the shipped owners changes nothing', () => {
   assert.equal(differs(c, withCatalog(c, less)), false);
 });
 
+test('a live entry this version cannot read leaves the dataset as shipped', () => {
+  const c = config();
+  const r = withCatalog(c, catalog(
+    range('blocks1', 5, 0, 1000, 'ended'), { ...range('blocks1', 6, 1001, null, 'live'), unknownKinds: [99] },
+    range('tx1', 6, 0, null, 'live')));
+  assert.deepEqual([r.segments.blocks1, r.owners.blocks1, r.owners.tx1], [c.segments.blocks1, o(1), o(6)]);
+});
+
 test('new owners replace the shipped ones', () => {
   const c = config();
   const r = withCatalog(c, catalog(
@@ -61,6 +69,9 @@ test('segments do not overlap, and the preferred entry has its whole range', () 
   assert.deepEqual(segs('tx1', [2, 100, null, 'live'], [3, 100, 300, 'retiring']), [{ owner: o(2), first: null, last: null }]);
   // An older blocks1 segment needs an end record: not a retiring one.
   assert.deepEqual(segs('blocks1', [2, 100, null, 'live'], [3, 0, 150, 'retiring']), [{ owner: o(2), first: null, last: null }]);
+  // Nor a second live one.
+  assert.deepEqual(segs('blocks1', [2, 100, null, 'live'], [3, 0, null, 'live'], [4, 0, 50, 'ended']), [
+    { owner: o(4), first: 0, last: 50 }, { owner: o(2), first: 100, last: null }]);
   assert.deepEqual(segs('blocks1', [3, 0, 150, 'retiring']), [{ owner: o(3), first: 0, last: 150 }]);
 });
 

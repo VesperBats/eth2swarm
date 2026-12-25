@@ -1115,12 +1115,14 @@ open(sys.argv[2], "w").write(json.load(open(sys.argv[1]))["file"])
 PY
 bzz_ok "$CAT_FEED/" "$CAT/update0.json"
 grep -qi '^content-type: application/json' "$SITE.hdr" || { echo "FAIL: the catalog's type: $(cat "$SITE.hdr")"; exit 1; }
-$BIN --bee "$READ_BEE" catalog show "$CAT_OWNER" | grep -q '"last": 383' || { echo "FAIL: catalog show"; exit 1; }
+OUT=$($BIN --bee "$READ_BEE" catalog show "$CAT_OWNER") || { echo "FAIL: catalog show does not read"; exit 1; }
+grep -q '"last": 383' <<<"$OUT" || { echo "FAIL: catalog show"; exit 1; }
 # Another list is another update.
 sed -i 's/"ended"/"retiring"/' "$CAT/list.json"
 OUT=$(cat_publish) || { echo "FAIL: the second catalog update"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "^update 1 written" || { echo "FAIL: no update 1: $OUT"; exit 1; }
-$BIN --bee "$READ_BEE" catalog show "$CAT_OWNER" | grep -q '"retiring"' || { echo "FAIL: catalog show after update 1"; exit 1; }
+OUT=$($BIN --bee "$READ_BEE" catalog show "$CAT_OWNER") || { echo "FAIL: catalog show does not read"; exit 1; }
+grep -q '"retiring"' <<<"$OUT" || { echo "FAIL: catalog show after update 1"; exit 1; }
 rm -rf "$CAT"
 echo "ok: the catalog refuses entries its records contradict, writes each update once, and reads back through Bee's feed lookup and the tool"
 

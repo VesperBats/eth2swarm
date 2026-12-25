@@ -105,6 +105,11 @@ fn a_list_is_read_strictly() {
         ("/datasets/0/status", json!("paused"), "unknown"),
         ("/datasets/1/dataset", json!("blocks1"), "listed twice"),
         ("/datasets", json!([]), "no datasets"),
+        (
+            "/movedTo",
+            json!({"owner": owner, "topic": "t", "x": 1}),
+            "movedTo",
+        ),
     ];
     for (at, value, why) in cases {
         let mut v = good.clone();
@@ -284,6 +289,18 @@ async fn the_feed_moves_to_another_batch() {
     assert_eq!(publisher(&bee, next).restamp(&state).await.unwrap(), 2);
     let s = State::open(&state).unwrap();
     assert!(s.updates.iter().all(|u| u.batch == next && u.confirmed));
+    // A run stopped inside an update: its chunks are on the batch, the state says only that
+    // they were begun. Every bucket it fills up counts once.
+    {
+        let mut s = State::open(&state).unwrap();
+        let mut u = s.updates[1].clone();
+        (u.batch, u.stamping) = (batch, Some(next));
+        s.save(u).unwrap();
+        let p = publisher(&bee, next);
+        let all: Vec<_> = s.updates.iter().collect();
+        assert_eq!(p.missing(&[all[1]], &all).unwrap().len(), 0);
+    }
+    assert_eq!(publisher(&bee, next).restamp(&state).await.unwrap(), 2);
     // Both updates' chunks, those they share once.
     let used: u32 = bee.buckets(&next).await.unwrap().counts.iter().sum();
     assert!((8..=14).contains(&used), "{used} chunks");

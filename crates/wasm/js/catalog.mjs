@@ -104,6 +104,9 @@ async function current(e2s, src, store, feed, now) {
     return had ? { ...had, error } : { catalog: null, error };
   }
   try {
+    // Another tab may have kept a newer one meanwhile: never back to an older one.
+    const other = await kept(e2s, store, feed);
+    if (other && other.index > r.index) return { ...other, error: null };
     await store.put(keepKey(feed.owner, feed.topic), { index: r.index, file: r.file, at: now });
   } catch {
     // A full store loses the next start's copy, not this answer.

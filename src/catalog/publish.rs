@@ -33,6 +33,9 @@ const DRIFT_DAYS: u64 = 2;
 /// Days left at which the feed's own batch is warned about.
 const BATCH_LOW_DAYS: i64 = 60;
 
+/// Chunks in wire form by address.
+type Chunks = BTreeMap<B256, Vec<u8>>;
+
 /// One update as it was made, kept for good: `update-<n>.json` in the state directory.
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Saved {
@@ -52,6 +55,9 @@ pub(super) struct Saved {
     pub update: String,
     /// The batch it was last stamped with.
     pub batch: B256,
+    /// The batch a put of it began to stamp it with: some of its chunks may be on it.
+    #[serde(default)]
+    pub stamping: Option<B256>,
     /// Every chunk read back through another node.
     pub confirmed: bool,
 }
@@ -102,6 +108,7 @@ impl Saved {
             chunks: chunks.values().map(hex::encode).collect(),
             update: hex::encode(update.wire()),
             batch,
+            stamping: None,
             confirmed: false,
         };
         saved.bytes()?;
@@ -109,7 +116,7 @@ impl Saved {
     }
 
     /// Its chunks by address and its update, checked: what the file says is what it names.
-    pub(super) fn bytes(&self) -> Result<(BTreeMap<B256, Vec<u8>>, B256, Vec<u8>)> {
+    pub(super) fn bytes(&self) -> Result<(Chunks, B256, Vec<u8>)> {
         let mut chunks = BTreeMap::new();
         for c in &self.chunks {
             let w = hex::decode(c)?;
@@ -198,7 +205,7 @@ impl State {
     }
 
     /// Writes `u` durably, replacing the file as a whole, and keeps it.
-    fn save(&mut self, u: Saved) -> Result<()> {
+    pub fn save(&mut self, u: Saved) -> Result<()> {
         use std::io::Write;
         let path = self.path(u.index);
         let tmp = path.with_extension("tmp");
@@ -332,9 +339,8 @@ impl Publisher {
             newest.node_chain
         );
         self.batch_ready().await?;
-        let (done, rest): (Vec<&Saved>, Vec<&Saved>) =
-            updates.iter().partition(|u| u.batch == self.batch);
-        self.room(&rest, &done).await?;
+        let all: Vec<&Saved> = updates.iter().collect();
+        self.room(&all, &all).await?;
         // Those already on the batch too: a run that was stopped is finished by the next.
         for u in &updates {
             self.put(&mut state, u.clone()).await?;
@@ -378,9 +384,10 @@ impl Publisher {
         Ok(())
     }
 
-    /// Refuses updates whose chunks do not all fit the batch's buckets, before any is saved:
-    /// `done` were stamped with it already.
-    async fn room(&self, new: &[&Saved], done: &[&Saved]) -> Result<()> {
+    /// The chunks of `new` that no update of `all` has put on the batch. An update begun
+    /// (`stamping`) counts as put: some of its chunks are in the node's counts, and which is
+    /// not known. If one of the others then finds its bucket full, its put says so.
+    pub(super) fn missing(&self, new: &[&Saved], all: &[&Saved]) -> Result<HashSet<B256>> {
         let addresses = |us: &[&Saved]| -> Result<HashSet<B256>> {
             let mut out = HashSet::new();
             for u in us {
@@ -390,14 +397,20 @@ impl Publisher {
             }
             Ok(out)
         };
-        let done: Vec<&Saved> = done
-            .iter()
-            .copied()
-            .filter(|u| u.batch == self.batch)
-            .collect();
-        let stamped = addresses(&done)?;
+        let mut done = all.to_vec();
+        done.retain(|u| u.batch == self.batch || u.stamping == Some(self.batch));
+        let done = addresses(&done)?;
+        let mut out = addresses(new)?;
+        out.retain(|a| !done.contains(a));
+        Ok(out)
+    }
+
+    /// Refuses updates whose chunks do not all fit the batch's buckets, before any is saved.
+    /// `all`: the updates made so far.
+    async fn room(&self, new: &[&Saved], all: &[&Saved]) -> Result<()> {
+        let missing = self.missing(new, all)?;
         let mut b = self.bee.buckets(&self.batch).await?;
-        for a in addresses(new)?.difference(&stamped) {
+        for a in missing {
             let i = u16::from_be_bytes([a[0], a[1]]) as usize;
             const { assert!(BUCKET_DEPTH == 16) };
             b.counts[i] += 1;
@@ -415,6 +428,10 @@ impl Publisher {
     /// reads back, and marks it confirmed.
     async fn put(&self, state: &mut State, mut u: Saved) -> Result<()> {
         let (chunks, address, update) = u.bytes()?;
+        if u.batch != self.batch && u.stamping != Some(self.batch) {
+            u.stamping = Some(self.batch);
+            state.save(u.clone())?;
+        }
         for (a, w) in &chunks {
             let got = self.bee.upload_chunk(&self.batch, w.clone()).await?;
             ensure!(got == *a, "the node stored chunk {a} as {got}");
@@ -435,6 +452,7 @@ impl Publisher {
             .with_context(|| format!("update {}", u.index))?;
         u.confirmed = true;
         u.batch = self.batch;
+        u.stamping = None;
         state.save(u)
     }
 

@@ -27,6 +27,8 @@ mod publish;
 #[cfg(test)]
 mod tests;
 
+// Parsed once a run: the signing key's size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Checks a list and prints the catalog.json it makes: every entry's records are read
@@ -213,6 +215,9 @@ impl List {
     pub fn parse(text: &[u8]) -> Result<Self> {
         let mut v: Value = serde_json::from_slice(text).context("the list is not JSON")?;
         fields(&v, &["movedTo", "datasets"]).context("the list")?;
+        if v.get("movedTo").is_some_and(|m| !m.is_null()) {
+            fields(&v["movedTo"], &["owner", "topic"]).context("movedTo")?;
+        }
         for e in v["datasets"].as_array().context("datasets: not a list")? {
             let name = e["dataset"].as_str().unwrap_or("a dataset without a name");
             let own: &[&str] = match name {
@@ -226,6 +231,10 @@ impl List {
             ];
             fields(e, &[&common[..], own].concat())
                 .with_context(|| format!("{name} (paidUntil is computed, never given)"))?;
+            if name == "state1" {
+                fields(&e["versions"], &["accounts", "storage"])
+                    .with_context(|| format!("{name}: versions"))?;
+            }
         }
         // The catalog's own parser reads the rest.
         v["schema"] = json!(SCHEMA);

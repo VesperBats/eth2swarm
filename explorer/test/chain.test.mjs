@@ -664,6 +664,29 @@ test('segments: an address\'s history runs from the live index into the old one'
   assert.equal(v.block, 60);
 });
 
+test('segments: an index that reaches below its segment gives nothing of the next one\'s', async () => {
+  // The live index holds 60 and 45 too, below its segment's first block.
+  const r = segmentReaders([]);
+  const all = [99, 95, 80, 60, 45].map((block) => ({ block, slot: 1, roles: 0x40 }));
+  r.Addr1.prototype.head = async (n) => ({ firstBlock: 40, lastBlock: n });
+  r.Addr1.prototype.entries = async function (a, head, { before, limit }) {
+    const list = all.filter((e) => e.block <= head.lastBlock && (!before || e.block < before.block));
+    return { entries: list.slice(0, limit), more: list.length > limit, firstBlock: 40 };
+  };
+  const config = { ...segConfig, segments: { ...segConfig.segments, addr1: segConfig.segments.addr1.map((g, i) => (i ? { ...g, first: 70 } : { ...g, last: 69 })) } };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  for (const limit of [2, 3, 4, 10]) {
+    const seen = [];
+    for (let before = null, more = true; more && seen.length < 9; ) {
+      const p = await c.addressEntries(addr(7), { before, limit });
+      seen.push(...p.entries.map((e) => e.block));
+      more = p.more;
+      before = p.entries.at(-1);
+    }
+    assert.deepEqual(seen, [99, 95, 80, 60, 45], `pages of ${limit}`);
+  }
+});
+
 test('head blocks: the optimistic head, walked down to the newest finalized block', async () => {
   const log = [];
   const r = readers({ log });

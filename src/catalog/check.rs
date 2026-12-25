@@ -9,7 +9,7 @@ use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::lc1::record::{Kind, Record, identifier};
 use ethswarm_verify::state1::records as state1;
 use ethswarm_verify::{addr, tx1};
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 
 use crate::addr::layout::{HeadRecord, UNIT_BLOCKS};
 use crate::swarm::bee::Bee;
@@ -179,7 +179,7 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
                 bee: &quick,
                 entry: e,
             };
-            let found = futures::stream::iter(slot.saturating_sub(HEAD_SLOTS)..=slot)
+            let mut reads = futures::stream::iter(slot.saturating_sub(HEAD_SLOTS)..=slot)
                 .map(|s| async move {
                     let Some(p) = r.if_any(identifier(e.chain, Kind::Optimistic, s)).await? else {
                         return Ok(false);
@@ -187,10 +187,21 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
                     Record::decode_expected(&p, Kind::Optimistic, s)?;
                     Ok::<_, anyhow::Error>(true)
                 })
-                .buffer_unordered(8)
-                .try_any(|found| async move { found })
-                .await?;
-            ensure!(found, "no head record of the last {HEAD_SLOTS} slots");
+                .buffer_unordered(8);
+            // One record is enough; a read that failed is told only if none is found.
+            let mut failed = None;
+            while let Some(read) = reads.next().await {
+                match read {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(e) => failed = Some(e),
+                }
+            }
+            let none = format!("no head record of the last {HEAD_SLOTS} slots");
+            return Err(match failed {
+                Some(e) => e.context(none),
+                None => anyhow::anyhow!(none),
+            });
         }
     }
     Ok(())

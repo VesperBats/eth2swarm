@@ -486,7 +486,13 @@ const ops = {
     return { msLeft: queue.waitLeft() };
   },
   setNode({ node }) {
-    return setNode(node);
+    const info = setNode(node);
+    // A read of the catalog that failed says nothing of this node.
+    if (!feed.last?.catalog || feed.last.error) {
+      feed.tried = null;
+      setTimeout(catalogSoon, 0);
+    }
+    return info;
   },
 
   /**
