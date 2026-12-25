@@ -77,11 +77,39 @@ struct Batch {
     value: u128,
     counts: Vec<u32>,
     fullest: u32,
+    /// The sum of `counts`.
+    stamped: u64,
+}
+
+/// What the home page shows of a batch.
+#[derive(Debug, Clone)]
+pub struct Summary {
+    pub id: B256,
+    pub label: String,
+    pub depth: u8,
+    pub immutable: bool,
+    pub usable: bool,
+    /// Expired: gone from `GET /stamps`, refusing uploads.
+    pub expired: bool,
+    /// Chunks in the fullest bucket, and what a bucket holds.
+    pub fullest: u32,
+    pub capacity: u32,
+    /// Chunks counted in all buckets (a mutable batch's full buckets count no more).
+    pub stamped: u64,
+    pub bought_unix: u64,
+    /// When it expires, or expired, on the simulated chain.
+    pub expires_unix: u64,
 }
 
 impl Batch {
     fn capacity(&self) -> u32 {
         1 << (self.rec.depth - BUCKET_DEPTH)
+    }
+
+    /// Takes `fullest` and `stamped` from the counts again.
+    fn recount(&mut self) {
+        self.fullest = self.counts.iter().copied().max().unwrap_or(0);
+        self.stamped = self.counts.iter().map(|c| u64::from(*c)).sum();
     }
 }
 
@@ -198,13 +226,16 @@ impl Batches {
                     vec![0; SHARDS]
                 }
             };
-            batches.push(Batch {
+            let mut batch = Batch {
                 rec,
                 amount,
                 value,
-                fullest: counts.iter().copied().max().unwrap_or(0),
                 counts,
-            });
+                fullest: 0,
+                stamped: 0,
+            };
+            batch.recount();
+            batches.push(batch);
         }
         if (!state.clean || !missing.is_empty()) && !batches.is_empty() {
             if state.clean {
@@ -227,7 +258,7 @@ impl Batches {
                 // A mutable batch takes chunks beyond a full bucket uncounted.
                 let cap = b.capacity();
                 b.counts.iter_mut().for_each(|c| *c = (*c).min(cap));
-                b.fullest = b.counts.iter().copied().max().unwrap_or(0);
+                b.recount();
             }
         }
         let this = Self {
@@ -335,6 +366,33 @@ impl Batches {
         json!({ "stamps": stamps })
     }
 
+    /// Every batch, the expired ones too, in the order they were bought.
+    pub fn summaries(&self) -> Vec<Summary> {
+        let block = self.block();
+        let inner = self.inner.lock().unwrap();
+        inner
+            .batches
+            .iter()
+            .map(|b| Summary {
+                id: b.rec.id,
+                label: b.rec.label.clone(),
+                depth: b.rec.depth,
+                immutable: b.rec.immutable,
+                usable: self.usable(b),
+                expired: !self.alive(b, block),
+                fullest: b.fullest,
+                capacity: b.capacity(),
+                stamped: b.stamped,
+                bought_unix: b.rec.created_unix,
+                // The first block whose total amount reaches the value.
+                expires_unix: u64::try_from(b.value.div_ceil(self.chain.price))
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(self.chain.block_secs)
+                    .saturating_add(inner.genesis_unix),
+            })
+            .collect()
+    }
+
     /// `GET /stamps/{id}`.
     pub fn get(&self, id: &B256) -> Result<Value, ApiError> {
         let block = self.block();
@@ -409,6 +467,7 @@ impl Batches {
         }
         b.counts[bucket] += 1;
         b.fullest = b.fullest.max(b.counts[bucket]);
+        b.stamped += 1;
         Ok(true)
     }
 
@@ -417,7 +476,7 @@ impl Batches {
         let mut inner = self.inner.lock().unwrap();
         let b = &mut inner.batches[slot as usize];
         b.counts[bucket] = b.counts[bucket].saturating_sub(1);
-        b.fullest = b.counts.iter().copied().max().unwrap_or(0);
+        b.recount();
     }
 
     /// `POST /stamps/{amount}/{depth}`: a new batch, usable after the configured delay.
@@ -481,6 +540,7 @@ impl Batches {
             value,
             counts: vec![0; SHARDS],
             fullest: 0,
+            stamped: 0,
         });
         // Written under the lock: two purchases never write the file at once, nor an older
         // list over a newer one. Uploads wait meanwhile (`stamp` takes this lock); purchases
@@ -670,15 +730,24 @@ mod tests {
             .unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
         assert_eq!(batches.buckets(&id).unwrap()["buckets"][0]["collisions"], 2);
+        let summary = |batches: &Batches| {
+            let [s] = &batches.summaries()[..] else {
+                panic!("one batch")
+            };
+            (s.fullest, s.capacity, s.stamped, s.usable, s.expired)
+        };
+        assert_eq!(summary(&batches), (2, 2, 2, true, false));
         // A crash (no clean save): the counts come back from the store.
         drop(batches);
         let batches = Batches::open(&dir, chain(), &store, None).unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        assert_eq!(summary(&batches), (2, 2, 2, true, false));
         // A clean shutdown keeps them as saved.
         batches.save(true).unwrap();
         drop(batches);
         let batches = Batches::open(&dir, chain(), &store, Some((20, 1))).unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        assert_eq!(summary(&batches), (2, 2, 2, true, false));
         // A clean state whose counts file is gone is counted again.
         batches.save(true).unwrap();
         drop(batches);
@@ -762,6 +831,11 @@ mod tests {
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
         batches.unstamp(slot, 0);
         assert_eq!(batches.get(&id).unwrap()["utilization"], 1);
+        let all = batches.summaries();
+        let s = all.iter().find(|s| s.id == id).unwrap();
+        assert_eq!((s.fullest, s.stamped, s.immutable), (1, 1, false));
+        let s = all.iter().find(|s| s.id == max).unwrap();
+        assert_eq!((s.expires_unix, s.expired), (u64::MAX, false));
     }
 
     #[test]

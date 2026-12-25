@@ -12,8 +12,10 @@
 //! finalized slices a cover may name with their section-7 chunk counts.
 
 use super::follow::{HEAD_LEVELS, fits, read_at};
+use super::merging::side_path;
+use super::sidecar::Check;
 use super::storage_backfill::in_cover;
-use super::storage_diff::{self as sd, CodeStream, ContractDiff, DiffFile, Kept, Stream};
+use super::storage_diff::{self as sd, CodeStream, ContractDiff, DiffFile, Items, Kept, Stream};
 use crate::addr::export::DirLock;
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
@@ -87,7 +89,7 @@ pub struct StorageSlices {
 }
 
 /// The highest level whose slice ends at `n` after the base `s`.
-fn top_level(n: u64, s: u64) -> Option<u8> {
+pub(super) fn top_level(n: u64, s: u64) -> Option<u8> {
     (0..=MAX_LEVEL).take_while(|l| fits(n, s, *l)).last()
 }
 
@@ -135,6 +137,20 @@ impl StorageSlices {
         let low = state.merged.saturating_sub(1 << HEAD_LEVELS).max(base);
         for n in low + 1..=state.merged {
             window.push_back((n, sd::read(&dir.join("diffs").join(n.to_string()))?));
+        }
+        // A spool a stop left; none is written before this returns.
+        for e in std::fs::read_dir(dir)?.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("entries")
+                && name.ends_with(".tmp")
+                && let Err(err) = std::fs::remove_file(e.path())
+            {
+                tracing::warn!(
+                    "state1 storage: {} could not be removed: {err}",
+                    e.path().display()
+                );
+            }
         }
         let s = Self {
             dir: dir.to_path_buf(),
@@ -278,7 +294,7 @@ impl StorageSlices {
     }
 
     fn side_path(&self, level: u8, last: u64) -> PathBuf {
-        self.dir.join("sidecars").join(format!("{level}-{last}"))
+        side_path(&self.dir, level, last)
     }
 
     /// Keeps the diff of block `n`, about to be final: called before the storage database
@@ -325,25 +341,6 @@ impl StorageSlices {
         );
         let diff = sd::union(range.iter().map(|(_, d)| &d.storage));
         let codes = sd::union_codes(range.iter().map(|(_, d)| &d.codes));
-        let (diffs, codes) = (sd::stream(&diff), sd::code_stream(&codes));
-        self.build(cut, (level, last), hash, rules, diffs, codes, end, sink)
-    }
-
-    /// Writes one slice's section 8 (once the small codes are packed), contract sections and
-    /// section 7. The entries of section 7, which is written last and reads them twice, wait
-    /// in a file.
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        &self,
-        cut: Cut,
-        (level, last): (u8, u64),
-        hash: &B256,
-        rules: Rules,
-        diffs: Stream,
-        codes: CodeStream,
-        end: &dyn EndState,
-        sink: &mut Sink,
-    ) -> Result<u32> {
         let of = SliceOf {
             chain: self.state.chain,
             cut,
@@ -351,29 +348,9 @@ impl StorageSlices {
             hash,
             rules,
         };
-        if self.state.codes_from.is_some_and(|n| n <= last) {
-            section8(self.state.chain, level, hash, codes, sink)?;
-        }
-        let path = self.dir.join("entries.tmp");
-        let mut spool = BufWriter::with_capacity(
-            1 << 20,
-            File::create(&path).with_context(|| format!("creating {}", path.display()))?,
-        );
-        for c in diffs {
-            let (account, mut c): (B256, ContractDiff) = c?;
-            // Removed in the slice, and created again with slots: a contract like any other.
-            c.gone = c.gone && c.end == Form::Small && end.slots(&account, 0, 0)?.is_empty();
-            if let Some(change) = contract_change(of, &c.delta(account), end, sink)? {
-                let rec = spool_entry(&(account, change))?;
-                spool.write_all(&u16::try_from(rec.len())?.to_be_bytes())?;
-                spool.write_all(account.as_slice())?;
-                spool.write_all(&rec)?;
-            }
-        }
-        spool.into_inner().map_err(|e| e.into_error())?;
-        let m = section7(of, &mut || read_spool(&path), sink)?;
-        std::fs::remove_file(&path)?;
-        Ok(m)
+        let packed = self.state.codes_from.is_some_and(|n| n <= last);
+        let codes = packed.then(|| sd::code_stream(&codes));
+        build(&self.dir, of, codes, sd::stream(&diff), end, sink)
     }
 
     /// Block `n` (`hash`) is final, its diff kept ([`Self::keep`]) and in the storage
@@ -394,6 +371,30 @@ impl StorageSlices {
         sink: &mut Sink,
         flush: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let merge = self.begin(cut, n, hash, rules, emit)?;
+        let m7 = match merge.top {
+            Some(level) if merge.emit && level <= HEAD_LEVELS && lower.is_none() => {
+                Some(self.slice(cut, level, n, &hash, rules, &[], end, sink)?)
+            }
+            Some(level) if level <= HEAD_LEVELS => lower,
+            _ => merge.run(end, &|| Ok(()), sink)?,
+        };
+        flush()?;
+        self.complete(&merge, m7)
+    }
+
+    /// The first part of [`Self::finalize`]: takes block `n`'s diff among the kept ones and
+    /// returns the merge of the slices that end there, which needs no more of `self` than its
+    /// files. Head slices can be built ([`Self::slice`]) while it runs; what it makes counts
+    /// from [`Self::complete`] on, and after a stop before that it is made again.
+    pub fn begin(
+        &mut self,
+        cut: Cut,
+        n: u64,
+        hash: B256,
+        rules: Rules,
+        emit: impl Fn(u8) -> bool,
+    ) -> Result<StorageMerge> {
         ensure!(
             n == self.state.merged + 1,
             "state1 storage: block {n} after block {}",
@@ -402,7 +403,6 @@ impl StorageSlices {
         let s = self.state.base;
         self.window.push_back((n, self.kept(n)?));
         let low = n.saturating_sub(1 << HEAD_LEVELS);
-        let old: Vec<u64> = self.window.iter().map(|(b, _)| *b).collect();
         self.window.retain(|(b, _)| *b > low);
         let k0 = 1u64 << HEAD_LEVELS;
         if fits(n, s, HEAD_LEVELS) && fits(read_at(HEAD_LEVELS, n), s, HEAD_LEVELS + 1) {
@@ -418,40 +418,29 @@ impl StorageSlices {
             )?;
         }
         let top = top_level(n, s);
-        for level in HEAD_LEVELS + 1..=top.unwrap_or(0) {
-            let half = 1u64 << (level - 1);
-            let older = DiffFile::open(&self.side_path(level - 1, n - half))?;
-            let newer = DiffFile::open(&self.side_path(level - 1, n))?;
-            sd::write(
-                &self.side_path(level, n),
-                sd::merged(older.contracts(), newer.contracts()),
-                self.packed(sd::merged_codes(older.codes(), newer.codes())),
-            )?;
-        }
-        if let Some(level) = top {
-            let m7 = if level <= HEAD_LEVELS {
-                match lower {
-                    Some(m) => Some(m),
-                    None if emit(level) => {
-                        Some(self.slice(cut, level, n, &hash, rules, &[], end, sink)?)
-                    }
-                    None => None,
-                }
-            } else if emit(level) {
-                let all = DiffFile::open(&self.side_path(level, n))?;
-                Some(self.build(
-                    cut,
-                    (level, n),
-                    &hash,
-                    rules,
-                    all.contracts(),
-                    all.codes(),
-                    end,
-                    sink,
-                )?)
-            } else {
-                None
-            };
+        Ok(StorageMerge {
+            dir: self.dir.clone(),
+            chain: self.state.chain,
+            cut,
+            n,
+            hash,
+            rules,
+            codes_from: self.state.codes_from,
+            top,
+            emit: top.is_some_and(emit),
+        })
+    }
+
+    /// The last part of [`Self::finalize`], once every record of `merge` is stored: its top
+    /// slice, of `m7` section-7 chunks, takes the place of those it holds.
+    pub fn complete(&mut self, merge: &StorageMerge, m7: Option<u32>) -> Result<()> {
+        let (n, hash) = (merge.n, merge.hash);
+        ensure!(
+            n == self.state.merged + 1,
+            "state1 storage: the merge at block {n} is done after block {}",
+            self.state.merged
+        );
+        if let Some(level) = merge.top {
             // What this slice holds is no longer a cover's.
             let first = n - (1 << level);
             self.state.slices.retain(|b| b.last <= first);
@@ -464,14 +453,14 @@ impl StorageSlices {
                 });
             }
         }
-        flush()?;
         self.state.merged = n;
         self.state.hash = Some(hash);
         self.save()?;
-        for b in old.into_iter().filter(|b| *b <= low) {
+        // The block that left the window.
+        if let Some(b) = n.checked_sub(1 << HEAD_LEVELS) {
             let _ = std::fs::remove_file(self.diff_path(b));
         }
-        if top.is_some_and(|t| t >= HEAD_LEVELS) {
+        if merge.top.is_some_and(|t| t >= HEAD_LEVELS) {
             self.prune()?;
         }
         Ok(())
@@ -503,6 +492,109 @@ impl StorageSlices {
         }
         Ok(())
     }
+}
+
+/// Writes one slice's section 8 (`codes`, once the small codes are packed), contract sections
+/// and section 7. The entries of section 7, which is written last and reads them twice, wait in
+/// a file of `dir`, one for each level: a merge may run beside a slice of the head's.
+fn build(
+    dir: &Path,
+    of: SliceOf,
+    codes: Option<CodeStream>,
+    diffs: Stream,
+    end: &dyn EndState,
+    sink: &mut Sink,
+) -> Result<u32> {
+    if let Some(codes) = codes {
+        section8(of.chain, of.level, of.hash, codes, sink)?;
+    }
+    let path = dir.join(format!("entries-{}.tmp", of.level));
+    let mut spool = BufWriter::with_capacity(
+        1 << 20,
+        File::create(&path).with_context(|| format!("creating {}", path.display()))?,
+    );
+    for c in diffs {
+        let (account, mut c): (B256, ContractDiff) = c?;
+        // Removed in the slice, and created again with slots: a contract like any other.
+        c.gone = c.gone && c.end == Form::Small && end.slots(&account, 0, 0)?.is_empty();
+        if let Some(change) = contract_change(of, &c.delta(account), end, sink)? {
+            let rec = spool_entry(&(account, change))?;
+            spool.write_all(&u16::try_from(rec.len())?.to_be_bytes())?;
+            spool.write_all(account.as_slice())?;
+            spool.write_all(&rec)?;
+        }
+    }
+    spool.into_inner().map_err(|e| e.into_error())?;
+    let m = section7(of, &mut || read_spool(&path), sink)?;
+    std::fs::remove_file(&path)?;
+    Ok(m)
+}
+
+/// The merge of the storage sides of the slices that end at a final block
+/// ([`StorageSlices::begin`]).
+pub struct StorageMerge {
+    dir: PathBuf,
+    chain: u64,
+    cut: Cut,
+    n: u64,
+    hash: B256,
+    rules: Rules,
+    /// The first block whose small codes are packed ([`StorageSlices::pack_from`]).
+    codes_from: Option<u64>,
+    /// The highest level that ends there.
+    top: Option<u8>,
+    /// Whether that one is stored.
+    emit: bool,
+}
+
+impl StorageMerge {
+    /// Writes the sidecars of the levels above the head's, each from its halves', and then
+    /// the top slice, whose section-7 chunk count it returns (none if it is not stored, or
+    /// one of the head's levels). `end` is the storage at the merge's block; `check` is asked
+    /// all along, and its error ends the merge.
+    pub fn run(&self, end: &dyn EndState, check: Check, sink: &mut Sink) -> Result<Option<u32>> {
+        let Some(top) = self.top.filter(|t| *t > HEAD_LEVELS) else {
+            return Ok(None);
+        };
+        for level in HEAD_LEVELS + 1..=top {
+            let half = 1u64 << (level - 1);
+            let older = DiffFile::open(&side_path(&self.dir, level - 1, self.n - half), check)?;
+            let newer = DiffFile::open(&side_path(&self.dir, level - 1, self.n), check)?;
+            sd::write(
+                &side_path(&self.dir, level, self.n),
+                checked(sd::merged(older.contracts(), newer.contracts()), check),
+                self.codes_from
+                    .map(|_| checked(sd::merged_codes(older.codes(), newer.codes()), check)),
+            )?;
+        }
+        if !self.emit {
+            return Ok(None);
+        }
+        let all = DiffFile::open(&side_path(&self.dir, top, self.n), check)?;
+        let of = SliceOf {
+            chain: self.chain,
+            cut: self.cut,
+            level: top,
+            hash: &self.hash,
+            rules: self.rules,
+        };
+        let packed = self.codes_from.is_some_and(|from| from <= self.n);
+        let codes = packed.then(|| checked(all.codes(), check));
+        build(
+            &self.dir,
+            of,
+            codes,
+            checked(all.contracts(), check),
+            end,
+            sink,
+        )
+        .map(Some)
+    }
+}
+
+/// `items`, with `check` asked before each.
+fn checked<'a, T: 'a>(items: Items<'a, T>, check: Check<'a>) -> Items<'a, T> {
+    Box::new(items.map(move |c| check().and(c)))
 }
 
 /// Where a spooled entry says it lies: seven nibbles of its own account key.

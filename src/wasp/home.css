@@ -1,0 +1,36 @@
+/* The explorer's colours (explorer/style.css), with system fonts. */
+:root {
+  color-scheme: light dark;
+  --bg: #f2f2f2; --surface: #e6e9e5; --fg: #121613; --fg-2: #454c47; --muted: #636b65;
+  --line: #d9ddd8; --line-strong: #c2c7c1; --name: #4e6b23; --accent: #e85d04; --warn: #7f5d00;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 15px/1.5 ui-sans-serif, system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000; --surface: #101411; --fg: #f2f2f2; --fg-2: #b5b5b5; --muted: #818c85;
+    --line: #313a34; --line-strong: #6f7872; --name: #a5d367; --accent: #f47a20; --warn: #e6c34a;
+  }
+}
+body { margin: 0 auto; max-width: 80rem; padding: 1.5rem; color: var(--fg); background: var(--bg); }
+h1, h2 { font-weight: 500; line-height: 1.2; margin: 0; }
+h1 { font-size: 2rem; letter-spacing: -0.03rem; }
+h2 { font-size: 1.4rem; margin: 2rem 0 0.6rem; }
+header p { margin: 0.4rem 0 0; color: var(--fg-2); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.6rem 1.2rem 0.6rem 0; border-bottom: 1px solid var(--line); }
+th { color: var(--name); font: 500 0.75rem/1rem var(--mono); text-transform: uppercase; white-space: nowrap; border-bottom-color: var(--line-strong); }
+tbody tr:hover { background: var(--surface); }
+td:first-child { min-width: 17rem; }
+td strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+td small { display: block; color: var(--muted); font-size: 0.8rem; }
+td span { white-space: nowrap; }
+.n { white-space: nowrap; font-variant-numeric: tabular-nums; }
+code { font: 0.8rem/1.4 var(--mono); overflow-wrap: anywhere; }
+a { color: var(--fg-2); text-decoration-color: var(--accent); text-underline-offset: 0.2em; }
+.ok { color: var(--name); }
+.warn { color: var(--warn); }
+.none { color: var(--muted); font-weight: 400; }
+details { margin-top: 2rem; }
+summary { cursor: pointer; font-size: 1.1rem; }

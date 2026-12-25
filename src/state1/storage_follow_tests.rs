@@ -6,6 +6,7 @@
 
 use super::follow::{Follower, Header, Out, Source};
 use super::follow_tests::{MemCopy, Records};
+use super::merging::Pace;
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
@@ -31,6 +32,8 @@ use ethswarm_verify::state1::vread::OpenVersion;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const CHAIN: u64 = 1;
 const S: u64 = 64;
@@ -130,6 +133,8 @@ struct Chain {
     lag: u64,
     tries: Option<Tries>,
     codes: Vec<(B256, Vec<u8>)>,
+    /// The node does not answer.
+    down: bool,
 }
 
 impl Chain {
@@ -198,9 +203,11 @@ impl Chain {
 
 impl Source for Chain {
     fn finalized(&mut self) -> Result<u64> {
+        ensure!(!self.down, "the node is down");
         Ok(self.tip().saturating_sub(self.lag).max(S))
     }
     fn head(&mut self) -> Result<u64> {
+        ensure!(!self.down, "the node is down");
         Ok(self.tip())
     }
     fn header(&mut self, n: u64) -> Result<Header> {
@@ -312,6 +319,7 @@ impl Setup {
                 blocks: vec![],
                 lag: 70,
                 tries: Some(Tries::with_slices(store).unwrap()),
+                down: false,
                 codes: vec![],
             },
             out,
@@ -770,7 +778,7 @@ fn a_diff_file_holds_the_small_codes_too() {
         let mut bad = good.clone();
         bad[i] ^= 1;
         std::fs::write(&path, bad).unwrap();
-        assert!(DiffFile::open(&path).is_err(), "byte {i}");
+        assert!(DiffFile::open(&path, &|| Ok(())).is_err(), "byte {i}");
     }
 }
 
@@ -935,6 +943,196 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
     }
 }
 
+/// While the merge at block 256 (level 7) is held back, the head goes on: its blocks are
+/// published and read, through a reorganization, and none is finalized. A stop in the middle
+/// loses no more than the merge, which is made again with the same bytes; then the blocks
+/// that became final meanwhile are, and the slice takes its halves' place.
+#[test]
+fn the_head_goes_on_while_a_merge_runs() {
+    beside("beside", false);
+}
+
+/// The same with the small codes packed, the cheapest chunk counts and the held nodes reused:
+/// the merge on its thread goes by the same switches as the head.
+#[test]
+fn the_head_goes_on_while_a_merge_runs_by_the_new_rules() {
+    beside("beside-switched", true);
+}
+
+fn beside(name: &str, switched: bool) {
+    let mut t = Setup::new(name);
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    if switched {
+        f.pack_codes().unwrap();
+        f.take_cheapest_counts().unwrap();
+        f.reuse_held_nodes().unwrap();
+    }
+    // The merge's first record waits, and a step next to not at all.
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    let merge = 256;
+    t.grow(merge + 70, "");
+    let to_tip = |t: &mut Setup, f: &mut Follower<MemCopy>| {
+        let mut idle = 0;
+        // Steps at the tip while the merge waits: a few, to see it stay.
+        while idle < 5 {
+            assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+            idle = if f.tip().1 == t.chain.blocks.last().unwrap().header.hash
+                && f.merging().is_some()
+            {
+                idle + 1
+            } else {
+                0
+            };
+        }
+    };
+    to_tip(&mut t, &mut f);
+    assert_eq!(f.merging().unwrap().0, merge);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 70));
+    t.grow(merge + 100, "");
+    to_tip(&mut t, &mut f);
+    t.chain.blocks.truncate((merge + 95 - S) as usize);
+    t.grow(merge + 140, "fork");
+    to_tip(&mut t, &mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
+    assert!(!f.state.stored.contains_key(&(7, merge)));
+    assert_eq!(f.state.merged, merge - 1);
+    for n in [
+        merge,
+        merge + 1,
+        merge + 71,
+        merge + 96,
+        merge + 128,
+        merge + 140,
+    ] {
+        t.check(n);
+    }
+
+    // A stop: the merge's thread ends with the follower, and the directories are free.
+    let copy = f.copy.clone();
+    drop(f);
+    assert_eq!(Arc::strong_count(&copy), 1);
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    to_tip(&mut t, &mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
+
+    // The node fails: the merge stays, and so do the blocks above it.
+    t.chain.down = true;
+    for _ in 0..5 {
+        assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+    }
+    assert_eq!((f.merging().unwrap().0, f.tip().0), (merge, merge + 140));
+    t.chain.down = false;
+
+    // The chain's head too far above the copy: the head waits, so the merge goes out at once.
+    f.max_above = 141;
+    t.grow(merge + 141, "fork");
+    to_tip(&mut t, &mut f);
+    assert_eq!(f.tip().0, merge + 141);
+    t.grow(merge + 142, "fork");
+
+    // The merge let go: it ends, and the blocks final by now are finalized one by one while
+    // new blocks still come first.
+    while f.merging().is_some() {
+        assert_eq!(f.tip().0, merge + 141);
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 141));
+    assert_eq!(f.state.merged, merge);
+    assert!(f.state.stored[&(7, merge)].m7.is_some());
+    for i in 1..=10 {
+        t.grow(merge + 141 + i, "fork");
+        for _ in 0..2 {
+            assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+        }
+        assert_eq!(f.tip().0, merge + 141 + i);
+        assert_eq!(f.copy.block.0, merge + i);
+    }
+    t.run(&mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge + 81, merge + 151));
+    for n in [merge, merge + 64, merge + 100, merge + 141, merge + 151] {
+        t.check(n);
+    }
+}
+
+/// The storage side of a merge made on its thread is the slice of its blocks by the switches'
+/// rules, small codes and all: built here from the blocks' diffs, every record of it is sent
+/// (the sink refuses other bytes), where the old rules and no codes make others.
+#[test]
+fn a_merge_on_its_thread_goes_by_the_switches() {
+    let mut t = Setup::new("merge-rules");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    f.take_cheapest_counts().unwrap();
+    f.reuse_held_nodes().unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    let merge = 256;
+    // Contract 7 has another shape at the merge's end than at its start, block 128.
+    t.grow_toggling(merge - 3);
+    t.burst();
+    t.grow(merge, "");
+    t.grow_toggling(merge + 70);
+    for b in &mut t.chain.blocks {
+        let c = [
+            &[0xef, 1, 0],
+            &keccak256(b.header.number.to_be_bytes())[..20],
+        ]
+        .concat();
+        b.codes.push((keccak256(&c), c));
+    }
+    let mut diffs: BTreeMap<u64, Kept> = BTreeMap::new();
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+        let n = f.tip().0;
+        if n > S && !diffs.contains_key(&n) {
+            let b = &t.chain.blocks[(n - S - 1) as usize];
+            let kept = Kept {
+                storage: f_diff(&t, &b.header).clone(),
+                codes: small(&b.codes),
+            };
+            diffs.insert(n, kept);
+        }
+    }
+    assert_eq!((f.merging().unwrap().0, f.copy.block.0), (merge, merge));
+    let store = t.chain.tries.as_ref().unwrap().shared();
+    let blocks: Vec<(u64, &Kept)> = diffs.range(..=merge).map(|(n, k)| (*n, k)).collect();
+    let hash = t.chain.blocks[(merge - S - 1) as usize].header.hash;
+    let build = |name: &str, rules: Rules, codes: bool| {
+        let mut side = t.side(name);
+        if codes {
+            side.pack_from(S + 1).unwrap();
+        }
+        let mut out = Records(HashMap::new());
+        let end = store.view(&[]);
+        let put = &mut |id, rec| out.put(id, rec);
+        let m7 = side.slice(Cut::Mainnet, 7, merge, &hash, rules, &blocks, &end, put);
+        (m7.unwrap(), out.0)
+    };
+    let new = Rules::at(merge, Some(0), Some(0));
+    let want = build("want", new, true);
+    let others = [
+        build("search", Rules::at(merge, None, Some(0)), true),
+        build("reuse", Rules::at(merge, Some(0), None), true),
+        build("codes", new, false),
+    ];
+    drop(store);
+    f.pace = Pace::new(0);
+    while f.merging().is_some() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.stored[&(7, merge)].m7, Some(want.0));
+    let has = |r: &HashMap<B256, Vec<u8>>| r.iter().all(|(id, rec)| t.out.0.get(id) == Some(rec));
+    assert!(has(&want.1));
+    for (i, other) in others.iter().enumerate() {
+        assert!(other.1 != want.1, "the slices differ, {i}");
+    }
+}
+
 /// The diff of a head block, as the follower holds it.
 fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
     t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()
@@ -1047,6 +1245,13 @@ fn a_follower_sends_the_final_block_a_backfill_may_have_begun_as_the_backfill_do
     hand_over_at("committed", S + 56, true);
 }
 
+/// The same at a block that ends a slice above the head levels, where such a stop is likeliest:
+/// the follower makes it on the merge's own thread.
+#[test]
+fn a_follower_sends_the_merge_a_backfill_may_have_begun_as_the_backfill_does() {
+    hand_over_at("committed-merge", 256, true);
+}
+
 fn hand_over_at(name: &str, n: u64, committed: bool) {
     let mut t = Setup::new(name);
     let dir = t.dir.join("work");
@@ -1115,6 +1320,72 @@ fn hand_over_at(name: &str, n: u64, committed: bool) {
     let e = Slices::start(db, &mut side, (CHAIN, S), at + 9, &mut t.out).err();
     let e = format!("{:#}", e.expect("refused"));
     assert!(e.contains("a state1-follow may have published"), "{e}");
+}
+
+/// A follower far behind the chain when a merge begins adds no block beside it, though it
+/// holds hardly any, and a node that stops answering then does not end the merge.
+#[test]
+fn far_behind_the_chain_the_head_waits_for_a_merge() {
+    let mut t = Setup::new("behind");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    f.max_above = 70;
+    let merge = 256;
+    t.grow(merge + 71, "");
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    let tip = f.tip().0;
+    assert!(tip < merge + 5, "{tip}");
+    t.chain.down = true;
+    while f.merging().is_some() {
+        assert_eq!(f.tip().0, tip);
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.merged, merge);
+    assert!(f.step(&mut t.chain, &mut t.out).is_err());
+    t.chain.down = false;
+    t.run(&mut f);
+    assert_eq!(f.tip().0, merge + 71);
+    t.check(merge + 71);
+}
+
+/// An accounts-only follower stopped in the middle of a merge, then taken over with storage:
+/// the slices the merge replaces have none, so no version is written until it is done.
+#[test]
+fn storage_taken_over_in_the_middle_of_a_merge_waits_for_it() {
+    let mut t = Setup::new("takeover-merge");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    t.grow(326, "");
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!((f.copy.block.0, f.state.merged), (256, 255));
+    let copy = f.copy.clone();
+    drop(f);
+
+    let mut side = t.side("slices");
+    let other = store(&t.dir.join("b.redb"), &t.chain.base);
+    t.backfill(&other, &mut side, 256);
+    t.chain.tries = Some(Tries::with_slices(other).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    // The head waits, so the pace does not hold the merge back.
+    f.pace = Pace::held();
+    while f.state.merged < 256 {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+        assert!(f.head.is_empty());
+    }
+    t.grow(330, "");
+    t.run(&mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (260, 330));
+    for n in [327, 330] {
+        t.check(n);
+    }
 }
 
 /// The re-cut rule against the trie: after every block a listed contract's cut has only

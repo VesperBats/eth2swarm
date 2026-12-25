@@ -1,7 +1,7 @@
 //! What a reader of the eth2swarm datasets verifies, without I/O: Swarm chunk and file
 //! addresses, single owner chunks, the chain table, lc1's light-client records, blocks1's
-//! headers, bodies and receipts, and state1's account trie (RLP, accounts, trie nodes and
-//! proofs).
+//! headers, bodies and receipts, state1's account trie (RLP, accounts, trie nodes and
+//! proofs), and the catalog that says where the datasets are.
 //!
 //! The `ethswarm` tool and the browser's wasm module (`crates/wasm`) share this crate, so
 //! the code that checks a dataset in the browser is the code its tests and its publisher
@@ -19,10 +19,13 @@ pub use alloy_rlp;
 pub mod addr;
 pub mod blocks1;
 pub mod bmt;
+pub mod catalog;
 pub mod chain;
+pub mod feed;
 pub mod file;
 pub mod format;
 pub mod lc1;
+pub mod manifest;
 pub mod soc;
 pub mod state1;
 pub mod tx1;

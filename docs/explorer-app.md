@@ -42,8 +42,15 @@ the owner's request) on its own when it is drawn, and shows the tokens the addre
 with a box for any token's address, whose balance is shown even when zero (the owner's
 decisions, 2026-12-14). Each token's own `balanceOf` and
 `decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
-state1 at the base's block, labelled "as of block N" (current balances wait for storage
-slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
+state1 at the newest block with a stored version, a few blocks behind the head, when the
+follower publishes storage ([state1-storage.md](state1-storage.md)), and at the base's
+block otherwise (since 2026-12-25; until then always the base's), labelled "as of block N". A token whose state that version
+does not give (not on the node, or not verified) is read at the base's block and says so
+in its row; when the first token's is not given, the whole list is. The page says why, and in the
+`warn` colour when a record did not verify. The list at a new block reads far more than at
+the base, whose records stay cached (measured 2026-12-25 on mainnet, 13 tokens: about 3,200 chunks and 9 MB cold and 300
+chunks a block later, against 163 at the base), so in Freedom
+Browser it is read at the base, with a button for the newest block. No RPC, and no per-token code: a proxy runs its implementation. A release whose
 state1 names no whole base says it cannot run them (a call reads more accounts than the
 token's); one that lists a whole base reads them from it where the node has it
 (`Chain.wholeBase()`), and says so on a node that has only a part. The balance is proved; the token list is not a claim of what the address holds.
@@ -57,8 +64,8 @@ page shows it (the owner's request, 2026-12-18). The address page looks up its p
 on its own when it is drawn (the same request; until then on request). Both are Myotis's resolver walk (`myotis_evm::ens`, the
 owner's request to reuse Myotis's code: the registry, an ancestor's ENSIP-10 wildcard
 resolver, the resolver's `addr`; for a primary name the reverse record and its forward
-check) run in the browser's EVM over state proved from state1 at the base's block, as the
-token balances are ([wasm-evm.md](wasm-evm.md), *ENS names*), labelled "as of block N".
+check) run in the browser's EVM over state proved from state1 at the base's block, in the same
+EVM as the token balances ([wasm-evm.md](wasm-evm.md), *ENS names*), labelled "as of block N".
 ENSv2's names resolve through the wildcard resolver ENSv2 put on `eth`, as for any client
 that walks the registry. A name whose resolver answers through a CCIP-Read gateway
 (EIP-3668) is shown as off-chain, with the gateway's host, and nothing is fetched: the page
@@ -93,7 +100,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   first, the newest open. The head and the home page read the newest; a block of an older,
   ended segment is read through that segment's end record (found once per reader); a hash
   is looked up in the newest tx1 first, a candidate below the live blocks1 verified through
-  the older one; an address's history runs from the newest addr1 into the older ones.
+  the older one; an address's history runs from the newest addr1 into the older ones. What
+  the pages do while an older segment is still being uploaded: *Older segments*, below.
 - **Head blocks** (*Head blocks* there): with `owners.head`, the home page shows the newest
   optimistic update the light client verifies and the blocks from it down by parent hash,
   every slot while visible, marked not finalized with the signers; a head block has a
@@ -208,11 +216,13 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/cache.mjs` | What the worker read, kept between the readers and the source: a SOC one of the release's owners signed, a file-tree chunk or a file that checks against its address, never a miss. 100 MB in IndexedDB (a database of its own, least recently used out first) with 24 MB in memory in front; memory alone under `/bzz/`. The readers check every answer again, so a kept one costs no trust (the plan's *Caching in IndexedDB*: one LRU in place of its earlier `headers`, `summaries`, `files`, `index` and `heads` stores, owner's decision, 2026-12-07, PR 113). Reads of one address made together share one request. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
+| `explorer/src/catalog.mjs` | The catalog's owners in the config (*The catalog*): segments that do not overlap, state1's bases newest first, and when the feed is read again. |
 | `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, the worker's verified read of the release's postage records (`provenFunding`, docs/lc1-postage.md) or `eth_call`s of PostageStamp on Gnosis Chain through the RPC the visitor chose, their own or the release's public ones in turn (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
 | `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. `metamaskLink` and `isMobile`: the MetaMask app's link, offered on a phone with no wallet. |
-| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances and ENS lookups at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
+| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances at the newest version with storage or the base block, and ENS lookups at the base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
+| `explorer/src/rpc.mjs` | A small JSON-RPC subset over the worker's reads, for an app that embeds the worker (*The RPC subset*). The explorer's own pages do not use it. |
 | `explorer/src/ens.mjs` | ENS names (*ENS names*): the normalized form of a name typed or linked (ENSIP-15, for ASCII names only), whether a primary name is its own normalized form, and which chains have names (`ensOn`, `ensRefusal`). |
-| `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`. |
+| `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`, or `.codeAt()` and `.storageAt()` at a version. |
 | `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; a block's time beside its number (`when`: an age within a day, else its date); role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
@@ -295,6 +305,92 @@ footer. A Freedom without a chunk read method (`4200` on `swarm_readChunk` or
 node moved to as well. A node chosen in the settings or accepted from a link is used only once it answers
 `GET /health`, asked from the main thread, where Chrome shows its Local Network Access
 prompt.
+
+## The catalog
+
+A config with `catalog`, the owner of a catalog feed ([catalog-feed.md](catalog-feed.md)),
+takes the datasets' owners from that feed; those under `owners` are then the shipped copy. No
+shipped config names one yet, and without it nothing is read.
+
+The worker starts with the catalog this browser kept, or the shipped owners, and reads the
+feed beside the pages, which never wait for it: at start when the last read is a day old,
+then daily, and when a page's records are missing, at most once an hour. If it names other
+owners, the readers start over on them (the light client only if lc1's owner changed, from
+the anchor in use) and the page is drawn again. A dataset the catalog has no readable
+entry for, or a `live` one that needs a newer release and no `retiring` one to stand in,
+keeps its shipped owner. A `retiring` entry past its `paidUntil` is not used. lc1's entry
+is the one that reaches back to the release's anchor, whichever checkpoint is in use: the
+settings look for checkpoints under one lc1 owner. A new lc1 that starts later therefore
+needs a release with a later anchor. Of blocks1, only `ended` entries make older segments:
+they are read from the end record, which the others lack. The settings say which update is
+in use, why the last read failed, and which datasets need a newer release.
+
+**The anchor is never taken from it**: whoever holds the feed's key could then forge the
+chain (catalog-feed.md, *Trust*).
+
+## Older segments
+
+How `Chain` reads the segments below the newest one, for the explorer's pages and for the
+RPC subset alike, while their upload is not finished or the node has only a part of them:
+
+- **An older blocks1 segment without an end record** is read under the newest segment's
+  trusted block: a closed period verifies through its period record and the summaries, as
+  always. That block is taken again when the light client enters a new period, or, if the
+  newest segment's trusted block was behind the light client, in the next epoch.
+- **An older addr1 segment that the node did not return** ends the history there:
+  `addressEntries` names its blocks in `unread`, and the address page says so. It may be on
+  another node, or come with another try.
+- **An older index that covers a part of its segment** is used as far as it goes.
+  `addressEntries` names in `gaps` the blocks among the segments that no index covers, and
+  the address page names them too. Whether it covers more by now is asked once per
+  light-client epoch, beside the reads and not in front of them: an address page may show
+  the older state once, while `logs` waits for the answer when its range has blocks the
+  index did not cover, and a lookup by hash when it did not find the transaction
+  without it.
+- **`historyReach()`** asks the node how far each segment goes, as a hint for the page: an
+  older index's `last` is the newest block it covers. The reads after it go at least that far.
+
+## The RPC subset
+
+An app that speaks Ethereum's JSON-RPC (a wallet) can run this worker in an RPC's place:
+the worker's op `rpc({method, params})` answers `{result}` or `{error: {code, message,
+data}}` (`explorer/src/rpc.mjs`), and its op `baseBlock()` names the block it answers at.
+Nothing in it asks an RPC node.
+
+- **One block.** Every state read answers at state1's base block, which is `latest`,
+  `finalized` and `safe` here and what `eth_blockNumber` gives: a nonce, an owner list and a
+  balance read together are of one state. It is the base's age old, so an app must show the
+  block and must not sign or send on it unawares. Another block's state, `pending` and
+  `earliest` are errors. It needs a whole base (`Chain.wholeBase`); blocks and logs whose
+  blocks are named by number, and transactions, need none.
+- **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
+  `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
+  only), `eth_getTransactionByHash` (without the
+  signatures; an authorization names its `authority`), `eth_getTransactionReceipt`
+  (without the bloom) and `eth_getLogs` (one contract). Any other is `-32601`.
+- **Errors, never guesses.** State or a record not on the node, a node without a whole base,
+  a transaction not found (tx1 covers a window, so `null` would claim too much) and logs from
+  before the history starts or from blocks no address index covers (`data.firstBlock`: the
+  first block after them) are `-32001`; a request past its read limit
+  `-32005`; a call field the module cannot honour (a value, a gas limit below its 30,000,000,
+  an override) `-32602`. A revert is code 3 with its output.
+- **State that is still current.** The op `newestAccount({address})` gives the account at the
+  newest block the node has a version for, and `unchanged`: its storage root and code hash
+  are the base's. Then every slot of that one contract read at the base is proved for the
+  newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
+- **Logs after the state's block.** `latest` is the state's block for logs too, but a filter
+  may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
+  verified and that addr1 covers. An app that shows them must say that they are newer than
+  the state beside them.
+- **An address's history, page by page.** The op `addressEntries` names the places,
+  and `txAt({number, index})` gives the transaction at one of them (`index` is the entry's `slot` less
+  one) with its receipt. Its block's files are read at once and checked whole, but only that
+  transaction's sender is recovered, which is most of the cost of a body.
+- **Older segments while they are uploaded** (*Older segments*, above). A page of a history
+  must say what `gaps` and `unread` of `addressEntries` name.
+- **Logs** are found through addr1 (`EMITTER`) and taken from verified receipts. A log cannot
+  be forged, but one would be missing if addr1 left its block out: that no block is left out
+  is its publisher's word, not proved.
 
 ## Building and running
 

@@ -1076,4 +1076,54 @@ echo "$OUT" | grep -q "update 0 already names the site" || { echo "FAIL: the rer
 rm -rf "$SITE" "$SITE.got" "$SITE.hdr"
 echo "ok: site-publish's manifest read by Bee (index document, types, a nested path) and its feed resolved by Bee; a rerun writes no update"
 
+echo "== catalog: the feed that says where the datasets are, checked, published, read through $READ_BEE"
+# docs/catalog-feed.md, "The software": the address index from block 64 above (ended at block 319) listed.
+CAT=$(mktemp -d)
+CAT_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+cat_list() { # <last block> <first block>
+  cat > "$CAT/list.json" <<JSON
+{"movedTo": null, "datasets": [{"dataset": "addr1", "chain": $CHAIN_ID, "owner": "$LM_OWNER", "status": "ended",
+  "first": $2, "last": $1, "kinds": [4, 5, 6], "batches": ["${PERM#0x}"]}]}
+JSON
+}
+cat_publish() {
+  ETH2SWARM_KEY=$CAT_KEY $BIN --bee "$UPLOAD_BEE" catalog publish "$CAT/list.json" --state "$CAT/state" \
+    --batch "$PERM" --check-bee "$READ_BEE" --confirm-wait 120 "$@"
+}
+cat_list 319 0
+expect_fail "a catalog entry with another first block" cat_publish --first
+cat_list 383 64
+expect_fail "a catalog entry with a last block it does not have" cat_publish --first
+cat_list 319 64
+$BIN --bee "$UPLOAD_BEE" catalog build "$CAT/list.json" --check-bee "$READ_BEE" --out "$CAT/built.json" \
+  || { echo "FAIL: catalog build"; exit 1; }
+grep -q '"paidUntil": "20' "$CAT/built.json" || { echo "FAIL: no paidUntil: $(cat "$CAT/built.json")"; exit 1; }
+expect_fail "a first update without --first" cat_publish
+OUT=$(cat_publish --first) || { echo "FAIL: catalog publish"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "^update 0 written" || { echo "FAIL: no update 0: $OUT"; exit 1; }
+CAT_OWNER=$(echo "$OUT" | awk '/^feed owner / {print $3}' | tr -d ,)
+CAT_FEED=$(echo "$OUT" | awk '/^feed manifest / {print $3}')
+[ "$($BIN catalog feed "$CAT_OWNER" | awk '/^feed manifest / {print $3}')" = "$CAT_FEED" ] \
+  || { echo "FAIL: catalog feed gives another manifest"; exit 1; }
+OUT=$(cat_publish) || { echo "FAIL: catalog publish again"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "^update 0 is current" || { echo "FAIL: the rerun wrote an update: $OUT"; exit 1; }
+# The first update as Bee resolves the feed, and as the tool reads it.
+SITE="$CAT/got"
+python3 - "$CAT/state/update-000000.json" "$CAT/update0.json" <<'PY'
+import json, sys
+open(sys.argv[2], "w").write(json.load(open(sys.argv[1]))["file"])
+PY
+bzz_ok "$CAT_FEED/" "$CAT/update0.json"
+grep -qi '^content-type: application/json' "$SITE.hdr" || { echo "FAIL: the catalog's type: $(cat "$SITE.hdr")"; exit 1; }
+OUT=$($BIN --bee "$READ_BEE" catalog show "$CAT_OWNER") || { echo "FAIL: catalog show does not read"; exit 1; }
+grep -q '"last": 319' <<<"$OUT" || { echo "FAIL: catalog show"; exit 1; }
+# Another list is another update.
+sed -i 's/"ended"/"retiring"/' "$CAT/list.json"
+OUT=$(cat_publish) || { echo "FAIL: the second catalog update"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "^update 1 written" || { echo "FAIL: no update 1: $OUT"; exit 1; }
+OUT=$($BIN --bee "$READ_BEE" catalog show "$CAT_OWNER") || { echo "FAIL: catalog show does not read"; exit 1; }
+grep -q '"retiring"' <<<"$OUT" || { echo "FAIL: catalog show after update 1"; exit 1; }
+rm -rf "$CAT"
+echo "ok: the catalog refuses entries its records contradict, writes each update once, and reads back through Bee's feed lookup and the tool"
+
 echo "== all checks passed (anchor $ANCHOR)"

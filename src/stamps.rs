@@ -17,7 +17,7 @@ use crate::swarm::postage::{
 };
 
 /// `n` with thousands separators.
-fn group(n: u64) -> String {
+pub(crate) fn group(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

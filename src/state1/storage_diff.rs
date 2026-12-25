@@ -19,6 +19,7 @@
 //! - A node above the cut can stop being a branch only on the path of a slot that came or
 //!   went: those are checked, and the rule evaluated in full when one did.
 
+use super::sidecar::Check;
 use super::storage::{Changes, FormRow, Layer, View};
 use super::storage_base::{SMALL_BYTES, bits_for, entry_len};
 use alloy::primitives::{B256, U256, keccak256};
@@ -234,8 +235,11 @@ pub fn union<'a>(diffs: impl IntoIterator<Item = &'a StorageDiff>) -> StorageDif
     out
 }
 
+/// What is read or merged one item at a time.
+pub type Items<'a, T> = Box<dyn Iterator<Item = Result<T>> + 'a>;
+
 /// A stream of contracts' diffs, by account key.
-pub type Stream<'a> = Box<dyn Iterator<Item = Result<(B256, ContractDiff)>> + 'a>;
+pub type Stream<'a> = Items<'a, (B256, ContractDiff)>;
 
 /// Two adjacent ranges' diffs merged, one contract of each in memory at a time.
 pub fn merged<'a>(older: Stream<'a>, newer: Stream<'a>) -> Stream<'a> {
@@ -274,7 +278,7 @@ pub fn union_codes<'a>(all: impl IntoIterator<Item = &'a Codes>) -> Codes {
 }
 
 /// A stream of small codes, by hash.
-pub type CodeStream<'a> = Box<dyn Iterator<Item = Result<(B256, Vec<u8>)>> + 'a>;
+pub type CodeStream<'a> = Items<'a, (B256, Vec<u8>)>;
 
 /// Two ranges' small codes merged, a code of both once.
 pub fn merged_codes<'a>(older: CodeStream<'a>, newer: CodeStream<'a>) -> CodeStream<'a> {
@@ -473,8 +477,9 @@ pub struct DiffFile {
 }
 
 impl DiffFile {
-    /// Opens it after one pass over it: its checksum.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens it after one pass over it: its checksum. `check` is asked as it goes, and its
+    /// error ends the pass.
+    pub fn open(path: &Path, check: Check) -> Result<Self> {
         let f = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         let size = f.metadata()?.len();
         ensure!(size >= 33, "{} is cut", path.display());
@@ -487,6 +492,7 @@ impl DiffFile {
         ensure!(size > tail, "{} is cut", path.display());
         let mut left = size - tail;
         while left > 0 {
+            check()?;
             let n = left.min(buf.len() as u64) as usize;
             r.read_exact(&mut buf[..n])?;
             h.update(&buf[..n]);
@@ -515,7 +521,7 @@ impl DiffFile {
         &self,
         at: u64,
         next: impl Fn(&mut BufReader<File>) -> Result<Option<T>> + 'a,
-    ) -> Box<dyn Iterator<Item = Result<T>> + 'a> {
+    ) -> Items<'a, T> {
         let open = || -> Result<_> {
             let mut f = File::open(&self.path)?;
             f.seek(SeekFrom::Start(at))?;
@@ -560,7 +566,7 @@ pub fn code_stream(codes: &Codes) -> CodeStream<'_> {
 
 /// A whole diff file in memory: one block's.
 pub fn read(path: &Path) -> Result<Kept> {
-    let f = DiffFile::open(path)?;
+    let f = DiffFile::open(path, &|| Ok(()))?;
     Ok(Kept {
         storage: f.contracts().collect::<Result<_>>()?,
         codes: f.codes().collect::<Result<_>>()?,

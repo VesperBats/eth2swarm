@@ -217,9 +217,9 @@ struct Ledger {
     purchases: Vec<Purchase>,
 }
 
-/// The calendar month (UTC) of a Unix time, `(year, month)` (H. Hinnant's
+/// The calendar date (UTC) of a Unix time, `(year, month, day)` (H. Hinnant's
 /// `civil_from_days`).
-fn year_month(unix: u64) -> (i64, u32) {
+pub(crate) fn civil_date(unix: u64) -> (i64, u32, u32) {
     let z = (unix / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -228,7 +228,14 @@ fn year_month(unix: u64) -> (i64, u32) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m)
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// The calendar month (UTC) of a Unix time, `(year, month)`.
+fn year_month(unix: u64) -> (i64, u32) {
+    let (year, month, _) = civil_date(unix);
+    (year, month)
 }
 
 /// What the purchases spent in the 24 hours before `now` and in `now`'s calendar month.
