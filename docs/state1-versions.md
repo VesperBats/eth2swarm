@@ -167,12 +167,17 @@ below, this section holds:
     path before the slice named it by the same step, so such an account had the whole
     subtree written again, at every block if it came and went. Slices written by that rule
     hold more records than needed and read the same: one cover may name slices of both, and
-    the reader did not change. A follower or a backfill whose directory is from before the
-    rule keeps the old one for the blocks it may have sent, up to one past the last it
-    recorded, so that a resume sends the same bytes again (`old_to` in `follow.json` and
-    `slices.json`; a new directory keeps it for the first block after the base). A new
-    directory for blocks already uploaded by the old rule under the same key cannot know
-    that: there the old directory is resumed, or the key is a new one.
+    the reader did not change: the webapp releases up to 0.4.0 walk an account the same way.
+  - **Changing the rule.** A publisher keeps the rule before until it is started with
+    `--reuse-held-nodes` (`state1-follow`, `state1-storage-backfill`; the owner's order,
+    2026-12-24: readers of both first, publishing later). A slice sent again after a restart
+    must be the same bytes, so the new rule holds from the first block on that no earlier run
+    of that directory can have sent a slice for. The block is kept (`reuse_from` in the
+    follower's `follow.json`, and in a backfill's `slices.json`), and later runs go by it with
+    or without the flag. Nothing published is written again. An older build must not run in
+    that directory afterwards: it does not know the block. Nor can a new directory for blocks
+    already uploaded under the same key know them: there the old directory is resumed, or the
+    flag is left out.
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the

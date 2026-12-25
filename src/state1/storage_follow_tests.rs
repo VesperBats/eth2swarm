@@ -20,6 +20,7 @@ use anyhow::{Result, anyhow, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Reuse;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
 use ethswarm_verify::state1::trie::streamed_root;
@@ -547,42 +548,64 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     }
 }
 
-/// Issue 228: a directory from before the rule for unchanged subtrees keeps the old one for
-/// every block whose slices may be sent, and says so once; a new one keeps it for its first
-/// block only.
+/// Issue 228: the rule for unchanged subtrees is taken only when asked for, from the first
+/// block no earlier run can have sent, and then for good. The test's sink refuses a record sent
+/// twice with different bytes.
 #[test]
-fn an_older_directory_keeps_the_old_rule_for_the_blocks_it_sent() {
-    fn json(p: std::path::PathBuf) -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
-    }
-    let mut t = Setup::new("old-rule");
-    let dir = t.dir.join("work");
-    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
-    t.grow(S + 90, "");
-    t.run(&mut f);
-    let files = [dir.join("follow.json"), t.dir.join("slices/slices.json")];
-    let old_to = || files.clone().map(|p| json(p)["old_to"].as_u64());
-    assert_eq!(old_to(), [Some(S + 1), Some(S + 1)]);
-    let (tip, merged) = (f.tip().0, f.copy.block.0);
-    assert!(tip > merged + 1);
-    drop(f.storage);
-    let copy = f.copy;
-    // As a build from before the rule left them.
-    for p in &files {
-        let mut v = json(p.clone());
-        v.as_object_mut().unwrap().remove("old_to");
-        std::fs::write(p, serde_json::to_vec(&v).unwrap()).unwrap();
-    }
-    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
-    let kept = [Some(tip + 1), Some(merged + 1)];
-    assert_eq!(old_to(), kept);
+fn held_nodes_are_reused_only_once_asked_for_and_never_in_a_slice_sent_before() {
+    let from = |t: &Setup| {
+        ["work/follow.json", "slices/slices.json"].map(|p| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(t.dir.join(p)).unwrap()).unwrap();
+            v.get("reuse_from").map(|n| n.as_u64().unwrap())
+        })
+    };
+    let run = |name: &str, switch: bool| {
+        let mut t = Setup::new(name);
+        let dir = t.dir.join("work");
+        let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+        t.grow(S + 90, "");
+        t.run(&mut f);
+        let tip = f.tip().0;
+        assert!(tip > f.copy.block.0 + 1, "a head that is sent again");
+        assert_eq!(from(&t), [None, None], "not asked for");
+        let mut want = [None, None];
+        for (to, ask) in [(150, switch), (200, false), (260, switch)] {
+            drop(f.storage);
+            f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+            if ask {
+                f.reuse_held_nodes().unwrap();
+                want = [Some(tip + 2), None];
+            }
+            t.grow(S + to, "");
+            t.run(&mut f);
+            assert_eq!(from(&t), want, "later starts move nothing");
+            t.check(S + to);
+        }
+        t.out.0.len()
+    };
+    let (old, new) = (run("reuse-off", false), run("reuse-on", true));
+    assert!(new < old, "{new} records with the switch, {old} without");
+}
+
+/// The same for a backfill, whose stops are after a block's commit, before its slices.
+#[test]
+fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
+    let mut t = Setup::new("reuse-backfill");
     t.grow(S + 150, "");
-    t.run(&mut f);
-    drop(f.storage);
-    let copy = f.copy;
-    let _f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
-    assert_eq!(old_to(), kept, "a later start moves nothing");
-    t.check(S + 150);
+    let other = store(&t.dir.join("backfill.redb"), &t.chain.base);
+    let mut side = t.side("backfill");
+    t.backfill_until(&other, &mut side, S + 150, S + 40);
+    assert_eq!(side.reuse(u64::MAX), Reuse::SameParent, "not asked for");
+    let merged = side.merged().0;
+    side.reuse_held_nodes().unwrap();
+    drop(side);
+    let mut side = t.side("backfill");
+    assert_eq!(side.reuse(merged + 1), Reuse::SameParent);
+    assert_eq!(side.reuse(merged + 2), Reuse::SamePath);
+    t.backfill(&other, &mut side, S + 150);
+    side.reuse_held_nodes().unwrap();
+    assert_eq!(side.reuse(merged + 1), Reuse::SameParent, "never moves");
 }
 
 /// The diff of a head block, as the follower holds it.

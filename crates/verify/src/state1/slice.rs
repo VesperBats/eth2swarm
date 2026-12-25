@@ -62,19 +62,19 @@ pub struct Built {
 pub enum Reuse {
     /// Those of the same node at the same path.
     SamePath,
-    /// The rule before issue 228, for the blocks a writer may have sent by it: only a child
-    /// that the node at its parent's own path at the start names by the same step.
+    /// The rule before issue 228, and still the one a writer uses until it is told to switch:
+    /// only a child that the node at its parent's own path at the start names by the same
+    /// step.
     SameParent,
 }
 
 impl Reuse {
-    /// The rule for a slice whose last block is `last`, where `old_to` is the last block that
-    /// may have been written by the old one.
-    pub fn at(last: u64, old_to: u64) -> Self {
-        if last > old_to {
-            Self::SamePath
-        } else {
-            Self::SameParent
+    /// The rule for a slice whose last block is `last`, where `from` is the first block of
+    /// [`Self::SamePath`], if there is one.
+    pub fn at(last: u64, from: Option<u64>) -> Self {
+        match from {
+            Some(from) if last >= from => Self::SamePath,
+            _ => Self::SameParent,
         }
     }
 }

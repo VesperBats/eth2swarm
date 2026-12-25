@@ -294,7 +294,8 @@ bucket, one entry per contract that changed, sorted by account key:
   `4(t − 1)`-bit position). These follow the account sections' forms and rules, with slot
   entries for accounts and no crown, in kind-44 records (`part` 1) and kind-45 records below
   the cut, where a node that has a record from before the slice, at the same path, is not
-  written again, whatever changed above it (state1-versions.md, *Below the cut*). `complete` is set in the
+  written again, whatever changed above it, once the publisher is told so
+  (state1-versions.md, *Below the cut*). `complete` is set in the
   slice of a re-cut: every bucket complete and every group
   of the trie, so no older slice or base record of it is needed. A bucket without a slot
   and a node that is not there have no group: absent from a complete contract means empty.
@@ -519,6 +520,14 @@ and form 4 up to 2,048 bytes instead of 512.
 on the text of PR 226 at 9edfaa7 and an explanation of it): a re-cut because a node above the
 cut is no branch keeps the highest candidate, one for a smaller size starts again at its own
 (*The shape of storage*).
+
+**Directed 2026-12-24** by the owner, in writing ("Do pr239 and pr237 in the same way: client
+reads both and then merge to the feature branch yourself", in the project's conversation,
+after "Make the code read both. deploy that and then start uploading in the new format" and
+"not immediately. when the funds are there to pay for the re-upload"): PR 237's rule for the
+records a slice leaves out goes in beside the one before it, and a publisher keeps the older
+one until the owner has it started with `--reuse-held-nodes` (state1-versions.md, *Below the
+cut*).
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash

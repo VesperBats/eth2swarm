@@ -61,8 +61,8 @@ struct History {
     slices: BTreeMap<(u8, u64), Built>,
     /// The trie above the buckets of each state, computed once.
     uppers: Vec<Upper>,
-    /// The last block whose slices are written by the rule before issue 228.
-    old_to: u64,
+    /// The first block whose slices are written by the rule of issue 228.
+    reuse_from: Option<u64>,
 }
 
 impl History {
@@ -100,7 +100,7 @@ impl History {
             records,
             slices: BTreeMap::new(),
             uppers: vec![],
-            old_to: 0,
+            reuse_from: Some(0),
         };
         h.uppers = (0..h.states.len()).map(|n| h.compute_upper(n)).collect();
         assert_eq!(h.upper(0).root, h.base.root, "the base's root");
@@ -187,7 +187,7 @@ impl History {
                 self.cut,
                 level,
                 &block_hash(last),
-                Reuse::at(last, self.old_to),
+                Reuse::at(last, self.reuse_from),
                 &changes,
                 &hashes,
             )
@@ -675,7 +675,7 @@ fn a_split_extension_does_not_rewrite_what_lies_below_it() {
 
     // The rule before wrote the subtree each time.
     let mut old = History::new(Cut::Mainnet, h.states.clone());
-    old.old_to = S + 6;
+    old.reuse_from = None;
     let counts: Vec<usize> = (S + 1..=S + 6)
         .map(|n| {
             old.slice(0, n);
@@ -711,7 +711,7 @@ fn a_bucket_of_clustered_keys_reads_through_every_tiling() {
             states.push(s);
         }
         let mut h = History::new(Cut::Flat, states);
-        h.old_to = S + 3 * seed;
+        h.reuse_from = Some(S + 3 * seed + 1);
         run_on(h);
     }
 }

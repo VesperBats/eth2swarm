@@ -95,6 +95,7 @@ impl<'a> Slices<'a> {
             None,
             |level| in_cover(level, n, base, to),
             &store.view(&[]),
+            self.side.reuse(n),
             &mut |id, rec| out.borrow_mut().put(id, rec),
             || out.borrow_mut().flush(),
         )

@@ -54,10 +54,10 @@ struct State {
     hash: Option<B256>,
     /// The stored slices up to it that no stored slice above holds.
     slices: Vec<Built>,
-    /// The last block whose slices are written by the rule before issue 228 ([`Reuse`]);
-    /// not there in a directory from before it, until it is opened.
-    #[serde(default)]
-    old_to: Option<u64>,
+    /// In a backfill, the first block whose slices leave out records by [`Reuse::SamePath`]
+    /// ([`StorageSlices::reuse_held_nodes`]); a follower goes by its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reuse_from: Option<u64>,
 }
 
 pub struct StorageSlices {
@@ -89,7 +89,7 @@ impl StorageSlices {
         }
         let lock = DirLock::acquire(dir, "slices.lock", "state1-follow or backfill")?;
         let path = dir.join("slices.json");
-        let mut state: State = match std::fs::read(&path) {
+        let state: State = match std::fs::read(&path) {
             Ok(b) => {
                 serde_json::from_slice(&b).with_context(|| format!("reading {}", path.display()))?
             }
@@ -99,8 +99,7 @@ impl StorageSlices {
                 merged: base,
                 hash: None,
                 slices: vec![],
-                // A build from before the rule may have stopped before its first save.
-                old_to: Some(base + 1),
+                reuse_from: None,
             },
             Err(e) => return Err(e.into()),
         };
@@ -111,11 +110,6 @@ impl StorageSlices {
             state.chain,
             state.base
         );
-        // The slices of the block after `merged` may be stored in part.
-        if state.old_to.is_none() {
-            state.old_to = Some(state.merged + 1);
-            write_atomic(&path, &serde_json::to_vec(&state)?)?;
-        }
         let mut window = VecDeque::new();
         let low = state.merged.saturating_sub(1 << HEAD_LEVELS).max(base);
         for n in low + 1..=state.merged {
@@ -134,6 +128,29 @@ impl StorageSlices {
     /// The final block whose slices are all stored, and its hash (none at the base).
     pub fn merged(&self) -> (u64, Option<B256>) {
         (self.state.merged, self.state.hash)
+    }
+
+    /// Leaves records out of a backfill's slices by [`Reuse::SamePath`] from the block after
+    /// the next: a stop may have cut the next one's. On a directory that has the block already
+    /// it changes nothing.
+    pub fn reuse_held_nodes(&mut self) -> Result<()> {
+        if self.state.reuse_from.is_none() {
+            self.state.reuse_from = Some(self.state.merged + 2);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// The rule for the records a backfill's slice that ends at block `last` leaves out.
+    pub fn reuse(&self, last: u64) -> Reuse {
+        Reuse::at(last, self.state.reuse_from)
+    }
+
+    fn save(&self) -> Result<()> {
+        write_atomic(
+            &self.dir.join("slices.json"),
+            &serde_json::to_vec(&self.state)?,
+        )
     }
 
     /// The section-7 chunk count of a stored finalized slice.
@@ -268,6 +285,7 @@ impl StorageSlices {
         lower: Option<u32>,
         emit: impl Fn(u8) -> bool,
         end: &dyn EndState,
+        reuse: Reuse,
         sink: &mut Sink,
         flush: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -291,7 +309,6 @@ impl StorageSlices {
             );
             sd::write(&self.side_path(HEAD_LEVELS, n), sd::stream(&diff))?;
         }
-        let reuse = Reuse::at(n, self.state.old_to.unwrap_or(s));
         let top = top_level(n, s);
         for level in HEAD_LEVELS + 1..=top.unwrap_or(0) {
             let half = 1u64 << (level - 1);
@@ -332,10 +349,7 @@ impl StorageSlices {
         flush()?;
         self.state.merged = n;
         self.state.hash = Some(hash);
-        write_atomic(
-            &self.dir.join("slices.json"),
-            &serde_json::to_vec(&self.state)?,
-        )?;
+        self.save()?;
         for b in old.into_iter().filter(|b| *b <= low) {
             let _ = std::fs::remove_file(self.diff_path(b));
         }

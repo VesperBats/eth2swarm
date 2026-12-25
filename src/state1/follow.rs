@@ -182,11 +182,21 @@ pub struct FollowState {
     /// that changes nothing has the same root, and gets these bytes.
     #[serde(default)]
     pub finalized_version: Option<(B256, Vec<u8>)>,
-    /// The last block whose slices are written by the rule before issue 228 ([`Reuse`]): a
-    /// restart sends the head's slices again, and they must be the same bytes. Not there in
-    /// a directory from before that rule, until it is opened.
-    #[serde(default)]
-    pub old_to: Option<u64>,
+    /// The first block whose slices leave out records by [`Reuse::SamePath`], once
+    /// [`Follower::reuse_held_nodes`] was asked for; those before it, and all without it, by
+    /// [`Reuse::SameParent`]. A slice sent again after a restart must be the same bytes, so
+    /// it never moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_from: Option<u64>,
+}
+
+/// The last block a slice may have been sent for, by what `state` names and the copy's block
+/// `n`: every head block added left its version or its slice there, and a stop may have come
+/// while the next one's was sent.
+fn sent_to(state: &FollowState, n: u64) -> u64 {
+    let versions = state.versions.keys().map(|(b, _)| *b);
+    let stored = state.stored.keys().map(|(_, last)| *last);
+    versions.chain(stored).fold(n, u64::max) + 1
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -221,6 +231,8 @@ pub struct Follower<C: WorkCopy> {
     /// The last finalized diffs, oldest first, at most `2^HEAD_LEVELS`.
     window: VecDeque<BlockDiff>,
     pub state: FollowState,
+    /// The last block a run before this one may have sent a slice for ([`sent_to`]).
+    sent_to: u64,
     /// The storage side, if this follower publishes storage: its slices, and the storage
     /// diffs of the blocks in `head`.
     pub(super) storage: Option<StorageSlices>,
@@ -252,25 +264,16 @@ impl<C: WorkCopy> Follower<C> {
     ) -> Result<Self> {
         std::fs::create_dir_all(dir.join("diffs"))?;
         std::fs::create_dir_all(dir.join("sidecars"))?;
-        let mut state: FollowState = match std::fs::read(dir.join("follow.json")) {
+        let state: FollowState = match std::fs::read(dir.join("follow.json")) {
             Ok(b) => serde_json::from_slice(&b).context("reading follow.json")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FollowState {
                 merged: copy.base(),
-                // A build from before the rule may have stopped before its first save.
-                old_to: Some(copy.base() + 1),
                 ..Default::default()
             },
             Err(e) => return Err(e.into()),
         };
         let (n, _) = copy.block();
-        if state.old_to.is_none() {
-            // Every block whose slices may be sent: those with a version or a stored slice,
-            // and the one after them, cut by the stop.
-            let sent = state.versions.keys().map(|(b, _)| *b);
-            let sent = sent.chain(state.stored.keys().map(|(_, last)| *last));
-            state.old_to = Some(sent.max().unwrap_or(n).max(n) + 1);
-            write_atomic(&dir.join("follow.json"), &serde_json::to_vec(&state)?)?;
-        }
+        let sent_to = sent_to(&state, n);
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
         for b in low + 1..=n {
@@ -284,6 +287,7 @@ impl<C: WorkCopy> Follower<C> {
             head: vec![],
             window,
             state,
+            sent_to,
             storage,
             storage_head: vec![],
             codes: Default::default(),
@@ -359,9 +363,20 @@ impl<C: WorkCopy> Follower<C> {
         Ok(())
     }
 
-    /// The rule for the records a slice that ends at block `n` leaves out.
-    fn reuse(&self, n: u64) -> Reuse {
-        Reuse::at(n, self.state.old_to.unwrap_or(self.copy.base()))
+    /// Leaves records out of the slices by [`Reuse::SamePath`] from the first block on that no
+    /// earlier run can have sent a slice for. Called right after [`Self::open`]; on a directory
+    /// that has the block already it changes nothing.
+    pub fn reuse_held_nodes(&mut self) -> Result<()> {
+        if self.state.reuse_from.is_none() {
+            self.state.reuse_from = Some(self.sent_to + 1);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// The rule for the records a slice that ends at block `last` leaves out.
+    fn reuse(&self, last: u64) -> Reuse {
+        Reuse::at(last, self.state.reuse_from)
     }
 
     fn save(&self) -> Result<()> {
@@ -679,6 +694,7 @@ impl<C: WorkCopy> Follower<C> {
     /// storage), from it.
     fn merge_storage(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<()> {
         let (n, hash) = self.copy.block();
+        let reuse = self.reuse(n);
         let Some(side) = &mut self.storage else {
             return Ok(());
         };
@@ -717,6 +733,7 @@ impl<C: WorkCopy> Follower<C> {
                 lower,
                 |_| true,
                 &end,
+                reuse,
                 &mut |id, rec| out.borrow_mut().put(id, rec),
                 || out.borrow_mut().flush(),
             )?;
