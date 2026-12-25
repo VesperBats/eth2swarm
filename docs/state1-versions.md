@@ -205,7 +205,9 @@ below, this section holds:
     path before the slice named it by the same step, so such an account had the whole
     subtree written again, at every block if it came and went. Slices written by that rule
     hold more records than needed and read the same: one cover may name slices of both, and
-    the reader did not change: the webapp releases up to 0.4.0 walk an account the same way.
+    the reader did not change. The reader of webapp 0.4.0, built from its tag, read slices of
+    the new rule and of both mixed (2026-12-25: 72 versions of the test histories, 1,980
+    reads, all right); 0.2.0 and 0.3.0 walk an account by the same code.
   - **Changing the rule.** A publisher keeps the rule before until it is started with
     `--reuse-held-nodes` (`state1-follow`, `state1-storage-backfill`; the owner's order,
     2026-12-24: readers of both first, publishing later). The block it holds from is found,
@@ -220,12 +222,16 @@ below, this section holds:
   Merge oldest first: a bucket's changes apply to its list, a complete form replaces it, a
   form 1 makes the bucket a node tree whose newest top nodes count; each group takes the
   newest reference of each child. Rebuild the root with the version's crown and compare it
-  with the state root. Below the cut, walk the key's path: at each node, the sources that
-  hold a record of it (the base's split records and form-1 slices, newest first) are asked,
-  in their own node's terms, whether they hold the child; the newest that does must hold
-  the node its parent names (its hash, or its accounts rebuilt); the older ones only say
-  where unchanged nodes further down are held: an older source is asked only when the
-  newer ones do not hold the child, so a walk usually takes one record a level.
+  with the state root. Below the cut, walk the key's path: for each child, the sources of the
+  bucket's top nodes (the base's split records and form-1 slices) are asked, newest first,
+  whether they hold a record at the child's path. Each is followed from its own top node
+  down its own nodes and masks to that path, whether or not it holds the node the walk is
+  at: a slice may write an extension or a branch above a subtree that an older source holds
+  below nodes of other shapes (*Changing the rule*). The newest that holds the child must
+  hold the node its parent names (its hash, or its accounts rebuilt), and an older one is
+  asked only when the newer ones do not hold it. So a walk usually takes one record a level,
+  and below a subtree that a slice left out also the records that slice holds on the way to
+  it.
 - **Tested** (`state1::vtests`): synthetic histories of 6 to 8 blocks after a base, slices
   built from every aligned pair of states, and versions of every block read under three
   tilings each (every merge stored, every merge pending, one merge pending): buckets that
