@@ -432,8 +432,8 @@ writes the old one (kind 43, every code a record) until it is told to pack:
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
    for good: a later start goes on so without the option.
 
-Nothing stored before is written again and no backfill runs: the slices up to `codes_from`
-have no section 8, and the code records of their blocks stay and are read. A version that
+Nothing stored before is written again and no backfill runs: the slices that end before
+`codes_from` have no section 8, and the code records of their blocks stay and are read. A version that
 was sent for a head block before the switch keeps its bytes, of kind 43; the codes of those
 blocks have both a record and a place in a slice. A merged slice that holds blocks of both
 times has a section 8 with the codes from `codes_from` on. The storage diffs and sidecars
@@ -441,9 +441,9 @@ written before the switch have no codes, and are read as such.
 
 If the slices directory is lost after the switch and made again by a backfill, `codes_from`
 is lost with it: the backfill writes a record for every code, and the follower goes on in the
-old format. It refuses `--pack-small-codes` while it keeps a version of the first switch,
-since the slices of those head blocks, already sent, would get other codes under the same
-identifiers. Once the last of these versions is final and replaced, it can be given again.
+old format. It refuses `--pack-small-codes` until the last block it sent with packed codes,
+and the one after, are final (`packed_to` in `follow.json`): the head slices already sent
+would otherwise get other codes under the same identifiers.
 
 ## Reading
 

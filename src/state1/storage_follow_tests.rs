@@ -711,7 +711,7 @@ fn a_follower_goes_on_packing_codes_where_it_stood() {
     grow(&mut t, S + 340, "");
     t.run(&mut f);
     let switch = S + 66;
-    for n in [S + 60, S + 100, S + 134, S + 136, S + 200, S + 330, S + 340] {
+    let read = |t: &Setup, n: u64, from: Option<u64>| {
         t.check(n);
         let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
         let mut fetch = |id: B256| {
@@ -719,14 +719,9 @@ fn a_follower_goes_on_packing_codes_where_it_stood() {
             rec.ok_or_else(|| anyhow!("no {id}"))
         };
         let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
-        // The versions sent before the switch keep their bytes, those of the fork's two blocks
-        // too, whose states are the ones sent.
-        let from = (n > S + 135).then_some(switch);
         assert_eq!(v.codes_from, from, "block {n}");
-        for b in (S + 1..=n).step_by(7).chain([switch - 1, switch, n]) {
-            if b > n {
-                continue;
-            }
+        let some = (S + 1..=n).step_by(7);
+        for b in some.chain([switch - 1, switch, n]).filter(|b| *b <= n) {
             let (h, c) = small_code(b);
             let a = Account {
                 code_hash: h,
@@ -736,13 +731,21 @@ fn a_follower_goes_on_packing_codes_where_it_stood() {
             let got = got.unwrap_or_else(|e| panic!("the code of {b} at {n}: {e:#}"));
             assert_eq!(got, Code::Inline(c));
         }
+    };
+    // The versions sent before the switch keep their bytes, those of the fork's two blocks
+    // too, whose states are the ones sent.
+    for n in [S + 60, S + 100, S + 134] {
+        read(&t, n, None);
+    }
+    for n in [S + 136, S + 200, S + 330, S + 340] {
+        read(&t, n, Some(switch));
     }
     // One of a block after the switch that was not sent before it has no record.
     let id = |n| ethswarm_verify::state1::storage::id::code(CHAIN, &small_code(n).0);
     assert!(t.out.0.contains_key(&id(S + 135)));
     assert!(!t.out.0.contains_key(&id(S + 136)));
-    // Slices made again know nothing of the switch, and another one is refused while the
-    // versions of the first are kept.
+    // Slices made again know nothing of the switch, and another one is refused while head
+    // slices of the first can be built again.
     let mut again = t.side("again");
     let other = store(&t.dir.join("again.redb"), &t.chain.base);
     let copy = f.copy;
@@ -750,7 +753,23 @@ fn a_follower_goes_on_packing_codes_where_it_stood() {
     t.backfill(&other, &mut again, end);
     let mut f = Follower::open(&dir, copy, Some(again), &mut t.out).unwrap();
     let e = format!("{:#}", f.pack_codes().expect_err("refused"));
-    assert!(e.contains(&format!("packed from block {switch} on")), "{e}");
+    assert!(
+        e.contains(&format!("until block {} is final", S + 341)),
+        "{e}"
+    );
+    // It goes on in the old format until then, and packs again.
+    grow(&mut t, S + 411, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 341);
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("again")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    grow(&mut t, S + 420, "");
+    t.run(&mut f);
+    read(&t, S + 340, Some(switch));
+    read(&t, S + 411, None);
+    read(&t, S + 420, Some(S + 342));
 }
 
 /// The diff of a head block, as the follower holds it.

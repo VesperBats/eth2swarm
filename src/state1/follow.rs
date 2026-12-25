@@ -183,6 +183,9 @@ pub struct FollowState {
     /// that changes nothing has the same root, and gets these bytes.
     #[serde(default)]
     pub finalized_version: Option<(B256, Vec<u8>)>,
+    /// The highest block whose slice was built with the small codes packed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed_to: Option<u64>,
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -311,27 +314,29 @@ impl<C: WorkCopy> Follower<C> {
     /// that one published storage. After one of accounts only, a small code of theirs is
     /// missing at those versions.
     ///
-    /// Refused while a kept version names another first block: the slices directory was made
-    /// again, and the head slices sent with the old one would get other codes.
+    /// Refused over slices that know of no switch (made again after one) up to the last block
+    /// sent with packed codes: the head slices sent then would get other codes.
     pub fn pack_codes(&mut self) -> Result<()> {
         ensure!(
             self.head.is_empty(),
             "state1 follow: head blocks before the switch"
         );
-        let kept = self.state.versions.values();
-        let kept = kept.chain(self.state.finalized_version.as_ref().map(|(_, b)| b));
-        let now = self.storage.as_ref().and_then(|s| s.codes_from());
-        for bytes in kept {
-            let (_, _, was) = versions::decode_any_version(bytes)?;
+        let from = self.copy.block().0 + 1;
+        if self
+            .storage
+            .as_ref()
+            .is_some_and(|s| s.codes_from().is_none())
+            && let Some(to) = self.state.packed_to
+        {
+            // One block more: a stop can come between its slice and `follow.json`.
             ensure!(
-                was.is_none() || was == now,
-                "state1 follow: small codes were packed from block {} on, and the slices \
+                from > to + 1,
+                "state1 follow: small codes were packed up to block {to}, and the slices \
                  directory does not say so (made again since?). Follow without packing them \
-                 until that version and its head blocks are final, then start packing again",
-                was.unwrap_or_default()
+                 until block {} is final, then start packing again",
+                to + 1
             );
         }
-        let from = self.copy.block().0 + 1;
         let side = self.storage.as_mut();
         side.context("state1 follow: small codes are packed with the storage slices")?
             .pack_from(from)
@@ -502,6 +507,9 @@ impl<C: WorkCopy> Follower<C> {
             });
         }
         self.head.push(d);
+        if packed {
+            self.state.packed_to = self.state.packed_to.max(Some(n));
+        }
         let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
         // Only the highest slice that ends here: a lower one lies inside it, and no cover
         // reaches it (aligned slices nest).

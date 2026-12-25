@@ -37,6 +37,7 @@ pub type Sink<'a> = dyn FnMut(B256, Vec<u8>) -> Result<()> + 'a;
 
 /// A stored slice: its last block's hash and its section 7's chunk count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Built {
     pub level: u8,
     pub last: u64,
@@ -44,7 +45,8 @@ pub struct Built {
     pub m7: u32,
 }
 
-/// A field this build does not know is refused: it changes what the slices hold.
+/// A field this build does not know is refused, here and in [`Built`]: it changes what the
+/// slices hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
