@@ -439,9 +439,10 @@ impl<C: WorkCopy> Follower<C> {
         if self.merging.is_none() {
             self.merge(src, out)?;
         }
-        // Once the head waits it does so until the merge is done (the chain only gets further
-        // ahead), so the node is not asked, and one that is down does not end the merge.
-        if self.merging.is_some() && !self.waits_for_merge() {
+        // Each block looked for beside the merge asks for the chain's head, below; here only a
+        // start does. Once the head waits, it does so until the merge is done, and no node is
+        // asked: one that is down does not end the merge.
+        if self.merging.is_some() && self.chain == 0 {
             self.chain = src.head()?;
         }
         let waits = self.waits_for_merge();
