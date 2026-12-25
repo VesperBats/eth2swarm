@@ -1,10 +1,11 @@
 //! lc1: light-client records on Swarm ([docs/lc1.md](../../../../docs/lc1.md)): the
-//! record format, without I/O.
+//! record format and the postage proofs, without I/O.
 
 use anyhow::{Result, ensure};
 
 pub mod batches;
 pub mod fill;
+pub mod postage;
 pub mod record;
 
 /// Splits the SSZ body of `/eth/v1/beacon/light_client/updates`: each update is

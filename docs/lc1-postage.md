@@ -1,7 +1,7 @@
 # lc1 on Gnosis Chain, and postage records (spec)
 
 Status: **built and run on bee-factory** (2026-12-09, PR 121): the record and its check
-(`crates/verify/src/lc1/postage.rs`), the publisher (`ethswarm follow --datasets lc1
+(`crates/format/src/lc1/postage.rs`), the publisher (`ethswarm follow --datasets lc1
 --lc1-no-summaries --lc1-postage <batch>`), the reader check (`lc1-check --no-summaries
 --postage <batch>`) and the app's verified funding read (`lc_check_postage`, `postage()` in
 `crates/wasm/js/lc1.mjs`, the worker's `postage` op). The trie proofs and the balance

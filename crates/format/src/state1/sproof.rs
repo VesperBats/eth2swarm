@@ -15,8 +15,8 @@
 //!   with the empty code hash has no code, and needs no fetch ([`code_needed`]).
 //!
 //! Nothing here parses a record: these checks hold whatever carries the nodes, slots or
-//! code. [`super::sread`] reads them from state1's records (docs/state1-storage.md), and
-//! `lc1::postage` from `eth_getProof` lists.
+//! code. `ethswarm-verify`'s `sread` reads them from state1's records
+//! (docs/state1-storage.md), and `lc1::postage` from `eth_getProof` lists.
 
 use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::rlp;
@@ -65,8 +65,8 @@ pub enum WalkNeed {
 /// it and feeds its RLP, until it answers. A refused node is not taken, and the read asks
 /// for the same hash again: worth another copy only when the refusal does not carry
 /// [`NotATrie`] (a hash that does not match). For storage kept as nodes by hash; state1
-/// keeps it in records and reads it with [`super::sread`], and `eth_getProof` lists use
-/// [`slot_from_proof`], so this is the walk a node-by-hash source would use.
+/// keeps it in records and reads it with `ethswarm-verify`'s `sread`, and `eth_getProof`
+/// lists use [`slot_from_proof`], so this is the walk a node-by-hash source would use.
 #[derive(Debug, Clone)]
 pub struct SlotWalk {
     walk: NodeWalk,

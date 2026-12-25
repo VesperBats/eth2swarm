@@ -32,7 +32,11 @@ ruzstd = { version = "0.9.1", default-features = false }
 
 [features]
 serde = ["dep:serde", "alloy-primitives/serde"]
+# Synthetic state1 bases for dependents' tests (`state1::testkit`).
+testkit = []
 
 [dev-dependencies]
 # Test fixtures in the JSON-RPC shape (`testdata/blocks1`).
 alloy = { version = "2.5.0", features = ["rpc-types"] }
+# The reference trie for state1's tests (src/state1/trie.rs).
+alloy-trie = "0.9.9"

@@ -1,7 +1,7 @@
 # state1 storage and code: contract storage and code on Swarm (format proposal)
 
 **Status: approved by the owner on 2026-12-11** (*Owner decisions*). The record codecs are
-built (`crates/verify/src/state1/storage.rs`, PR 150), and so are the reader's slot and code
+built (`crates/format/src/state1/storage.rs`, PR 150), and so are the reader's slot and code
 proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`), and the
 browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
 slices' storage builder (`sslice.rs`) and the slot read at a version (`svread.rs`) are built
@@ -245,7 +245,7 @@ does. No storage slice was published before this rule.
 
 ### Byte layout
 
-The record codecs (`crates/verify/src/state1/storage.rs`, PR 150) settle what the fields
+The record codecs (`crates/format/src/state1/storage.rs`, PR 150) settle what the fields
 above leave open. A decoder refuses every other encoding:
 
 1. Every list of contracts, slots or changed children starts with a u16 count.

@@ -1,8 +1,7 @@
 //! The format of the eth2swarm datasets, without I/O: the record codecs of addr1, tx1,
-//! blocks1 and lc1 with their identifiers, Swarm chunk and file addresses, single owner
-//! chunks, the slice cover, the beacon branches and the chain table. The codecs of
-//! state1, lc1's postage proofs, the feed updates, the manifests and the catalog are still in
-//! `ethswarm-verify`.
+//! blocks1, lc1 (with its postage proofs) and state1 with their identifiers, Swarm chunk and
+//! file addresses, single owner chunks, the slice cover, state1's tries and slices, the
+//! beacon branches, the chain table, and the catalog with its feed updates and manifests.
 //!
 //! Publishers and readers share this crate. What a reader decides (which record to fetch
 //! next, what a light client or a proof makes trustworthy) is not here. It depends on no
@@ -19,9 +18,13 @@ pub use alloy_rlp;
 pub mod addr;
 pub mod blocks1;
 pub mod bmt;
+pub mod catalog;
 pub mod chain;
+pub mod feed;
 pub mod file;
 pub mod format;
 pub mod lc1;
+pub mod manifest;
 pub mod soc;
+pub mod state1;
 pub mod tx1;
