@@ -455,7 +455,7 @@ Hours exclude the state plan's own parts, except M5, which does their account-tr
   no code, specified in [state1.md](state1.md). Five parts: the spec, the trie core, the
   record formats and an offline reader, a resumable dump and base builder, and a resumable
   upload with the head record and `state-get account`. The trie core and the reader live
-  in `crates/verify`, so M7's wasm module takes them as they are; the wasm reader and the
+  in `crates/verify` (the trie core in `crates/format` since 2026-12-25), so M7's wasm module takes them as they are; the wasm reader and the
   balance on the address page stay M7's and M8's. The 4–8 h that
   explorer-state-options.md counts inside M5 for the upload, the wasm reader and the
   address page stay in M5's range, so M7's and M8's ranges may overlap them by a few

@@ -1,7 +1,7 @@
 //! Storage slots and contract code of a proven account (docs/state-on-swarm.md, *Storage
 //! tries* and *Code*): what a reader checks once the account itself is proven against the
-//! state root (`super::read`, `super::step`), whatever record carries the nodes, slots or
-//! code.
+//! state root (`ethswarm-verify`'s `read` and `step`), whatever record carries the nodes,
+//! slots or code.
 //!
 //! - A slot's value is proven against the account's `storageRoot`: the key in the storage
 //!   trie is `keccak256(slot)`, the leaf's value the RLP of the value as an unsigned
