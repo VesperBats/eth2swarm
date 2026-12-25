@@ -42,7 +42,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 
 | Part | State | Where |
 |---|---|---|
-| Account-trie base: crown, path records, leaf buckets, split buckets holding their top nodes, with node records below | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
+| Account-trie base: crown, path records, leaf buckets, split buckets holding their top nodes, with node records below | **built** | [state1.md](state1.md); `crates/format/src/state1/` (formats, trie), `crates/verify/src/state1/` (reader), `src/state1/base.rs` |
 | Full-state dump from an Erigon archive over paged RPC, no node stopped (mainnet since 2026-12-09) | **built**; the whole-state check (a full dump through `state1-build`) is still to come | `ethswarm state1-dump-erigon`, `src/state1/erigon.rs` (PR 132) |
 | Flat-state dump from a stopped geth (`geth snapshot dump`), resumable; no longer for mainnet | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
 | Build checked against the header's state root before anything past the bucket records is staged | **built** | `ethswarm state1-build` |
