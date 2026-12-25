@@ -131,6 +131,7 @@ the cache, with a header read this session, is as good as one just read, or thro
 | `tip(hash)` | a `Header` with `by: 'tip'` | the tip record of the block of `hash` (`blocks1.md`, *`TipRecord`*), refused unless its header hashes to `hash`. Verified only as far as `hash` is: take it from `lc1.head()` or a verified child's `parentHash` |
 | `tips(top, count, stopAt)` | `{ headers, reaches }` | up to `count` blocks from `top` (`{ blockNumber, blockHash }` of `lc1.head()`) down by parent hash, newest first, stopping above `stopAt` (`{ number, hash }` of `F`); a block with no tip record is taken from its `hdr:<n>` when that is the block of the hash. `reaches`: the walk met `stopAt`'s hash, the only thing that shows the blocks are the head's chain. The reads are a chain (each hash comes from the record above): about 80 to 95 one after the other from the head to `F` |
 | `receipts(header, body)` | `Receipts` | `body.file` checked against the header again, then the receipts file, its blooms rebuilt, checked against `receiptsRoot` and `logsBloom`; `gasUsed`, `effectiveGasPrice` and `contractAddress` derived with the body |
+| `transactionAt(header, index)` | `{ transaction, receipt }` | one transaction of the block by its position, a `Tx` and a `Receipt` as `body()` and `receipts()` give them: both files are read at once and checked whole, but only this transaction's sender is recovered |
 
 `Trusted`: `{ number, hash }` and the headers its walks verified, which a later walk against
 the same `Trusted` starts from; `trusted.summaries(roots)` hands it newer
@@ -243,6 +244,31 @@ version, where the code's record is stored; a code of at most 255 bytes that a b
 brought has none if the format with packed codes was in use, and is read at the versions of
 kind 49. The page says which block it is from (`block`).
 
+## The catalog
+
+`catalog.mjs` (built 2026-12-25): where the datasets are, from the catalog feed
+([catalog-feed.md](catalog-feed.md)), so that an app ships one owner's address instead of
+one for each dataset. What it says is the publisher's claim; the readers above verify.
+
+```js
+import { currentCatalog, newestStateEntry } from './catalog.mjs';
+
+const c = await currentCatalog(e2s, src, store, { owner: CATALOG_OWNER, now });
+const state = c.catalog && newestStateEntry(c.catalog, 1); // else the app's shipped owner
+```
+
+| Function | Returns | Notes |
+|---|---|---|
+| `currentCatalog(e2s, src, store, { owner, now })` | `{ owner, index, catalog, at, error }` | *Reading it*, steps 1 to 4: the newest update from the kept index on, every chunk checked; the copy in `store` (`{ get(key), put(key, value) }`, asynchronous) when it cannot be read, with `error`; `catalog` null when there is neither, and the app's own copy stands in. `movedTo` followed one step (`owner` is then the new feed's). Does not throw for what a node serves. Step 5, when to call it, is the app's |
+| `keptCatalog(e2s, store, { owner })` | the same, or `null` | without a read: for an app's start |
+| `readCatalog(e2s, src, { owner, topic, from })` | `{ index, file, catalog }` or `null` | the newest update alone; `null` when update `from` is not there. Throws `VerifyError`, `Missing`, `FileTooLarge` |
+| `entriesOf(catalog, chain, dataset)` | entries | those this version reads, in the order of preference |
+| `blockEntry(catalog, chain, n)`, `stateEntry(catalog, chain, n)`, `newestStateEntry(catalog, chain)`, `lc1Entry(catalog, chain, period)`, `headEntry(catalog, chain)` | an entry or `null` | catalog-feed.md, *An entry* |
+| `needsNewer(catalog, chain)` | dataset names | with an entry whose `kinds` this version does not know |
+
+`catalog` is the file with `updated` in Unix seconds, `skipped` (entries of an unknown
+dataset or status) and, in each entry, `unknownKinds`.
+
 ## What the module adds
 
 Low-level exports behind these classes, for the record; the app uses the classes. All take
@@ -257,12 +283,16 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   summaries → the window's last block, or stale), `blocks1_body` (header RLP, body file →
   `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file,
   receipts file → `Receipt[]`, both files checked against the header; the class adds
-  `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
+  `file`, a copy), `blocks1_tx` (header RLP, body file, receipts file, position → that
+  transaction and its receipt, both files checked as above). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
   `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
   `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
   `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →
   `Header` fields and the file references, refused unless the header hashes to the hash).
+- the catalog: `feed_identifier` (topic and index → identifier), `feed_update` (a verified
+  update's payload → timestamp and reference), `manifest_step` (a manifest node and the rest
+  of a path → the file there, the next node, or nothing), `catalog_parse`.
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
 - tx1: `tx1_identifier` (origin, head update, slice descriptor, bucket), `tx1_origin`,

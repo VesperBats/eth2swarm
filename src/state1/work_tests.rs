@@ -202,6 +202,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
             buckets: &buckets,
             refs: &refs,
             above: &diffs,
+            index: None,
         };
         let d = view.apply(n, hash(n), hash(n - 1), root, c).unwrap();
         // A wrong state root is refused.
@@ -234,13 +235,14 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
             if level == 0 {
                 sidecar::of_diffs(&side(0, n), &range).unwrap();
             } else {
-                let older = Sidecar::open(&side(level - 1, n - len / 2)).unwrap();
-                let newer = Sidecar::open(&side(level - 1, n)).unwrap();
+                let older = Sidecar::open(&side(level - 1, n - len / 2), &|| Ok(())).unwrap();
+                let newer = Sidecar::open(&side(level - 1, n), &|| Ok(())).unwrap();
                 let end = View {
                     cut: Cut::Mainnet,
                     buckets: &buckets,
                     refs: &refs,
                     above: &diffs,
+                    index: None,
                 };
                 let hashes = sidecar::merged_hashes(&older, &newer, &end).unwrap();
                 let mut merged = Vec::new();
@@ -279,6 +281,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
             buckets: &buckets,
             refs: &refs,
             above: &diffs,
+            index: None,
         };
         let crown = view.crown().unwrap();
         for part in 0..3u8 {

@@ -8,6 +8,7 @@ use super::storage_diff::{StorageDiff, block_diff};
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 struct Above {
     number: u64,
@@ -16,10 +17,27 @@ struct Above {
     diff: StorageDiff,
 }
 
+/// The blocks of one [`Group`], as many as a merge above the head levels spans at least.
+const GROUP: u64 = 64;
+
+/// The layers of [`GROUP`] blocks in a row as one, for views that hold them all: hundreds of
+/// blocks wait above the database while a merge runs ([`super::merging`]), and a lookup asks
+/// each layer.
+struct Group {
+    /// Its first block, and that one's parent.
+    first: u64,
+    parent: B256,
+    layer: Layer,
+}
+
 pub struct Tries {
-    store: Store,
+    /// Shared with a merge that runs beside the follower ([`super::merging`]).
+    store: Arc<Store>,
     /// The blocks above the database's, by hash.
     layers: HashMap<B256, Above>,
+    /// Groups of them, by the hash of their last block, whose number is a multiple of
+    /// [`GROUP`].
+    groups: HashMap<B256, Group>,
     /// Whether blocks' storage diffs are made, for slices with storage.
     slices: bool,
 }
@@ -27,8 +45,9 @@ pub struct Tries {
 impl Tries {
     pub fn new(store: Store) -> Self {
         Self {
-            store,
+            store: Arc::new(store),
             layers: HashMap::new(),
+            groups: HashMap::new(),
             slices: false,
         }
     }
@@ -56,6 +75,12 @@ impl Tries {
         self.store.at()?.context("the storage has no block")
     }
 
+    /// The database, for a reader on another thread: at [`Self::at`] until the next
+    /// [`Self::finalize`].
+    pub fn shared(&self) -> Arc<Store> {
+        self.store.clone()
+    }
+
     #[cfg(test)]
     pub fn store(&self) -> &Store {
         &self.store
@@ -67,6 +92,11 @@ impl Tries {
         let mut out = vec![];
         let (mut n, mut h) = (number, hash);
         while n > base {
+            if let Some(g) = self.groups.get(&h).filter(|g| g.first > base) {
+                out.push(&g.layer);
+                (n, h) = (g.first - 1, g.parent);
+                continue;
+            }
             let a = self
                 .layers
                 .get(&h)
@@ -129,7 +159,38 @@ impl Tries {
                 diff,
             },
         );
+        if h.number.is_multiple_of(GROUP) {
+            self.group(h.number, h.hash);
+        }
         Ok(roots)
+    }
+
+    /// Makes the group that ends at block `number` (`hash`), if all its blocks are above the
+    /// database's.
+    fn group(&mut self, number: u64, hash: B256) {
+        let mut run = vec![];
+        let mut h = hash;
+        while run.len() < GROUP as usize {
+            let Some(a) = self.layers.get(&h) else {
+                return;
+            };
+            run.push(a);
+            h = a.parent;
+        }
+        let mut layer = Layer::default();
+        for a in run.iter().rev() {
+            layer.take_over(&a.layer);
+        }
+        let first = number + 1 - GROUP;
+        let parent = h;
+        self.groups.insert(
+            hash,
+            Group {
+                first,
+                parent,
+                layer,
+            },
+        );
     }
 
     /// The storage diff of a block above the database's; `None` for the database's own (it
@@ -157,6 +218,7 @@ impl Tries {
             ),
         }
         self.layers.retain(|_, a| a.number > number);
+        self.groups.retain(|_, g| g.first > number);
         Ok(())
     }
 }

@@ -2,6 +2,7 @@ mod accumulator;
 mod addr;
 mod blocks1;
 mod bzz_copy;
+mod catalog;
 mod chain;
 mod checkpoints;
 mod client;
@@ -575,6 +576,12 @@ enum Command {
         /// which directories, as with --cheapest-chunk-counts. Readers read both.
         #[arg(long)]
         reuse_held_nodes: bool,
+        /// Records a second sent of a large merge, which runs beside the head: below what the
+        /// node (or, with --out, the uploader) takes, so that new blocks do not wait behind
+        /// them. 0: as fast as they are made, as always while the head has to wait for the
+        /// merge.
+        #[arg(long, default_value_t = 100)]
+        merge_rate: u32,
     },
     /// Read an account from a published state1 base, proved against the state root of the
     /// base block's header (from --rpc, verified against the hash the origin names).
@@ -1216,6 +1223,12 @@ enum Command {
         #[arg(long)]
         newest_only: bool,
     },
+    /// The catalog feed: where the datasets are and what each covers, for any app
+    /// (docs/catalog-feed.md). Builds, checks, publishes and reads it.
+    Catalog {
+        #[command(subcommand)]
+        command: catalog::Command,
+    },
     /// Uploads a website (a directory) chunk by chunk with a manifest built here, so that Wasp,
     /// which takes no /bzz uploads, and Bee alike serve it under the same reference, and with
     /// --key and --feed-topic points that sequence feed at it (docs/wasp.md, "Publishing a
@@ -1776,6 +1789,7 @@ async fn main() -> Result<()> {
             concurrency,
             cheapest_chunk_counts,
             reuse_held_nodes,
+            merge_rate,
         } => {
             // One follower per working copy: two would write its files from diverging states.
             // The lock lives to the end of this arm, the whole run.
@@ -1883,7 +1897,9 @@ async fn main() -> Result<()> {
             };
             tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
-                state1::follow_run::run(&work, copy, slices, src, &mut o, switches, stop)
+                state1::follow_run::run(
+                    &work, copy, slices, src, &mut o, switches, merge_rate, stop,
+                )
             })
             .await??;
         }
@@ -2616,6 +2632,7 @@ async fn main() -> Result<()> {
             );
         }
         Command::Wasp(opts) => wasp::run(opts).await?,
+        Command::Catalog { command } => catalog::run(&bee, command).await?,
         Command::SitePublish {
             dir,
             batch,

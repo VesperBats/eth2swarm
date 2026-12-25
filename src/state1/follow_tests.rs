@@ -661,7 +661,7 @@ fn a_follower_takes_the_cheapest_counts_only_when_told_and_never_for_a_sent_slic
     f.state.versions.clear();
     f.state.cheapest_from = None;
     std::fs::write(&path, serde_json::to_vec(&f.state).unwrap()).unwrap();
-    let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+    let mut f = Follower::<MemCopy>::open(&dir, f.copy, None, &mut out).unwrap();
     f.take_cheapest_counts().unwrap();
     assert_eq!(f.state.cheapest_from, Some(last + 2));
     let _ = std::fs::remove_dir_all(&dir);

@@ -8,6 +8,7 @@
 //! What it serves, and how it differs from Bee, is in `docs/wasp.md`.
 
 pub mod batches;
+mod home;
 pub mod store;
 
 use std::net::SocketAddr;
@@ -53,7 +54,7 @@ pub struct Options {
     /// reads only.
     #[arg(long)]
     pub tailscale: bool,
-    /// A second, read-only listener (chunks, SOCs, bytes, /bzz, stamps and status by GET or HEAD):
+    /// A second, read-only listener (chunks, SOCs, bytes, /bzz, stamps, status and the home page by GET or HEAD):
     /// `0.0.0.0:1834` serves reads on every address. It needs a port of its own when it
     /// covers --listen's address. Writes stay on --listen.
     #[arg(long)]
@@ -113,6 +114,15 @@ pub struct Options {
     /// Start a new store without a batch.
     #[arg(long)]
     pub no_initial_batch: bool,
+    /// The feed manifests of the webapp (ethOnSwarm), comma-separated: the home page links the
+    /// newest release this store holds of each. The default is the production feed
+    /// (docs/mainnet-run.md); a staging feed is added by naming both.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251"
+    )]
+    pub webapp_feed: Vec<B256>,
     /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` and
     /// `GET /bzz` return.
     #[arg(long, default_value_t = 256 << 20)]
@@ -228,6 +238,8 @@ struct App {
     batches: Batches,
     chaos: Chaos,
     chain_id: u64,
+    /// The feed manifests the home page links ([`home`]).
+    webapp_feeds: Vec<B256>,
     max_body: usize,
     /// Writes from their stamping on (`Writing::start`, after the request body is read),
     /// including those still running on blocking threads after their client left: the stop
@@ -473,6 +485,7 @@ where
             error_rate: opts.error_rate,
         },
         chain_id: opts.chain_id,
+        webapp_feeds: opts.webapp_feed.clone(),
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
         stopping: Default::default(),
@@ -563,6 +576,7 @@ async fn shutdown() {
 fn router(app: Shared, read_only: bool) -> Router {
     let max_body = app.max_body;
     let reads = Router::new()
+        .route("/", get(home::home))
         .route("/health", get(health))
         .route("/readiness", get(readiness))
         .route("/node", get(node))
@@ -1246,6 +1260,41 @@ fn not_in_manifest() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "address not found or incorrect")
 }
 
+/// A website manifest to serve files from.
+struct Site {
+    root: B256,
+    src: crate::swarm::bzz::WithChunk<StoreSource>,
+    meta: std::collections::BTreeMap<String, String>,
+    /// The update's index and version (`v1`, `v2`), when it came from a feed.
+    feed: Option<(u64, &'static str)>,
+}
+
+/// The site of the manifest `root`: itself, or the content of the newest update when it is a
+/// feed manifest; `None` for a feed without updates.
+async fn resolve_site(store: &StoreSource, root: B256) -> Result<Option<Site>> {
+    use crate::swarm::bzz::{Feed, WithChunk, root_metadata, wrapped};
+    let mut site = Site {
+        root,
+        src: WithChunk {
+            inner: store.clone(),
+            extra: None,
+        },
+        meta: root_metadata(store, root).await?,
+        feed: None,
+    };
+    if let Some(feed) = Feed::from_metadata(&site.meta)? {
+        let Some((index, wire)) = feed.latest(store, None).await? else {
+            return Ok(None);
+        };
+        let w = wrapped(&feed, index, &wire)?;
+        site.root = w.address;
+        site.src.extra = w.chunk.map(|c| (w.address, Arc::new(c)));
+        site.meta = root_metadata(&site.src, site.root).await?;
+        site.feed = Some((index, w.version));
+    }
+    Ok(Some(site))
+}
+
 /// `GET /bzz/{address}/{path}`: the file at `path` in the Mantaray manifest `address`, as Bee
 /// serves it. A feed manifest is first resolved to its newest update's content
 /// (`Swarm-Feed-Index`, `Swarm-Feed-Resolved-Version`). An empty path is the manifest's
@@ -1258,8 +1307,8 @@ async fn bzz(
     path: String,
     query: Option<String>,
 ) -> Result<Response, ApiError> {
-    use crate::swarm::bzz::{self, Feed, WithChunk};
-    let mut root = hex32(&address)?;
+    use crate::swarm::bzz;
+    let root = hex32(&address)?;
     let store = StoreSource(app.store.clone());
     // A store error is a 500, as on `GET /bytes`. A manifest that cannot be read is Bee's
     // 404: logged as a warning for a chunk missing below a stored root (a copy that stopped
@@ -1280,22 +1329,15 @@ async fn bzz(
     if read(&app, root).await?.is_none() {
         return Err(not_in_manifest());
     }
-    let mut src = WithChunk {
-        inner: store.clone(),
-        extra: None,
+    let Some(Site {
+        root,
+        src,
+        meta,
+        feed: feed_headers,
+    }) = resolve_site(&store, root).await.map_err(fail)?
+    else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "feed not found"));
     };
-    let mut meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
-    let mut feed_headers = None;
-    if let Some(feed) = Feed::from_metadata(&meta).map_err(fail)? {
-        let Some((index, wire)) = feed.latest(&store, None).await.map_err(fail)? else {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "feed not found"));
-        };
-        let w = bzz::wrapped(&feed, index, &wire).map_err(fail)?;
-        root = w.address;
-        src.extra = w.chunk.map(|c| (root, Arc::new(c)));
-        meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
-        feed_headers = Some((index, w.version));
-    }
     let index_doc = meta.get("website-index-document").cloned();
     let error_doc = meta.get("website-error-document").cloned();
     let mut candidates = Vec::new();

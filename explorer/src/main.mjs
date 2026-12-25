@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, noAppearance } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -26,7 +26,9 @@ import { parseRelease, releaseText, commitUrl } from './version.mjs';
 import { feedbackUrl, hideHostText, lightClientText, nodeKey, nodeNamed, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
 
 const app = {
-  config: null,
+  config: null, // the release's (index.html), its owners those of the catalog in use (catalog.mjs)
+  shippedLc1: null, // the release's lc1 owner, which a kept checkpoint is filed under
+  catalog: null, // what the worker says of the catalog feed (catalog.mjs, `catalogInfo`)
   worker: null,
   workerUrl: null, // the worker's module, asked again when the worker did not load
   reloading: false, // releaseGone is loading the page once more
@@ -258,6 +260,15 @@ function onWorkerMessage(event) {
       app.synced = { id: m.id, from: m.from, period: m.period };
     }
     for (const fn of app.watchers) fn(app.activity);
+  } else if (m?.type === 'event' && m.name === 'catalog') {
+    app.catalog = m.info;
+    // Other owners than the page was drawn from: drawn again from theirs, but for a page
+    // that reads no dataset and may hold what the user is typing.
+    if (m.config) {
+      app.config = { ...app.config, ...m.config };
+      app.resync.bump();
+      if (app.ready && !['settings', 'verification'].includes(parseRoute(location.hash).page)) render();
+    }
   } else if (m?.type === 'event' && m.name === 'usage') {
     showUsage(m);
   } else if (m?.type === 'event' && m.name === 'budget') {
@@ -589,9 +600,25 @@ const storage = () => {
   }
 };
 
+// The settings' lines on the catalog feed (docs/explorer-app.md, *The catalog*): where the
+// owners in use come from. Nothing for a release that names no catalog.
+function catalogSettings() {
+  if (!app.config.catalog) return [];
+  const c = app.catalog;
+  const day = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+  return [
+    h('h2', {}, 'Where the data is'),
+    c?.index == null
+      ? h('p', {}, 'The addresses that publish the datasets are the ones this release ships: the catalog feed has not been read yet.')
+      : h('p', {}, `The addresses that publish the datasets come from the catalog feed: update ${c.index}, made on ${day(c.updated)}. It says where to look; the data itself is verified as before.`),
+    c?.error ? h('p', { class: 'muted' }, `The last try to read it failed: ${shownAsData(c.error, 200)}`) : null,
+    c?.newer?.length ? h('p', { class: 'warn' }, `A newer release of the explorer is needed to read all of ${c.newer.join(', ')}.`) : null,
+  ];
+}
+
 // A checkpoint the user set in the settings and asked this browser to keep: per chain and
 // lc1 owner. Never on an origin shared with other Swarm sites, which keeps nothing.
-const anchorKey = () => `e2s-anchor:${app.config.chain}:${app.config.owners.lc1}`;
+const anchorKey = () => `e2s-anchor:${app.config.chain}:${app.shippedLc1}`;
 function rememberedAnchor() {
   if (sharedOrigin(location)) return null;
   try {
@@ -1405,7 +1432,7 @@ function balanceLine(address) {
 
 // The address's ERC-20 balances (docs/explorer-app.md, *Token balances*): each token's own
 // balanceOf, decimals and symbol run in the browser's EVM over state proved from state1, at
-// the base's block. The chain's fixed list is read on its own once the page is drawn, and
+// the newest block published with storage, else the base's. The chain's fixed list is read on its own once the page is drawn, and
 // the tokens the address holds shown; any token's address pasted in is read on request.
 function tokenSection(address, seq) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
@@ -1424,12 +1451,15 @@ function tokenSection(address, seq) {
   };
   // `tokens` read into `body`; `nonZero`: the fixed list, read on its own, shows only the
   // tokens the address holds (the owner's request, 2026-12-18), a pasted one always.
-  const read = async (tokens, body, nonZero) => {
+  // `current` false: at the base block only. Gives the answer shown.
+  const read = async (tokens, body, nonZero, current = true) => {
     clear(body);
     body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), `Running balanceOf for ${tokens.length === 1 ? 'the token' : `${tokens.length} tokens`} in the browser, over state proved from state1…`));
     let r;
     try {
-      r = await askx('tokenBalances', { address, tokens });
+      r = await askx('tokenBalances', { address, tokens, current });
+      // Moved off Freedom's node meanwhile (`ask`): no budget to spare.
+      if (r?.atBase === 'Asked' && app.node?.kind !== 'freedom') r = await askx('tokenBalances', { address, tokens }).catch(() => r);
     } catch (e) {
       clear(body);
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
@@ -1441,9 +1471,17 @@ function tokenSection(address, seq) {
     if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
-    const at = ['As of block ', blockAt(r.block, r.timestamp), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance: contract storage is published for that block only, so a transfer since then does not show here.'];
+    const at = ['As of block ', blockAt(r.block, r.timestamp), r.atBase ? ', the state1 base' : r.head ? ' (not final yet)' : '', ', verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root.',
+      r.atBase ? h('span', r.atBase === 'VerifyError' ? { class: 'warn' } : {}, ` Not the current balance: ${{
+        Asked: 'reading the newest block takes far more of Freedom\'s read budget, so it waits for your request',
+        NoVersion: 'no newer block whose state is published could be read from this node',
+        NoStorage: 'contract storage is published for that block only',
+        Missing: 'the newer contract storage is not readable from this node yet',
+        VerifyError: 'this node served newer contract storage that does not verify',
+      }[r.atBase]}. A transfer since then does not show here.`) : ''];
+    const olderWhy = (o) => (o.why === 'VerifyError' ? 'this node served newer storage that does not verify' : 'the newer storage is not readable from this node yet');
     if (!shown.length) {
-      const gotten = r.tokens.filter((t) => !t.missing);
+      const gotten = r.tokens.filter((t) => !t.missing && !t.older);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
     } else {
       body.append(
@@ -1457,10 +1495,27 @@ function tokenSection(address, seq) {
             h('td', {}, t.error
               ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : shownAsData(t.error, 200))
               : [t.decimals === null ? `${count(t.balance)} (raw: no decimals read)` : units(t.balance, t.decimals),
+                t.older ? h('span', { class: t.older.why === 'VerifyError' ? 'warn' : 'muted' }, ' (as of block ', blockAt(t.older.block, t.older.timestamp), `, the state1 base: ${olderWhy(t.older)})`) : null,
                 t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
             h('td', {}, addrLink(t.address)))))))));
     }
+    // Read at the base only, and none held there: not said of the newer block.
+    const none = nonZero ? r.tokens.filter((t) => t.older && t.balance === 0n) : [];
+    for (const t of none) body.append(h('p', { class: t.older.why === 'VerifyError' ? 'warn' : 'muted' }, `${t.symbol}: none as of block `, blockAt(t.older.block, t.older.timestamp), `, the state1 base; ${olderWhy(t.older)}.`));
+    if (r.atBase === 'Asked') {
+      // The base's stay until the newest are read, and the button comes back if they are not.
+      const out = h('div', {});
+      const button = h('button', { type: 'button', onclick: async () => {
+        button.disabled = true;
+        const got = await read(tokens, out, nonZero);
+        button.disabled = false;
+        if (got && !got.atBase && !got.tokens.some((t) => t.error && !t.missing)) body.replaceChildren(out);
+        else if (got?.atBase) out.replaceChildren(h('p', { class: 'muted' }, 'The newest block\'s contract storage could not be read from this node. Try again shortly.'));
+      } }, 'Read the current balances');
+      body.append(h('p', {}, button, h('span', { class: 'muted' }, ' About 3,000 small reads for the whole list: several minutes in Freedom Browser.')), out);
+    }
     if (missing) body.append(h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`));
+    return r;
   };
   const add = async () => {
     let a;
@@ -1481,7 +1536,9 @@ function tokenSection(address, seq) {
     }
   };
   // The fixed list is read on its own once the page is drawn, unless it was left first.
-  if (fixed.length) whenShown(listBody, seq, () => read(fixed, listBody, true));
+  // In Freedom, whose read budget the list at a new block would take for minutes, at the
+  // base block, with a button for the newest (measured 2026-12-25: some 3,200 chunks, against 163).
+  if (fixed.length) whenShown(listBody, seq, () => read(fixed, listBody, true, app.node?.kind !== 'freedom'));
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),
     listBody,
@@ -1636,7 +1693,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
     h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {
-    out.push(h('p', {}, a.entries.length ? 'No transaction or log on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
+    out.push(h('p', {}, noAppearance(a, r.before)));
   } else {
     // Step 2 of the plan: the index's claims at once; step 3: checked against their
     // blocks in the background, in page order as each scrolls into view, at most 4
@@ -1660,7 +1717,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
   const last = a.entries.at(-1);
   if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
   if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, gapsLink()));
+  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, indexNote(a), gapsLink()));
   return out;
 }
 
@@ -2108,6 +2165,7 @@ const pages = {
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
+      ...catalogSettings(),
       h('h2', {}, 'This release'),
       h('p', {}, releaseLine(), '. Name it when you report a problem.'),
       sharedOrigin(location)
@@ -2168,11 +2226,11 @@ const pages = {
         wholeStateInRelease()
           ? 'Not always current: a balance is as of the newest block whose account changes the publisher has stored, a few blocks behind the head while it keeps up, and otherwise as of the older base block. The page names the block; it cannot tell whether a newer one was held back.'
           : 'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
-        ...(wholeStateInRelease() ? ['Token balances and ENS names are as of the base block, named beside them: changes to contract storage since then are not published, so a later transfer or record change does not show.'] : []),
+        ...(wholeStateInRelease() ? ['Token balances are as of the newest block too where the publisher stores contract storage with it, and otherwise as of the base block; ENS names are as of the base block, so a later record change does not show. Each names its block.'] : []),
         (app.config.state1Sources ?? []).some((b) => b.nibble === null) && (app.config.state1Sources ?? []).some((b) => b.nibble !== null)
-          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block only, where the node holds them.'
+          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block, and at newer blocks where the publisher stores them, where the node holds them.'
           : (app.config.state1Sources ?? []).length && app.config.state1Sources.every((b) => b.nibble === null)
-            ? 'Coverage: every account. Contract storage and code: at the base block only, where the node holds them.'
+            ? 'Coverage: every account. Contract storage and code: at the base block, and at newer blocks where the publisher stores them, where the node holds them.'
             : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
       // Only for a release that names its batches (`funding`): the mainnet config has none
@@ -2430,6 +2488,7 @@ async function start() {
   setupFeedback();
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
+    app.shippedLc1 = app.config.owners.lc1;
   } catch (e) {
     app.error = e;
     render();
@@ -2464,6 +2523,8 @@ async function start() {
     verifier.start();
     const r = await call('init', { config: app.config, node: node.kind === 'freedom' ? { ...node, connected: app.freedomConnected } : node, shared: sharedOrigin(location) });
     app.chain = r.chain;
+    app.config = { ...app.config, ...r.config };
+    app.catalog = r.catalog;
     app.node = { ...node, name: r.node.name };
     verifier.done();
     app.persistent = r.persistent;
