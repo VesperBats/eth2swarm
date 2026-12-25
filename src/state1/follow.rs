@@ -307,12 +307,30 @@ impl<C: WorkCopy> Follower<C> {
     /// Packs the small codes into the slices from the first block above the copy on, for good
     /// (docs/state1-storage.md, *Small codes*): called before the first step. The head blocks
     /// are built again after a start, so their slices get section 8; the versions kept of
-    /// them say nothing of it, and their codes have the records the run before stored.
+    /// them say nothing of it, and their codes have the records the run before stored, if
+    /// that one published storage. After one of accounts only, a small code of theirs is
+    /// missing at those versions.
+    ///
+    /// Refused while a kept version names another first block: the slices directory was made
+    /// again, and the head slices sent with the old one would get other codes.
     pub fn pack_codes(&mut self) -> Result<()> {
         ensure!(
             self.head.is_empty(),
             "state1 follow: head blocks before the switch"
         );
+        let kept = self.state.versions.values();
+        let kept = kept.chain(self.state.finalized_version.as_ref().map(|(_, b)| b));
+        let now = self.storage.as_ref().and_then(|s| s.codes_from());
+        for bytes in kept {
+            let (_, _, was) = versions::decode_any_version(bytes)?;
+            ensure!(
+                was.is_none() || was == now,
+                "state1 follow: small codes were packed from block {} on, and the slices \
+                 directory does not say so (made again since?). Follow without packing them \
+                 until that version and its head blocks are final, then start packing again",
+                was.unwrap_or_default()
+            );
+        }
         let from = self.copy.block().0 + 1;
         let side = self.storage.as_mut();
         side.context("state1 follow: small codes are packed with the storage slices")?

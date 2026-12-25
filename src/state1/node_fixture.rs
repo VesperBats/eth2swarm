@@ -45,7 +45,7 @@ use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::Context;
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
-use ethswarm_verify::state1::codes::section8;
+use ethswarm_verify::state1::codes::{self, CodeTree, section8};
 use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, under};
 use ethswarm_verify::state1::sslice::{
     ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change, section7,
@@ -510,8 +510,9 @@ fn fixture() -> Vec<u8> {
     );
     let ((rid, rec), _) = code_objects(1, &keccak256(&long_code), &long_code).unwrap();
     follow.insert(rid, rec);
-    // Forged: what a slot read at the second version asks for, signed by an owner of its own,
-    // the companion with another value in a slot.
+    // Forged: what a slot read at the second version and a code read at the fourth ask for,
+    // signed by an owner of its own: the companion with another value in a slot, and an index
+    // where the tree of small codes has the leaf of the code.
     let forge = PrivateKeySigner::from_bytes(&B256::repeat_byte(14)).unwrap();
     let forged_at = MAINNET_AT + 2;
     let mut asked = BTreeMap::new();
@@ -526,6 +527,26 @@ fn fixture() -> Vec<u8> {
         let a = v.account(&key(&vault), &mut fetch).unwrap().unwrap();
         let got = v.slot(&key(&vault), &a, &position(1), &mut fetch).unwrap();
         assert_eq!(got, U256::from(9u64));
+        let v = OpenVersion::open(1, roots[&(MAINNET_AT + 4)], &mut fetch).unwrap();
+        for a in [&small[0], &small[3]] {
+            let a = v.account(&key(a), &mut fetch).unwrap().unwrap();
+            v.code(&a, &mut fetch).unwrap();
+        }
+        let e = &v.version.cover[0];
+        let mut leaves = 0;
+        for i in 0..3 {
+            let leaf = codes::id::at(1, e.level, &e.hash, 0, i);
+            let index = CodeTree::Index {
+                height: 1,
+                first: 0,
+                separators: vec![vec![0x80]],
+            };
+            if let Some(rec) = asked.get_mut(&leaf) {
+                *rec = index.encode().unwrap();
+                leaves += 1;
+            }
+        }
+        assert_eq!(leaves, 1);
     }
     let mut slots = vault_storage[0].0.clone();
     let other = slots.iter_mut().find(|(_, v)| *v == U256::MAX).unwrap();

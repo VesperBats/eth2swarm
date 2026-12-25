@@ -423,8 +423,16 @@ mod tests {
 
     #[test]
     fn every_code_is_found_and_no_other() {
-        // One leaf, two, one index, and an index above indexes.
-        for (n, len, heights) in [(0, 23, 1), (170, 23, 1), (171, 23, 2), (40_000, 255, 3)] {
+        // One leaf, two, one index, and an index above indexes. 511 codes of 7 bytes fill a
+        // leaf to its last byte.
+        for (n, len, heights) in [
+            (0, 23, 1),
+            (170, 23, 1),
+            (171, 23, 2),
+            (511, 7, 1),
+            (512, 7, 2),
+            (40_000, 255, 3),
+        ] {
             let all = codes(n, len);
             let recs = build(&all);
             assert!(recs.values().all(|r| r.len() <= MAX_RECORD));

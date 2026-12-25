@@ -712,8 +712,12 @@ test('versions: a small code is read from its record (kind 43) or from the slice
   // Kind 49, among 401 codes: the slices' roots with the account's records, then a leaf.
   assert.equal(hex((await at(many.address, many.block)).code), many.code);
   assert.equal(count.rounds, 3);
-  // Before the block it had none, and the account without one is not looked for.
+  // Before the block it had none.
   assert.equal((await at(many.address, one.block)).code.length, 0);
+  assert.equal(count.rounds, 2);
+  // At kind 49 the roots come with the account's records: one without code takes no more.
+  const plain = meta.accounts.find((a) => a.base === 'mainnet');
+  assert.equal((await at(plain.address, many.block)).code.length, 0);
   assert.equal(count.rounds, 2);
   // A longer code is not in the slices: its record, then its chunks.
   assert.equal(hex((await at(meta.vault.address, many.block)).code), meta.vault.code);
@@ -745,6 +749,19 @@ test('versions: a changed or missing small-code record fails the read', async ()
       state.close();
     }
   }
+});
+
+test('versions: signed small-code records that do not fit together end the read, with over', async () => {
+  const [, many] = meta.delegated;
+  const { state, blocks, trusted } = await setup('mainnet', { owner: meta.forged.companion });
+  const header = await blocks.header(many.block, trusted);
+  assert.notEqual((await state.accountAt(many.address, header)).account, null);
+  await assert.rejects(state.codeAt(many.address, header), (e) => {
+    assert.ok(e instanceof VerifyError, String(e));
+    assert.equal(e.over, true);
+    return true;
+  });
+  state.close();
 });
 
 test('versions: slots take the round trips the format names', async () => {

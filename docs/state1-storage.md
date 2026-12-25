@@ -10,7 +10,8 @@ with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), fro
 `state1-storage-backfill` brought its slices to. The step API and the browser read slots and
 code at a version too (`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`).
 Small codes can be packed into the slices (*Small codes*, issue 229): built, off until the
-follower is started with `--pack-small-codes` (*Owner decisions*).
+follower is started with `--pack-small-codes`, their text not approved yet (*Owner
+decisions*).
 state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
@@ -417,8 +418,9 @@ with the bytes of today's. The base at block 26,651,700 stays as it is.
 **Versions of accounts only.** The versions published before storage (*The slices written
 before storage*) name no code. A code that one of their blocks brought has a code record from the backfill,
 which writes one for each until the codes are packed, and is read there too. If a backfill
-packs the codes of such blocks, a small one is read only at a later version, one of kind 49
-whose cover holds the block's slice, and is missing at the versions before.
+packs the codes of such blocks, or the start that takes storage over from it does so with
+the head blocks sent for accounts only, a small one is read only at a later version, one of
+kind 49 whose cover holds the block's slice, and is missing at the versions before.
 
 **Both formats, and the switch** (asked for by the owner, 2026-12-24). The kind of the version
 record tells a reader which format a block has, so one reader serves both. The follower
@@ -436,6 +438,12 @@ was sent for a head block before the switch keeps its bytes, of kind 43; the cod
 blocks have both a record and a place in a slice. A merged slice that holds blocks of both
 times has a section 8 with the codes from `codes_from` on. The storage diffs and sidecars
 written before the switch have no codes, and are read as such.
+
+If the slices directory is lost after the switch and made again by a backfill, `codes_from`
+is lost with it: the backfill writes a record for every code, and the follower goes on in the
+old format. It refuses `--pack-small-codes` while it keeps a version of the first switch,
+since the slices of those head blocks, already sent, would get other codes under the same
+identifiers. Once the last of these versions is final and replaced, it can be given again.
 
 ## Reading
 

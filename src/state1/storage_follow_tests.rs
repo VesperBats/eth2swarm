@@ -634,10 +634,12 @@ fn a_diff_file_holds_the_small_codes_too() {
     };
     let storage = StorageDiff::from([(B256::repeat_byte(2), contract)]);
     let path = t.dir.join("one");
+    // The last one, with both, is changed below.
     for (storage, codes) in [
-        (storage, some(0..255)),
-        (StorageDiff::new(), some(3..5)),
+        (storage.clone(), some(0..255)),
         (StorageDiff::new(), Codes::new()),
+        (StorageDiff::new(), some(3..5)),
+        (storage, some(3..5)),
     ] {
         let kept = Kept { storage, codes };
         sd::write(
@@ -739,6 +741,16 @@ fn a_follower_goes_on_packing_codes_where_it_stood() {
     let id = |n| ethswarm_verify::state1::storage::id::code(CHAIN, &small_code(n).0);
     assert!(t.out.0.contains_key(&id(S + 135)));
     assert!(!t.out.0.contains_key(&id(S + 136)));
+    // Slices made again know nothing of the switch, and another one is refused while the
+    // versions of the first are kept.
+    let mut again = t.side("again");
+    let other = store(&t.dir.join("again.redb"), &t.chain.base);
+    let copy = f.copy;
+    let end = copy.block.0;
+    t.backfill(&other, &mut again, end);
+    let mut f = Follower::open(&dir, copy, Some(again), &mut t.out).unwrap();
+    let e = format!("{:#}", f.pack_codes().expect_err("refused"));
+    assert!(e.contains(&format!("packed from block {switch} on")), "{e}");
 }
 
 /// The diff of a head block, as the follower holds it.
