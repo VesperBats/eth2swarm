@@ -10,8 +10,7 @@ with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), fro
 `state1-storage-backfill` brought its slices to. The step API and the browser read slots and
 code at a version too (`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`).
 Small codes can be packed into the slices (*Small codes*, issue 229): built, off until the
-follower is started with `--pack-small-codes`, their text not approved yet (*Owner
-decisions*).
+follower is started with `--pack-small-codes` (*Owner decisions*).
 state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
@@ -429,7 +428,7 @@ kind 49 whose cover holds the block's slice, and is missing at the versions befo
 record tells a reader which format a block has, so one reader serves both. The follower
 writes the old one (kind 43, every code a record) until it is told to pack:
 
-1. Release a reader of kinds 43 and 49. Readers released before this (webapp-v0.4.0 and
+1. Release a reader of kinds 43 and 49. Readers released before this (webapp-v0.5.0 and
    older) refuse a version of kind 49, account reads included, so this comes first.
 2. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
@@ -662,8 +661,9 @@ cut*).
 conversation (issue 229, PR 238): a client that reads both formats, the old one written until
 the owner has the switch made ("Make the code read both. deploy that and then start uploading
 in the new format", "not immediately"), and the PR merged into the feature branch ("merge
-them ON YOUR own to feature/state1-storage-versions"). **Open, and the merge waits for it**:
-the owner's yes to the exact text of *Small codes*, written down after those messages: kind
+them ON YOUR own to feature/state1-storage-versions"). **Answered 2026-12-25** by the
+owner, in writing ("Yes to the 238 format", in the project's conversation, on the text of PR
+238 at ecd04ca and a summary of it): *Small codes* as written: kind
 48, the tree and its identifiers, the limit of 255 bytes, no code record for a small code of
 a block from `codes_from` on, version kind 49 with that block, and the same tree in the next
 base. Nothing is written in this format before `--pack-small-codes` is used.
