@@ -152,6 +152,33 @@ export function indexNote(a) {
   return gaps + unread;
 }
 
+/**
+ * How many blocks the address index may be behind the finalized block before the page calls
+ * it late: it grows by 64 finalized blocks at a time, so up to 63 of them wait for their
+ * unit, plus those finalized while a unit is built and uploaded.
+ */
+export const INDEX_LATE = 256;
+
+/**
+ * How far the newest page of `a` (`Chain.addressEntries`) reaches: `{text, late}`, or null
+ * when no index was read. The balances on that page can be of a block newer than the list's
+ * last one, so they can already count a transaction that the list does not show yet
+ * (`balances`: the page shows them).
+ */
+export function indexReach(a, balances) {
+  if (a.indexLast === null) return null;
+  const reach = `This list reaches block ${count(a.indexLast)}`;
+  // Short of its end, it is read as an open index is: still growing, or late.
+  if (a.indexEnd !== null && a.indexLast >= a.indexEnd) return { text: `${reach}, where this address index ends.`, late: false };
+  const to = Math.min(a.finalNumber, a.indexEnd ?? Infinity);
+  const behind = to - a.indexLast;
+  if (behind > INDEX_LATE) {
+    return { text: `${reach}, ${count(behind)} blocks short of block ${count(to)}, which is final. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
+  }
+  if (a.lcStale) return { text: `${reach}. The light client could not verify a newer finalized block, so newer transactions can be missing here.`, late: true };
+  return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balances ? ' The balances above can already include it.' : ''}`, late: false };
+}
+
 /** Why an address page of `a` has no row; `before`: it is a page of older appearances. */
 export function noAppearance(a, before) {
   if (a.entries.length) return 'No transaction or log on this page of its appearances; see every appearance, or older ones.';
