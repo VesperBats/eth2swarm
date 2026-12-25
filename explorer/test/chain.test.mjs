@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -664,6 +664,552 @@ test('segments: an address\'s history runs from the live index into the old one'
   assert.equal(v.block, 60);
 });
 
+test('a transaction by its place, from the segment that holds its block', async () => {
+  const log = [];
+  const r = segmentReaders(log);
+  r.Blocks1.prototype.transactionAt = async function (h, i) { return { transaction: body(h.number).transactions[i], receipt: receipts(h.number)[i] }; };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  for (const n of [95, 60]) {
+    const got = await c.txAt({ number: n, index: 1 });
+    assert.equal(got.tx.hash, txHash(n, 1));
+    assert.equal(got.header.number, n);
+  }
+  assert.deepEqual(log.filter((x) => x[0] === 'header').map((x) => x[1]), [addr(0xb1), addr(0xb0)]);
+  await c.block(95);
+  let asked = null;
+  r.Blocks1.prototype.transactionAt = async (h, i) => { asked = i; throw new TypeError('a position'); };
+  await assert.rejects(c.txAt({ number: 95, index: 'length' }), TypeError);
+  assert.equal(asked, 'length', 'a kept block is not indexed with it');
+});
+
+test('segments: an older one without an end record is read under the newest trusted block', async () => {
+  const log = [];
+  const r = segmentReaders(log);
+  r.Blocks1.prototype._ended = async () => { throw Object.assign(named('Missing', 'no end'), { noEnd: true }); };
+  r.Blocks1.prototype._under = async function (newer, top, summaries, first) {
+    log.push(['under', this.owner, newer.owner, top.number, summaries, first]);
+    return { reader: this, number: top.number, hash: top.hash, summaries() {}, drop() {} };
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  assert.equal((await c.block(60)).header.number, 60);
+  assert.deepEqual(log.find((x) => x[0] === 'under'), ['under', addr(0xb0), addr(0xb1), 100, ['roots'], 50]);
+});
+
+test('segments: a head without an end record is taken again once the light client enters a new period', async () => {
+  const log = [];
+  const r = segmentReaders(log);
+  let ended = false;
+  let fail = null;
+  const { _ended } = r.Blocks1.prototype;
+  r.Blocks1.prototype._ended = async function (...a) {
+    if (fail) throw fail;
+    if (ended) return _ended.apply(this, a);
+    throw Object.assign(named('Missing', 'no end'), { noEnd: true });
+  };
+  let made = 0;
+  r.Blocks1.prototype._under = async function (newer, top) {
+    const id = ++made;
+    log.push(['under', id]);
+    return { reader: this, number: top.number, hash: top.hash, summaries() {}, drop: () => log.push(['drop under', id]) };
+  };
+  let epoch = 7;
+  let finalizedSlot = 107;
+  let now = 1000;
+  const lc = trust();
+  lc.refresh = async () => ({ epoch, state: { blockNumber: 100, finalizedSlot }, behind: false });
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r, now: () => now });
+  const count = (what) => log.filter((x) => x[0] === what).length;
+  await c.block(60);
+  epoch = 8;
+  await c.block(61);
+  assert.equal(count('under'), 1, 'the same period: kept');
+  // A new period, and a node that does not answer: the head held still verifies.
+  [epoch, finalizedSlot, fail] = [300, 8200, named('TimeoutError', 'no answer')];
+  assert.equal((await c.block(62)).header.number, 62);
+  assert.deepEqual([count('under'), count('drop under')], [1, 0]);
+  fail = null;
+  await c.block(63);
+  assert.equal(count('under'), 1, 'not asked again at once');
+  now += 61;
+  await Promise.all([c.block(64), c.block(65)]);
+  assert.deepEqual([count('under'), count('drop under')], [2, 1], 'one new head for both, the old one dropped');
+  // The end record is there in the next period: its head is kept for good.
+  [epoch, finalizedSlot, ended] = [600, 16400, true];
+  await c.block(66);
+  assert.deepEqual([count('ended'), count('drop under')], [1, 2]);
+  [epoch, finalizedSlot] = [900, 24600];
+  await c.block(67);
+  assert.deepEqual([count('ended'), count('under')], [1, 2]);
+});
+
+test('segments: a node change during a read of an older segment drops its head once, after the read', async () => {
+  for (const [when, open] of [['found', false], ['found', true], ['refreshed', true], ['renewed', true]]) {
+    const r = segmentReaders([]);
+    const heads = [];
+    const trusted = (reader) => {
+      const t = { reader, number: 100, hash: hash(100), drops: 0, summaries() {}, drop() { t.drops++; } };
+      heads.push(t);
+      return t;
+    };
+    let gate = null;
+    r.Blocks1.prototype._ended = async function () {
+      if (!open) { await gate; return trusted(this); }
+      throw Object.assign(named('Missing', 'no end'), { noEnd: true });
+    };
+    r.Blocks1.prototype._under = async function () { await gate; return trusted(this); };
+    const { header: read } = r.Blocks1.prototype;
+    r.Blocks1.prototype.header = async function (n, t) {
+      if (t.drops) throw named('VerifyError', 'no blocks1 Trusted');
+      return read.call(this, n, t);
+    };
+    let [epoch, finalizedSlot, refreshGate] = [7, 107, null];
+    const lc = trust();
+    lc.refresh = async () => { await refreshGate; return { epoch, state: { blockNumber: 100, finalizedSlot }, behind: false }; };
+    const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+    let go;
+    const hold = new Promise((ok) => { go = ok; });
+    if (when !== 'found') await c.block(60);
+    if (when === 'refreshed') refreshGate = hold;
+    else gate = hold;
+    if (when !== 'found') [epoch, finalizedSlot] = [300, 8200];
+    const reading = c.block(61);
+    await new Promise((ok) => setTimeout(ok, 0));
+    c.setSource({});
+    go();
+    assert.equal((await reading).header.number, 61, `${when}, ${open}`);
+    await new Promise((ok) => setTimeout(ok, 0));
+    assert.ok(heads.length > 0 && heads.every((t) => t.drops === 1), `${when}, ${open}: ${heads.map((t) => t.drops)}`);
+  }
+});
+
+test('segments: a read that waits while another renews the head, then the node changes, keeps its own', async () => {
+  for (const change of ['setSource', 'dispose']) {
+    const r = segmentReaders([]);
+    const heads = [];
+    r.Blocks1.prototype._ended = async () => { throw Object.assign(named('Missing', 'no end'), { noEnd: true }); };
+    r.Blocks1.prototype._under = async function () {
+      const t = { reader: this, number: 100, hash: hash(100), drops: 0, summaries() {}, drop() { t.drops++; } };
+      heads.push(t);
+      return t;
+    };
+    const { header: read } = r.Blocks1.prototype;
+    r.Blocks1.prototype.header = async function (n, t) {
+      if (t.drops) throw named('VerifyError', 'no blocks1 Trusted');
+      return read.call(this, n, t);
+    };
+    let [epoch, finalizedSlot, gate] = [7, 107, null];
+    const lc = trust();
+    lc.refresh = async () => { await gate; return { epoch, state: { blockNumber: 100, finalizedSlot }, behind: false }; };
+    const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+    await c.block(60);
+    [epoch, finalizedSlot] = [300, 8200];
+    let go;
+    gate = new Promise((ok) => { go = ok; });
+    const waiting = c.block(61);
+    await new Promise((ok) => setTimeout(ok, 0));
+    gate = null;
+    await c.block(62);
+    assert.equal(heads.length, 2);
+    c[change]({});
+    await new Promise((ok) => setTimeout(ok, 0));
+    go();
+    assert.equal((await waiting).header.number, 61, change);
+    assert.deepEqual(heads.map((t) => t.drops), [1, 1], change);
+  }
+});
+
+test('segments: a head made under a block behind the light client is taken again each epoch', async () => {
+  const r = segmentReaders([]);
+  const { trust: find } = r.Blocks1.prototype;
+  r.Blocks1.prototype.trust = async function () { return { ...(await find.call(this)), behind: true }; };
+  r.Blocks1.prototype._ended = async () => { throw Object.assign(named('Missing', 'no end'), { noEnd: true }); };
+  let made = 0;
+  r.Blocks1.prototype._under = async function (newer, top) { made++; return { reader: this, number: top.number, hash: top.hash, summaries() {}, drop() {} }; };
+  let epoch = 7;
+  const lc = trust();
+  lc.refresh = async () => ({ epoch, state: { blockNumber: 100, finalizedSlot: 107 }, behind: false });
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+  await c.block(60);
+  await c.block(61);
+  assert.equal(made, 1);
+  epoch = 8;
+  await c.block(62);
+  assert.equal(made, 2);
+});
+
+test('segments: an older index this node does not have ends the history there, with no error', async () => {
+  const r = segmentReaders([]);
+  const { head } = r.Addr1.prototype;
+  r.Addr1.prototype.head = async function (n) {
+    if (this.owner === addr(0xa0)) throw named('Missing', 'no head');
+    return head.call(this, n);
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  const a = await c.addressEntries(addr(7), { limit: 3 });
+  assert.deepEqual(a.entries.map((e) => e.block), [99, 95]);
+  assert.deepEqual([a.more, a.indexFirst], [false, 89], 'the range the page covers starts at the newer index');
+  const b = await c.addressEntries(addr(7), { before: { block: 80, slot: 1 }, limit: 3 });
+  assert.deepEqual([b.entries, b.more, b.indexFirst], [[], false, 89]);
+  // And says so: this is no end of the history.
+  assert.deepEqual([a.unread, b.unread, a.gaps], [{ first: 40, last: 88 }, { first: 40, last: 80 }, []], 'as far as the page reaches');
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 95 }), (e) => e.name === 'OutOfWindow' && e.firstBlock === 89 && /did not return .* up to 88/.test(e.message));
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 70 }), (e) => /up to 70,/.test(e.message));
+  assert.equal((await c.addressEntries(addr(7), { before: { block: 40, slot: 0 }, limit: 3 })).unread, null, 'nothing of the older index is below its first block');
+  r.Addr1.prototype.head = head;
+  const whole = await c.addressEntries(addr(7), { limit: 10 });
+  assert.deepEqual([whole.entries.length, whole.unread], [5, null], 'asked again on the next read');
+});
+
+test('the address page says what its indexes leave out', () => {
+  const page = (a) => ({ entries: [], gaps: [], unread: null, ...a });
+  assert.equal(indexNote(page()), '');
+  assert.match(indexNote(page({ gaps: [{ first: 1081, last: 1088 }, { first: 30, last: 39 }] })), /^No index covers blocks 1,081 to 1,088, blocks 30 to 39: /);
+  const unread = { first: 40, last: 1088 };
+  assert.match(indexNote(page({ unread })), /did not return the older index for blocks 40 to 1,088: .*Reload/);
+  assert.match(indexNote(page({ unread: { first: null, last: 88 } })), /the older index up to block 88: /);
+  assert.equal(noAppearance(page(), { block: 80, slot: 1 }), 'No older appearance.');
+  assert.equal(noAppearance(page(), null), "No appearance in this explorer's window.");
+  assert.match(noAppearance(page({ unread }), { block: 80, slot: 1 }), /^No older appearance in the index this node returned\. .* for blocks 40 to 1,088, which it did not return\.$/);
+  assert.match(noAppearance(page({ unread }), null), /^No appearance in the index this node returned\./);
+  assert.match(noAppearance(page({ entries: [{}] }), null), /^No transaction or log on this page/);
+});
+
+test('segments: a partly covered older index is read again beside the reads, not in front of them', async () => {
+  const r = segmentReaders([]);
+  let covered = 75;
+  let asked = 0;
+  let answer = null; // holds the older index's head back, when set
+  r.Addr1.prototype.head = async function () {
+    if (this.owner !== addr(0xa0)) return { firstBlock: 89, lastBlock: 100 };
+    asked++;
+    await answer;
+    return { firstBlock: 40, lastBlock: covered };
+  };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+  const gaps = async () => (await c.addressEntries(addr(7), { limit: 10 })).gaps;
+  assert.deepEqual(await gaps(), [{ first: 76, last: 88 }]);
+  let go;
+  answer = new Promise((ok) => { go = ok; });
+  epoch = 8;
+  covered = 88;
+  assert.deepEqual(await gaps(), [{ first: 76, last: 88 }], 'answered while the index is asked again');
+  await gaps();
+  const logs = c.logs({ address: addr(7), from: 60, to: 95 });
+  await new Promise((ok) => setTimeout(ok, 0));
+  assert.equal(asked, 2, 'one search at a time');
+  go();
+  assert.deepEqual(await logs, [], 'a log filter waits for the answer before it refuses');
+  assert.deepEqual(await gaps(), []);
+  epoch = 9;
+  await gaps();
+  assert.equal(asked, 2, 'whole: not asked any more');
+});
+
+test('segments: logs see an older index that has grown since, and refuse at once what no answer about it changes', async () => {
+  const r = segmentReaders([]);
+  let covered = 75;
+  let answer = null;
+  r.Addr1.prototype.head = async function () {
+    if (this.owner !== addr(0xa0)) return { firstBlock: 89, lastBlock: 100 };
+    await answer;
+    return { firstBlock: 40, lastBlock: covered };
+  };
+  r.Addr1.prototype.entries = async function () {
+    await new Promise((ok) => setTimeout(ok, 5));
+    return { entries: [], more: false, firstBlock: this.owner === addr(0xa0) ? 40 : 89 };
+  };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const make = (last) => new Chain({ e2s, src: {}, config: { ...segConfig, segments: { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 40, last }, { owner: addr(0xa1), first: 89, last: null }] } }, trust: lc, readers: r });
+  const c = make(88);
+  await c.addressEntries(addr(7), { limit: 10 });
+  [epoch, covered] = [8, 88];
+  assert.deepEqual(await c.logs({ address: addr(7), from: 60, to: 95 }), []);
+  // A node change while the older index is asked: the new node's answer counts.
+  covered = 75;
+  const moved = make(88);
+  await moved.addressEntries(addr(7), { limit: 10 });
+  let go;
+  [epoch, answer] = [81, new Promise((ok) => { go = ok; })];
+  const waiting = moved.logs({ address: addr(7), from: 60, to: 95 });
+  await new Promise((ok) => setTimeout(ok, 30));
+  moved.setSource({});
+  answer = null;
+  go(); // 75 still, for the old node's question
+  await new Promise((ok) => setTimeout(ok, 0));
+  covered = 88;
+  assert.deepEqual(await waiting, []);
+  // And while the light client is asked, before the older index is: the old node's is left out.
+  covered = 75;
+  const left = make(88);
+  await left.addressEntries(addr(7), { limit: 10 });
+  const { refresh: now } = lc;
+  let ready;
+  const gate = new Promise((ok) => { ready = ok; });
+  lc.refresh = async (...a) => { await gate; return now(...a); };
+  epoch = 82;
+  const early = left.logs({ address: addr(7), from: 60, to: 95 });
+  await new Promise((ok) => setTimeout(ok, 0));
+  const [old] = left.segs.addr1;
+  old.reader.head = () => new Promise(() => {}); // the old node does not answer
+  left.setSource({});
+  covered = 88;
+  ready();
+  assert.deepEqual(await early, []);
+  // Blocks 81 to 88 are in no segment: no answer about the older one changes that.
+  covered = 75;
+  const hole = make(80);
+  await hole.addressEntries(addr(7), { limit: 10 });
+  [epoch, answer] = [90, new Promise(() => {})];
+  await assert.rejects(hole.logs({ address: addr(7), from: 85, to: 100 }), { name: 'OutOfWindow' });
+  await assert.rejects(hole.logs({ address: addr(7), from: 0, to: 100 }), { name: 'OutOfWindow' }, 'from before the history');
+});
+
+test('segments: logs over two older indexes that both grew', async () => {
+  const r = segmentReaders([]);
+  let grown = false;
+  let entries = [];
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  r.Addr1.prototype.head = async function () {
+    if (this.owner === addr(0xa2)) return { firstBlock: 89, lastBlock: 100 };
+    const [first, part, last] = this.owner === addr(0xa0) ? [40, 50, 60] : [61, 70, 88];
+    if (grown) await wait(first === 40 ? 20 : 1);
+    return { firstBlock: first, lastBlock: grown ? last : part };
+  };
+  r.Addr1.prototype.entries = async function (a, head, { before }) { return { entries: this.owner === addr(0xa1) && !(before?.block === 65) ? entries : [], more: false, firstBlock: head.firstBlock }; };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const addr1 = [{ owner: addr(0xa0), first: 40, last: 60 }, { owner: addr(0xa1), first: 61, last: 88 }, { owner: addr(0xa2), first: 89, last: null }];
+  for (const n of [0, 250]) { // 250: the newer of them fills a page, the older one is on the next
+    [grown, epoch] = [false, epoch + 1];
+    entries = [];
+    const c = new Chain({ e2s, src: {}, config: { ...segConfig, segments: { ...segConfig.segments, addr1 } }, trust: lc, readers: r });
+    assert.equal((await c.addressEntries(addr(7), { limit: 10 })).gaps.length, 2);
+    [grown, epoch] = [true, epoch + 1];
+    entries = Array.from({ length: n }, (_, i) => ({ block: 65, slot: 300 - i, roles: 0x01 }));
+    assert.deepEqual(await c.logs({ address: addr(7), from: 50, to: 95 }), []);
+  }
+});
+
+test('segments: a hash not found waits for how far a partly covered older index goes by now', async () => {
+  const r = segmentReaders([]);
+  let covered = 55;
+  let answer = null;
+  r.Tx1.prototype.head = async function () {
+    if (this.owner !== addr(0x70)) return { firstBlock: 89, lastBlock: 100 };
+    await answer;
+    return { firstBlock: 40, lastBlock: covered };
+  };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+  assert.equal((await c.tx(txHash(60, 1))).missing, true);
+  [covered, epoch] = [88, 8];
+  let go;
+  answer = new Promise((ok) => { go = ok; });
+  assert.equal((await c.tx(txHash(52, 1))).header?.number, 52, 'at once in what it covered before');
+  const later = c.tx(txHash(60, 1));
+  await new Promise((ok) => setTimeout(ok, 0));
+  go();
+  assert.equal((await later).header?.number, 60);
+  assert.deepEqual((await c.tx(hash(0x5eed))).window, { firstBlock: 40, lastBlock: 100, lastTimestamp: 107 * 12 });
+});
+
+test('segments: a disposed chain hands a read of an older segment on', async () => {
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders([]) });
+  await c.block(60);
+  c.dispose();
+  await assert.rejects(c.block(61), { name: 'Replaced' });
+});
+
+test('segments: a bad head record of a partly covered older index is said by the next read', async () => {
+  const r = segmentReaders([]);
+  let bad = false;
+  r.Addr1.prototype.head = async function () {
+    if (this.owner !== addr(0xa0)) return { firstBlock: 89, lastBlock: 100 };
+    if (bad) throw named('VerifyError', 'a bad head');
+    return { firstBlock: 40, lastBlock: 75 };
+  };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+  const page = () => c.addressEntries(addr(7), { limit: 10 });
+  await page();
+  [bad, epoch] = [true, 8];
+  await page();
+  await new Promise((ok) => setTimeout(ok, 0));
+  await assert.rejects(page(), { name: 'VerifyError' });
+  // A log filter that waits for that answer says it too, and no gap.
+  [bad, epoch] = [false, 9];
+  await page();
+  [bad, epoch] = [true, 10];
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 95 }), { name: 'VerifyError' });
+});
+
+test('logs: no further block is read once one failed', async () => {
+  const r = segmentReaders([]);
+  r.Addr1.prototype.head = async function () { return this.owner === addr(0xa0) ? { firstBlock: 40, lastBlock: 88 } : { firstBlock: 89, lastBlock: 100 }; };
+  r.Addr1.prototype.entries = async () => ({ entries: Array.from({ length: 30 }, (_, i) => ({ block: 90 - i, slot: 1, roles: 0x04 })), more: false, firstBlock: 40 });
+  const read = [];
+  r.Blocks1.prototype.receipts = async function (h) {
+    read.push(h.number);
+    if (h.number === 62) throw named('TimeoutError', 'no answer');
+    return { receipts: receipts(h.number), file: new Uint8Array(1) };
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 90 }), { name: 'TimeoutError' });
+  await new Promise((ok) => setTimeout(ok, 5));
+  assert.ok(read.length < 12, `${read.length} blocks read`);
+});
+
+test('segments: a record missing in an older index does not take the newer one\'s entries with it', async () => {
+  const r = segmentReaders([]);
+  const { entries } = r.Addr1.prototype;
+  r.Addr1.prototype.entries = async function (...args) {
+    if (this.owner === addr(0xa0)) throw named('Missing', 'bucket');
+    return entries.apply(this, args);
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  const a = await c.addressEntries(addr(7), { limit: 10 });
+  assert.deepEqual([a.entries.map((e) => e.block), a.more], [[99, 95], true]);
+  await assert.rejects(c.addressEntries(addr(7), { before: { block: 95, slot: 2 }, limit: 10 }), { name: 'Missing' });
+});
+
+test('segments: logs read only the segments their range needs, and refuse a gap in one', async () => {
+  const r = segmentReaders([]);
+  let covered = 88;
+  let read = [];
+  let gone = true;
+  r.Addr1.prototype.head = async function () { return this.owner === addr(0xa0) ? { firstBlock: 40, lastBlock: covered } : { firstBlock: 89, lastBlock: 100 }; };
+  const { entries } = r.Addr1.prototype;
+  r.Addr1.prototype.entries = async function (...args) {
+    read.push(this.owner);
+    if (gone && this.owner === addr(0xa0)) throw named('Missing', 'bucket');
+    return entries.apply(this, args);
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  const logs = (from, to) => c.logs({ address: addr(7), from, to });
+  assert.deepEqual(await logs(90, 100), [], 'whole in the newest index');
+  assert.deepEqual(read, [addr(0xa1)]);
+  await assert.rejects(logs(80, 100), { name: 'Missing' });
+  gone = false;
+  assert.deepEqual(await logs(70, 100), []);
+  covered = 75;
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const short = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r, now: () => 1000 });
+  await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), (e) => e.name === 'OutOfWindow' && /76 to 88/.test(e.message));
+  await assert.rejects(short.logs({ address: addr(7), from: 80, to: 85 }), { name: 'OutOfWindow' });
+  assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), [], 'below the gap');
+  assert.deepEqual((await short.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 76, last: 88 }]);
+  // With the hole after the segment, one gap.
+  const apart = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 40, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
+  const joined = new Chain({ e2s, src: {}, config: { ...segConfig, segments: apart }, trust: trust(), readers: r });
+  await assert.rejects(joined.logs({ address: addr(7), from: 78, to: 80 }), (e) => /76 to 88/.test(e.message) && e.firstBlock === 89);
+  // Not to be had in the next epoch: what was read before still holds.
+  const { head } = r.Addr1.prototype;
+  r.Addr1.prototype.head = async function (n) {
+    if (this.owner === addr(0xa0)) throw named('TimeoutError', 'no answer');
+    return head.call(this, n);
+  };
+  epoch = 8;
+  assert.deepEqual(await short.logs({ address: addr(7), from: 60, to: 75 }), []);
+  r.Blocks1.prototype._headerPayload = async () => {};
+  assert.deepEqual((await short.historyReach()).index.at(-1), { first: 40, last: 75 }, 'and for what the node has');
+  r.Addr1.prototype.head = head;
+  // The upload goes on: read again a minute after that, or when asked to.
+  covered = 88;
+  await assert.rejects(short.logs({ address: addr(7), from: 70, to: 100 }), { name: 'OutOfWindow' });
+  await short.historyReach({ fresh: true });
+  assert.deepEqual(await short.logs({ address: addr(7), from: 70, to: 100 }), []);
+  // Blocks between two segments, and an index that starts after its segment.
+  const segments = { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 30, last: 80 }, { owner: addr(0xa1), first: 89, last: null }] };
+  covered = 80;
+  const holes = new Chain({ e2s, src: {}, config: { ...segConfig, segments }, trust: trust(), readers: r });
+  assert.deepEqual((await holes.addressEntries(addr(7), { limit: 10 })).gaps, [{ first: 81, last: 88 }, { first: 30, last: 39 }]);
+  for (const [from, to] of [[85, 100], [85, 87], [75, 87]]) await assert.rejects(holes.logs({ address: addr(7), from, to }), (e) => e.name === 'OutOfWindow' && /81 to 88/.test(e.message) && e.firstBlock === 89);
+  assert.deepEqual((await holes.addressEntries(addr(7), { limit: 3 })).gaps, [{ first: 81, last: 88 }], 'the page ends at block 80');
+  assert.deepEqual((await holes.addressEntries(addr(7), { before: { block: 60, slot: 0 }, limit: 3 })).gaps, [{ first: 30, last: 39 }]);
+});
+
+test('how far the history reaches: asked of the node, not the cache, and as far as an older index covers', async () => {
+  const r = segmentReaders([]);
+  const uncached = {};
+  const sources = [];
+  for (const name of ['Blocks1', 'Addr1']) {
+    r[name] = class extends r[name] {
+      constructor(e2s_, src, options) { super(e2s_, src, options); this.asked = src; }
+    };
+  }
+  r.Blocks1.prototype._headerPayload = async function () { sources.push(this.asked); };
+  r.Addr1.prototype.head = async function () {
+    if (this.owner === addr(0xa1)) return { firstBlock: 89, lastBlock: 100 };
+    sources.push(this.asked);
+    return { firstBlock: 40, lastBlock: 75 };
+  };
+  const c = new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r });
+  const [{ index }] = await Promise.all([c.historyReach(), c.historyReach()]);
+  assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 75 }]);
+  assert.equal(sources.length, 3);
+  await c.historyReach();
+  assert.equal(sources.length, 3, 'kept a minute');
+  await c.historyReach({ fresh: true });
+  assert.equal(sources.length, 6);
+  sources.length = 3;
+  assert.ok(sources.every((s) => s === uncached));
+});
+
+test('how far the history reaches: a node that does not answer for an older index leaves what was read before', async () => {
+  const r = segmentReaders([]);
+  const uncached = {};
+  r.Addr1 = class extends r.Addr1 {
+    constructor(e2s_, src, options) { super(e2s_, src, options); this.isProbe = src === uncached; }
+    async head() {
+      if (this.isProbe) throw named('TimeoutError', 'no answer');
+      return this.owner === addr(0xa0) ? { firstBlock: 40, lastBlock: 88 } : { firstBlock: 89, lastBlock: 100 };
+    }
+  };
+  r.Blocks1.prototype._headerPayload = async () => {};
+  const { index } = await new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r }).historyReach();
+  assert.deepEqual(index, [{ first: 89, last: null }, { first: 40, last: 88 }]);
+  // Nothing read before: the failure is said, not that the node has no such segment.
+  const { head } = r.Addr1.prototype;
+  r.Addr1.prototype.head = async function (n) {
+    if (this.owner !== addr(0xa0)) return head.call(this, n);
+    throw this.isProbe ? named('VerifyError', 'a bad head') : named('Missing', 'no head');
+  };
+  const c = new Chain({ e2s, src: { uncached }, config: segConfig, trust: trust(), readers: r });
+  await assert.rejects(c.historyReach(), { name: 'VerifyError' });
+});
+
+test('how far the history reaches: an older segment that is still being uploaded', async () => {
+  const reach = async (there) => {
+    const r = segmentReaders([]);
+    r.Blocks1.prototype._headerPayload = async (n) => { if (!there(n)) throw named('Missing', `hdr:${n}`); };
+    return new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r }).historyReach();
+  };
+  const newest = { first: 91, last: null };
+  const all = await reach(() => true);
+  assert.deepEqual(all, { blocks: [newest, { first: 50, last: 90 }], index: [{ first: 89, last: null }, { first: 40, last: 88 }] });
+  assert.deepEqual((await reach((n) => n >= 77)).blocks, [newest, { first: 77, last: 90 }], 'newest first');
+  assert.deepEqual((await reach((n) => n <= 61)).blocks, [newest, { first: 50, last: 61 }], 'oldest first');
+  assert.deepEqual((await reach(() => false)).blocks, [newest]);
+});
+
 test('head blocks: the optimistic head, walked down to the newest finalized block', async () => {
   const log = [];
   const r = readers({ log });
@@ -814,7 +1360,7 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   };
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 4 }] }, trust: trust(), readers: r });
   const b = await c.balance(addr(7));
-  assert.deepEqual(b, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true, storageRoot: hash(0), codeHash: hash(7) }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
   assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
@@ -1099,6 +1645,39 @@ test('a node failure in one ENS record halts the others and keeps the address', 
   await assert.rejects(t.ensProfile('x.eth'), WebAssembly.RuntimeError);
 });
 
+test('newestAccount: unchanged only when the storage root and the code hash are the base\'s', async () => {
+  const BASE = { nonce: 3n, balance: 1n, storageRoot: hash(0x51), codeHash: hash(7) };
+  let version = null;
+  let base = BASE;
+  const r = readers({});
+  r.loadEvm = async () => ({});
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'mainnet' }; }
+    covers() { return true; }
+    async ready() { return version && { slot: 897, block: 99, blockHash: hash(99), stateRoot: hash(0) }; }
+    async accountAt(a, header) { return { block: header.number, blockHash: header.hash, account: version }; }
+    async account() { return { block: 90, blockHash: hash(90), account: base }; }
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = {};
+  let clock = 1000;
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
+  const read = async (v, b = BASE) => {
+    version = v;
+    base = b;
+    clock += 61;
+    const { block, unchanged } = await c.newestAccount(addr(7));
+    return [block, unchanged];
+  };
+  assert.deepEqual(await read({ ...BASE, nonce: 4n, balance: 9n }), [99, true], 'its ether may have moved');
+  assert.deepEqual(await read({ ...BASE, storageRoot: hash(0x52) }), [99, false]);
+  assert.deepEqual(await read({ ...BASE, codeHash: hash(8) }), [99, false]);
+  assert.deepEqual(await read({ ...BASE }, null), [99, false], 'not there at the base');
+  assert.equal((await read(null))[0], 90, 'no version: the base itself');
+});
+
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
   const log = [];
   const r = readers({ log });
@@ -1128,12 +1707,12 @@ test('balance: at the newest block with a stored version, finalized or from the 
   let clock = 1000;
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
-  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
   assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
   // At or below the finalized block: its header from blocks1.
   ready = { ...ready, block: 99, blockHash: hash(99) };
-  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
   assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
   // A version not there, or no ready record: the base.
   ready = { ...ready, block: 101, blockHash: hash(101) };
