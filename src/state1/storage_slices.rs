@@ -1,7 +1,7 @@
 //! The storage side of the slices (docs/state1-storage.md, *Slices*), shared by the follower
-//! ([`super::follow`]) and the backfill of the blocks before it: section 7 and the contract
-//! sections of every aligned slice, from the blocks' storage diffs
-//! ([`super::storage_diff`]) and the storage database at the slice's last block.
+//! ([`super::follow`]) and the backfill of the blocks before it: section 7, the contract
+//! sections and section 8 (the small codes) of every aligned slice, from the blocks' storage
+//! diffs and small codes ([`super::storage_diff`]) and the storage database at the slice's last block.
 //!
 //! It follows the account side's rules: slices of levels 0 to [`HEAD_LEVELS`] are built from
 //! the blocks' diffs, those above merged from their halves when their last block is final.
@@ -15,12 +15,14 @@ use super::follow::{HEAD_LEVELS, fits, read_at};
 use super::merging::side_path;
 use super::sidecar::Check;
 use super::storage_backfill::in_cover;
-use super::storage_diff::{self as sd, ContractDiff, DiffFile, StorageDiff, Stream};
+use super::storage_diff::{self as sd, CodeStream, ContractDiff, DiffFile, Items, Kept, Stream};
 use crate::addr::export::DirLock;
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
+use ethswarm_verify::state1::codes::section8;
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Rules;
 use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
 use ethswarm_verify::state1::storage::{
     Place, Section7Body, decode_section7_below, key_prefix, section7_below_record,
@@ -38,6 +40,7 @@ pub type Sink<'a> = dyn FnMut(B256, Vec<u8>) -> Result<()> + 'a;
 
 /// A stored slice: its last block's hash and its section 7's chunk count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Built {
     pub level: u8,
     pub last: u64,
@@ -45,7 +48,50 @@ pub struct Built {
     pub m7: u32,
 }
 
+/// From which blocks on a writer of slices uses the switches: the inputs of [`Rules::at`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Switches {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cheapest_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_from: Option<u64>,
+}
+
+/// The rules all storage slices of a follower went by (issue 252): those of the backfill it
+/// took over from up to block `handed`, its own after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Past {
+    pub handed: u64,
+    pub backfill: Switches,
+    pub own: Switches,
+}
+
+impl Past {
+    /// The rules of the storage slices that end at block `last`.
+    pub fn rules(&self, last: u64) -> Rules {
+        let s = if last <= self.handed {
+            self.backfill
+        } else {
+            self.own
+        };
+        Rules::at(last, s.cheapest_from, s.reuse_from)
+    }
+
+    /// The blocks at which the rules may change.
+    fn turns(&self) -> impl Iterator<Item = u64> {
+        let (a, b) = (self.backfill, self.own);
+        let from = [a.cheapest_from, a.reuse_from, b.cheapest_from, b.reuse_from];
+        let after = self.handed.saturating_add(1);
+        from.into_iter().flatten().chain([after])
+    }
+}
+
+/// `slices.json`. A field this build does not know is refused, here and in [`Built`]: it may
+/// name a switch the slices sent from here went by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     chain: u64,
     /// The base block, `S`.
@@ -55,13 +101,37 @@ struct State {
     hash: Option<B256>,
     /// The stored slices up to it that no stored slice above holds.
     slices: Vec<Built>,
+    /// The first block whose small codes go into the slices ([`StorageSlices::pack_from`]);
+    /// none before the switch, when every code gets a code record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codes_from: Option<u64>,
+    /// In a backfill, the first block whose slices take their chunk counts by
+    /// `Search::Cheapest` ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
+    /// own, but for the blocks up to `handed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cheapest_from: Option<u64>,
+    /// In a backfill, the first block whose slices leave out records by `Reuse::SamePath`
+    /// ([`StorageSlices::reuse_held_nodes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reuse_from: Option<u64>,
+    /// The last block whose slices a backfill may have begun, once a follower wrote slices
+    /// from here ([`StorageSlices::hand_over`]). No backfill goes on after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handed: Option<u64>,
+    /// The follower's past these slices are made again by ([`StorageSlices::make_like`]), in
+    /// place of the two switches above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    like: Option<Past>,
+    /// Whether every build that wrote here notes `handed`: one that does not drops this too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notes_handed: bool,
 }
 
 pub struct StorageSlices {
     dir: PathBuf,
     state: State,
     /// The last finalized blocks' diffs, oldest first, at most `2^HEAD_LEVELS`.
-    window: VecDeque<(u64, StorageDiff)>,
+    window: VecDeque<(u64, Kept)>,
     _lock: DirLock,
 }
 
@@ -96,6 +166,12 @@ impl StorageSlices {
                 merged: base,
                 hash: None,
                 slices: vec![],
+                codes_from: None,
+                cheapest_from: None,
+                reuse_from: None,
+                handed: None,
+                like: None,
+                notes_handed: true,
             },
             Err(e) => return Err(e.into()),
         };
@@ -140,6 +216,187 @@ impl StorageSlices {
         (self.state.merged, self.state.hash)
     }
 
+    /// The first block whose small codes go into the slices, once they are packed.
+    pub fn codes_from(&self) -> Option<u64> {
+        self.state.codes_from
+    }
+
+    /// Packs the small codes from block `n` on, which no slice stored so far may reach, unless
+    /// they are packed already. Kept for good: the slices from there on have section 8.
+    pub fn pack_from(&mut self, n: u64) -> Result<()> {
+        if self.state.codes_from.is_some() {
+            return Ok(());
+        }
+        ensure!(
+            n > self.state.merged,
+            "state1 storage: small codes from block {n} on, after the slices up to block {}",
+            self.state.merged
+        );
+        self.state.codes_from = Some(n);
+        self.save()
+    }
+
+    /// The codes a diff file gets: none at all before the switch.
+    fn packed<'a>(&self, codes: CodeStream<'a>) -> Option<CodeStream<'a>> {
+        self.state.codes_from.map(|_| codes)
+    }
+
+    /// Takes the chunk counts of a backfill's slices by `Search::Cheapest` from the block
+    /// after the next: a stop may have cut the next one's. On a directory that has the block
+    /// already it changes nothing.
+    pub fn take_cheapest_counts(&mut self) -> Result<()> {
+        if self.state.cheapest_from.is_none() {
+            self.check_switchable()?;
+            self.state.cheapest_from = Some(self.state.merged + 2);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Leaves records out of a backfill's slices by `Reuse::SamePath`, from the same block on
+    /// as [`Self::take_cheapest_counts`].
+    pub fn reuse_held_nodes(&mut self) -> Result<()> {
+        if self.state.reuse_from.is_none() {
+            self.check_switchable()?;
+            self.state.reuse_from = Some(self.state.merged + 2);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a switch where it could change slices already sent: in a directory a follower of
+    /// a build that did not note it may have written from, and one made like a follower's.
+    fn check_switchable(&self) -> Result<()> {
+        ensure!(
+            self.state.notes_handed,
+            "{} is from an older build, and a state1-follow may have published from it: go on \
+             there without the switch, or start over in a new directory",
+            self.dir.display()
+        );
+        ensure!(
+            self.state.like.is_none(),
+            "{} is made by a follower's switches: it takes no other",
+            self.dir.display()
+        );
+        Ok(())
+    }
+
+    /// Makes the slices by the rules a follower's went by, whose directory was lost: the same
+    /// bytes again. In a new directory, or one made so before.
+    pub fn make_like(&mut self, past: Past) -> Result<()> {
+        if self.state.like == Some(past) {
+            return Ok(());
+        }
+        let new = self.state.notes_handed && self.state.merged == self.state.base;
+        ensure!(
+            new || self.state.like.is_some(),
+            "{} was begun without the follower's switches, or by an older build: start over in a \
+             new directory",
+            self.dir.display()
+        );
+        ensure!(
+            self.agrees(&past),
+            "the follower's switches are not those {} was begun by: start over in a new directory",
+            self.dir.display()
+        );
+        self.state.like = Some(past);
+        self.save()
+    }
+
+    /// Whether the slices up to the block after the last finished one, which may have been
+    /// begun, went by the rules of `past`.
+    pub fn agrees(&self, past: &Past) -> bool {
+        let to = self.state.merged + 1;
+        let mine = [self.state.cheapest_from, self.state.reuse_from];
+        let like = self.state.like.iter().flat_map(Past::turns);
+        let turns = past.turns().chain(like).chain(mine.into_iter().flatten());
+        turns
+            .chain([self.state.base + 1])
+            .filter(|n| (self.state.base + 1..=to).contains(n))
+            .all(|n| self.rules(n) == past.rules(n))
+    }
+
+    /// The last block whose slices go by a backfill's rules, and those, as a follower that
+    /// takes the slices over now, or took them over, notes them.
+    pub fn handover(&self) -> (u64, Switches) {
+        if let Some(past) = &self.state.like {
+            return (past.handed, past.backfill);
+        }
+        let switches = Switches {
+            cheapest_from: self.state.cheapest_from,
+            reuse_from: self.state.reuse_from,
+        };
+        let handed = self.state.handed.unwrap_or(self.state.merged + 1);
+        (handed, switches)
+    }
+
+    /// Whether these are made again by a follower's past ([`Self::make_like`]).
+    pub fn is_like(&self) -> bool {
+        self.state.like.is_some()
+    }
+
+    /// Whether a follower has finished blocks here since it took the slices over.
+    pub fn went_on(&self) -> bool {
+        self.state.handed.is_some_and(|h| self.state.merged >= h)
+    }
+
+    /// Whether a follower has written slices from here.
+    pub fn is_handed(&self) -> bool {
+        self.state.handed.is_some()
+    }
+
+    /// Called before a follower writes the slices of block `n` from here. The first time, the
+    /// block after the last whose slices are all stored may have been begun by a backfill, so
+    /// its slices stay with the backfill's rules ([`Past`]). Refused, with nothing noted, if
+    /// the cover of `n` names a slice that is not here.
+    pub fn hand_over(&mut self, n: u64) -> Result<()> {
+        if self.state.handed.is_none() {
+            self.check_cover(n)?;
+            self.state.handed = Some(self.state.merged + 1);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses slices a follower cannot go on from at block `n`: a backfill to a later block
+    /// left one of its cover out.
+    pub fn check_cover(&self, n: u64) -> Result<()> {
+        if let Some((level, last)) = self.missing(n) {
+            anyhow::bail!(
+                "state1 follow: the slice of level {level} that ends at block {last} has no \
+                 storage: the backfill that reached block {} was run to a block after {n}",
+                self.state.merged
+            );
+        }
+        Ok(())
+    }
+
+    /// Refuses a backfill once a follower wrote slices from here: it may have sent some of
+    /// the blocks above by its own rules, which a backfill does not know.
+    pub fn check_not_handed(&self) -> Result<()> {
+        ensure!(
+            self.state.handed.is_none(),
+            "a state1-follow may have published from {}: a backfill cannot go on there",
+            self.dir.display()
+        );
+        Ok(())
+    }
+
+    /// A backfill's rules for a slice that ends at block `last`.
+    pub fn rules(&self, last: u64) -> Rules {
+        match &self.state.like {
+            Some(past) => past.rules(last),
+            None => Rules::at(last, self.state.cheapest_from, self.state.reuse_from),
+        }
+    }
+
+    fn save(&self) -> Result<()> {
+        write_atomic(
+            &self.dir.join("slices.json"),
+            &serde_json::to_vec(&self.state)?,
+        )
+    }
+
     /// The section-7 chunk count of a stored finalized slice.
     pub fn m7(&self, level: u8, last: u64, hash: &B256) -> Option<u32> {
         self.state
@@ -175,12 +432,16 @@ impl StorageSlices {
 
     /// Keeps the diff of block `n`, about to be final: called before the storage database
     /// takes the block, whose start state is gone after it.
-    pub fn keep(&self, n: u64, diff: &StorageDiff) -> Result<()> {
-        sd::write(&self.diff_path(n), sd::stream(diff))
+    pub fn keep(&self, n: u64, diff: &Kept) -> Result<()> {
+        sd::write(
+            &self.diff_path(n),
+            sd::stream(&diff.storage),
+            self.packed(sd::code_stream(&diff.codes)),
+        )
     }
 
     /// The diff kept for block `n`.
-    pub fn kept(&self, n: u64) -> Result<StorageDiff> {
+    pub fn kept(&self, n: u64) -> Result<Kept> {
         sd::read(&self.diff_path(n))
     }
 
@@ -194,12 +455,13 @@ impl StorageSlices {
         level: u8,
         last: u64,
         hash: &B256,
-        head: &[(u64, &StorageDiff)],
+        rules: Rules,
+        head: &[(u64, &Kept)],
         end: &dyn EndState,
         sink: &mut Sink,
     ) -> Result<u32> {
         let first = last + 1 - (1 << level);
-        let range: Vec<(u64, &StorageDiff)> = self
+        let range: Vec<(u64, &Kept)> = self
             .window
             .iter()
             .map(|(n, d)| (*n, d))
@@ -210,14 +472,18 @@ impl StorageSlices {
             range.iter().map(|(n, _)| *n).eq(first..=last),
             "state1 storage: diffs missing among blocks {first} to {last}"
         );
-        let diff = sd::union(range.into_iter().map(|(_, d)| d));
+        let diff = sd::union(range.iter().map(|(_, d)| &d.storage));
+        let codes = sd::union_codes(range.iter().map(|(_, d)| &d.codes));
         let of = SliceOf {
             chain: self.state.chain,
             cut,
             level,
             hash,
+            rules,
         };
-        build(&self.dir, of, sd::stream(&diff), end, sink)
+        let packed = self.state.codes_from.is_some_and(|n| n <= last);
+        let codes = packed.then(|| sd::code_stream(&codes));
+        build(&self.dir, of, codes, sd::stream(&diff), end, sink)
     }
 
     /// Block `n` (`hash`) is final, its diff kept ([`Self::keep`]) and in the storage
@@ -231,16 +497,17 @@ impl StorageSlices {
         cut: Cut,
         n: u64,
         hash: B256,
+        rules: Rules,
         lower: Option<u32>,
         emit: impl Fn(u8) -> bool,
         end: &dyn EndState,
         sink: &mut Sink,
         flush: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let merge = self.begin(cut, n, hash, emit)?;
+        let merge = self.begin(cut, n, hash, rules, emit)?;
         let m7 = match merge.top {
             Some(level) if merge.emit && level <= HEAD_LEVELS && lower.is_none() => {
-                Some(self.slice(cut, level, n, &hash, &[], end, sink)?)
+                Some(self.slice(cut, level, n, &hash, rules, &[], end, sink)?)
             }
             Some(level) if level <= HEAD_LEVELS => lower,
             _ => merge.run(end, &|| Ok(()), sink)?,
@@ -258,6 +525,7 @@ impl StorageSlices {
         cut: Cut,
         n: u64,
         hash: B256,
+        rules: Rules,
         emit: impl Fn(u8) -> bool,
     ) -> Result<StorageMerge> {
         ensure!(
@@ -271,13 +539,16 @@ impl StorageSlices {
         self.window.retain(|(b, _)| *b > low);
         let k0 = 1u64 << HEAD_LEVELS;
         if fits(n, s, HEAD_LEVELS) && fits(read_at(HEAD_LEVELS, n), s, HEAD_LEVELS + 1) {
-            let diff = sd::union(
-                self.window
-                    .iter()
-                    .filter(|(b, _)| *b > n - k0)
-                    .map(|(_, d)| d),
-            );
-            sd::write(&self.side_path(HEAD_LEVELS, n), sd::stream(&diff))?;
+            let range = || {
+                let last = self.window.iter().filter(|(b, _)| *b > n - k0);
+                last.map(|(_, d)| d)
+            };
+            let codes = sd::union_codes(range().map(|d| &d.codes));
+            sd::write(
+                &self.side_path(HEAD_LEVELS, n),
+                sd::stream(&sd::union(range().map(|d| &d.storage))),
+                self.packed(sd::code_stream(&codes)),
+            )?;
         }
         let top = top_level(n, s);
         Ok(StorageMerge {
@@ -286,6 +557,8 @@ impl StorageSlices {
             cut,
             n,
             hash,
+            rules,
+            codes_from: self.state.codes_from,
             top,
             emit: top.is_some_and(emit),
         })
@@ -315,10 +588,7 @@ impl StorageSlices {
         }
         self.state.merged = n;
         self.state.hash = Some(hash);
-        write_atomic(
-            &self.dir.join("slices.json"),
-            &serde_json::to_vec(&self.state)?,
-        )?;
+        self.save()?;
         // The block that left the window.
         if let Some(b) = n.checked_sub(1 << HEAD_LEVELS) {
             let _ = std::fs::remove_file(self.diff_path(b));
@@ -357,16 +627,20 @@ impl StorageSlices {
     }
 }
 
-/// Writes one slice's contract sections and section 7. The entries of section 7, which is
-/// written last and reads them twice, wait in a file of `dir`, one for each level: a merge may
-/// run beside a slice of the head's.
+/// Writes one slice's section 8 (`codes`, once the small codes are packed), contract sections
+/// and section 7. The entries of section 7, which is written last and reads them twice, wait in
+/// a file of `dir`, one for each level: a merge may run beside a slice of the head's.
 fn build(
     dir: &Path,
     of: SliceOf,
+    codes: Option<CodeStream>,
     diffs: Stream,
     end: &dyn EndState,
     sink: &mut Sink,
 ) -> Result<u32> {
+    if let Some(codes) = codes {
+        section8(of.chain, of.level, of.hash, codes, sink)?;
+    }
     let path = dir.join(format!("entries-{}.tmp", of.level));
     let mut spool = BufWriter::with_capacity(
         1 << 20,
@@ -397,6 +671,9 @@ pub struct StorageMerge {
     cut: Cut,
     n: u64,
     hash: B256,
+    rules: Rules,
+    /// The first block whose small codes are packed ([`StorageSlices::pack_from`]).
+    codes_from: Option<u64>,
     /// The highest level that ends there.
     top: Option<u8>,
     /// Whether that one is stored.
@@ -419,6 +696,8 @@ impl StorageMerge {
             sd::write(
                 &side_path(&self.dir, level, self.n),
                 checked(sd::merged(older.contracts(), newer.contracts()), check),
+                self.codes_from
+                    .map(|_| checked(sd::merged_codes(older.codes(), newer.codes()), check)),
             )?;
         }
         if !self.emit {
@@ -430,14 +709,25 @@ impl StorageMerge {
             cut: self.cut,
             level: top,
             hash: &self.hash,
+            rules: self.rules,
         };
-        build(&self.dir, of, checked(all.contracts(), check), end, sink).map(Some)
+        let packed = self.codes_from.is_some_and(|from| from <= self.n);
+        let codes = packed.then(|| checked(all.codes(), check));
+        build(
+            &self.dir,
+            of,
+            codes,
+            checked(all.contracts(), check),
+            end,
+            sink,
+        )
+        .map(Some)
     }
 }
 
-/// `diffs`, with `check` asked before each contract.
-fn checked<'a>(diffs: Stream<'a>, check: Check<'a>) -> Stream<'a> {
-    Box::new(diffs.map(move |c| check().and(c)))
+/// `items`, with `check` asked before each.
+fn checked<'a, T: 'a>(items: Items<'a, T>, check: Check<'a>) -> Items<'a, T> {
+    Box::new(items.map(move |c| check().and(c)))
 }
 
 /// Where a spooled entry says it lies: seven nibbles of its own account key.

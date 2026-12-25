@@ -20,7 +20,8 @@ use super::work::{Buckets, Refs};
 use alloy::primitives::B256;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ethswarm_verify::state1::build::Entry;
-use ethswarm_verify::state1::{slice, versions};
+use ethswarm_verify::state1::slice::{self, Rules};
+use ethswarm_verify::state1::versions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +44,8 @@ pub(super) struct Job<C> {
     pub copy: Arc<C>,
     /// The highest level that ends at that block.
     pub top: u8,
+    /// The rules of the account slice.
+    pub rules: Rules,
     /// Whether the account side is still to be done.
     pub accounts: bool,
     /// The storage side, if it is still to be done, and its database at that block.
@@ -139,6 +142,7 @@ impl<C: WorkCopy> Job<C> {
                     cut,
                     level,
                     &hash,
+                    self.rules,
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, &end))),
                     &hashes,
                     sink,

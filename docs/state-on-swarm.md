@@ -194,7 +194,9 @@ reader has already proven. The bucket depth of a contract is recorded beside its
 in the base.
 
 **Code** (*planned*) is to be stored once per code hash, as in the note: the code itself if it fits in a
-chunk, else a reference to a Swarm file.
+chunk, else a reference to a Swarm file. Built otherwise for short codes, once the follower
+is told to: one of at most 255 bytes that a block after the base brings is packed with others into the block's slices
+(state1-storage.md, *Small codes*).
 
 ### Base
 
@@ -675,9 +677,9 @@ and on how much a reader keeps cached, both unmeasured.
   by how much is open.
 - **Split buckets.** Settled and built for the base of the account trie
   ([state1.md](state1.md), 2026-12-05): a split bucket holds the trie's own nodes, node
-  records hold what lies below, and a reader pays one record per extra level. In a slice
-  it is designed (state1-versions.md, *Below the cut*), except for a removal that
-  collapses a branch or a new extension node below the cut. Storage tries: open.
+  records hold what lies below, and a reader pays one record per extra level. A slice
+  writes the nodes that the state before it does not hold (state1-versions.md, *As built*, *Below the cut*), and
+  storage tries follow the same rule (state1-storage.md, *Slices*).
 - **Generation length.** 2^16 to 2^20 blocks; see *Base*. The owner's decision.
 - **Measure before building:**
   1. Entry sizes and bucket fill, from a full flat-state dump: accounts, slots, and the

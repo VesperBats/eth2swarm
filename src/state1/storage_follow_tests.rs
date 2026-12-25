@@ -4,15 +4,17 @@
 //! slices are the follower's, byte for byte, and a follower of accounts only takes them
 //! over.
 
-use super::follow::{Follower, Header, Out, Source};
+use super::follow::{Follower, Header, Out, Source, storage_past};
 use super::follow_tests::{MemCopy, Records};
 use super::merging::Pace;
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
-use super::storage_diff::{ContractDiff, StorageDiff, block_diff, merged, stream, union};
+use super::storage_diff::{
+    self as sd, Codes, ContractDiff, DiffFile, Kept, StorageDiff, block_diff, merged, stream, union,
+};
 use super::storage_replay::{Fetched, Hook};
-use super::storage_slices::StorageSlices;
+use super::storage_slices::{Past, StorageSlices, Switches};
 use super::storage_tries::Tries;
 use super::work::Edit;
 use super::work_tests::{MemBuckets, hash, mem_refs, prefix_of, root_of};
@@ -21,6 +23,8 @@ use anyhow::{Result, anyhow, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::{Reuse, Rules, Search};
+use ethswarm_verify::state1::sread::Code;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
 use ethswarm_verify::state1::trie::streamed_root;
@@ -364,6 +368,33 @@ impl Setup {
         }
     }
 
+    /// [`Self::grow`], with contract 7: slots that share their first two nibbles, and at
+    /// every other block one that shares neither, which splits the extension above them: the
+    /// rules differ in what they write below it.
+    fn grow_toggling(&mut self, to: u64) {
+        let of = |x| (0..).filter(move |p| hashed(*p)[0] == x);
+        let cluster: Slots = of(0x11).take(200).map(|p| (p, p + 1)).collect();
+        while self.chain.tip() < to {
+            let n = self.chain.tip() + 1;
+            let mut s = evolve(self.chain.state(n - 1), n - S);
+            let mut c = cluster.clone();
+            if n.is_multiple_of(2) {
+                c.insert(of(0x22).next().unwrap(), 1);
+            }
+            s.insert(7, c);
+            self.chain.push(s, "");
+        }
+    }
+
+    /// One block that fills a contract with so many slots that its section of a slice takes
+    /// other chunk counts by the two searches.
+    fn burst(&mut self) {
+        let n = self.chain.tip() + 1;
+        let mut s = evolve(self.chain.state(n - 1), n - S);
+        s.get_mut(&5).unwrap().extend(slots(10_000, 16_000, n));
+        self.chain.push(s, "");
+    }
+
     /// Runs the backfill's own steps over the chain's blocks up to `to`, with a stop after
     /// each 20th block's commit, before its slices are made.
     fn backfill(&mut self, store: &Store, side: &mut StorageSlices, to: u64) {
@@ -436,7 +467,18 @@ impl Setup {
             // The code, once a block brought it.
             if !self.chain.base.contains_key(&i) {
                 let id = ethswarm_verify::state1::storage::id::code(CHAIN, &a.code_hash);
-                assert!(self.out.0.contains_key(&id), "the code of contract {i}");
+                let got = v.code(&a, &mut fetch).unwrap();
+                // Packed from the start, only the one of 9,000 bytes has a record.
+                let has = self.out.0.contains_key(&id);
+                match v.codes_from {
+                    None => assert!(has, "contract {i}"),
+                    Some(from) if from == S + 1 => assert_eq!(has, i == 3, "contract {i}"),
+                    Some(_) => {}
+                }
+                match got {
+                    Code::Inline(c) => assert_eq!(c, code(i), "contract {i} at {n}"),
+                    _ => assert_eq!(i, 3, "the code of contract {i} at {n}"),
+                }
             }
         }
     }
@@ -512,9 +554,11 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     let copy = f.copy;
     let next = t.chain.blocks[60].header.clone();
     assert_eq!(next.number, copy.block.0 + 1);
-    t.side("slices")
-        .keep(next.number, f_diff(&t, &next))
-        .unwrap();
+    let kept = Kept {
+        storage: f_diff(&t, &next).clone(),
+        codes: small(&t.chain.blocks[60].codes),
+    };
+    t.side("slices").keep(next.number, &kept).unwrap();
     t.chain
         .tries
         .as_mut()
@@ -555,15 +599,556 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     }
 }
 
+/// Issue 228: the rule for unchanged subtrees is taken only when asked for, from the first
+/// block no earlier run can have sent, and then for good. The test's sink refuses a record sent
+/// twice with different bytes.
+#[test]
+fn held_nodes_are_reused_only_once_asked_for_and_never_in_a_slice_sent_before() {
+    let from = |t: &Setup| {
+        ["work/follow.json", "slices/slices.json"].map(|p| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(t.dir.join(p)).unwrap()).unwrap();
+            v.get("reuse_from").map(|n| n.as_u64().unwrap())
+        })
+    };
+    let run = |name: &str, switch: bool| {
+        let mut t = Setup::new(name);
+        let dir = t.dir.join("work");
+        let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+        t.grow_toggling(S + 80);
+        t.run(&mut f);
+        let tip = f.tip().0;
+        assert!(tip > f.copy.block.0 + 1, "a head that is sent again");
+        assert_eq!(from(&t), [None, None], "not asked for");
+        let mut want = [None, None];
+        for (to, ask) in [(86, switch), (92, false), (98, switch)] {
+            drop(f.storage);
+            f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+            if ask {
+                f.reuse_held_nodes().unwrap();
+                want = [Some(tip + 2), None];
+            }
+            t.grow_toggling(S + to);
+            t.run(&mut f);
+            assert_eq!(from(&t), want, "later starts move nothing");
+            t.check(S + to);
+        }
+        t.out.0.len()
+    };
+    let (old, new) = (run("reuse-off", false), run("reuse-on", true));
+    assert!(new < old, "{new} records with the switch, {old} without");
+}
+
+/// The same for a backfill, whose stops are after a block's commit, before its slices.
+#[test]
+fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
+    let mut t = Setup::new("reuse-backfill");
+    t.grow_toggling(S + 150);
+    let other = store(&t.dir.join("backfill.redb"), &t.chain.base);
+    let mut side = t.side("backfill");
+    t.backfill_until(&other, &mut side, S + 150, S + 40);
+    assert_eq!(
+        side.rules(u64::MAX).reuse,
+        Reuse::SameParent,
+        "not asked for"
+    );
+    let merged = side.merged().0;
+    side.reuse_held_nodes().unwrap();
+    drop(side);
+    let mut side = t.side("backfill");
+    assert_eq!(side.rules(merged + 1).reuse, Reuse::SameParent);
+    assert_eq!(side.rules(merged + 2).reuse, Reuse::SamePath);
+    t.backfill(&other, &mut side, S + 150);
+    side.reuse_held_nodes().unwrap();
+    assert_eq!(
+        side.rules(merged + 1).reuse,
+        Reuse::SameParent,
+        "never moves"
+    );
+
+    // A follower takes over: the block the backfill may have cut goes by the backfill's rule.
+    let (handed, backfill) = side.handover();
+    let own = Switches::default();
+    let past = Past {
+        handed,
+        backfill,
+        own,
+    };
+    assert_eq!(past.rules(S + 151).reuse, Reuse::SamePath);
+    assert_eq!(past.rules(S + 152).reuse, Reuse::SameParent);
+}
+
+fn small(codes: &[(B256, Vec<u8>)]) -> Codes {
+    let small = codes.iter().filter(|(_, c)| c.len() <= 255);
+    small.cloned().collect()
+}
+
+/// Many small codes in one block, as one transaction with a list of EIP-7702 delegations
+/// makes them: the follower stores them in proportion to their bytes, not one by one.
+#[test]
+fn many_small_codes_in_a_block_cost_their_bytes() {
+    let mut t = Setup::new("delegations");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    t.grow(S + 1, "");
+    t.run(&mut f);
+    let mut cost = |t: &mut Setup, codes: Vec<(B256, Vec<u8>)>| {
+        let before = t.out.0.len();
+        let to = t.chain.tip() + 2;
+        t.grow(to, "");
+        t.chain.blocks[(to - 1 - S - 1) as usize].codes = codes;
+        t.run(&mut f);
+        t.out.0.len() - before
+    };
+    let plain = cost(&mut t, vec![]);
+    let codes: Vec<(B256, Vec<u8>)> = (0..1000u64)
+        .map(|i| {
+            let target = keccak256(i.to_be_bytes());
+            let code = [&[0xef, 1, 0], &target[..20]].concat();
+            (keccak256(&code), code)
+        })
+        .collect();
+    let many = cost(&mut t, codes.clone());
+    // 170 to a leaf: 6 leaves, and an index in place of the empty root, in the one slice that
+    // ends at the block. A code record each took 1,000 more.
+    assert_eq!(many, plain + 6);
+    // Each is found, at the block and after merges.
+    let at = t.chain.tip() - 1;
+    t.grow(at + 200, "");
+    while f.step(&mut t.chain, &mut t.out).unwrap() {}
+    for n in [at, at + 1, at + 9, at + 200] {
+        t.check(n);
+        let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
+        let mut fetch = |id: B256| t.out.0.get(&id).cloned().ok_or_else(|| anyhow!("no {id}"));
+        let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+        for (h, c) in codes.iter().step_by(37) {
+            let a = Account {
+                code_hash: *h,
+                ..account(0, &Slots::new(), 1)
+            };
+            assert_eq!(v.code(&a, &mut fetch).unwrap(), Code::Inline(c.clone()));
+        }
+    }
+}
+
+/// A diff file gives back its contracts and its codes, and merged codes are those of both.
+#[test]
+fn a_diff_file_holds_the_small_codes_too() {
+    let t = Setup::new("codes-file");
+    let some = |r: std::ops::Range<u8>| -> Codes {
+        r.map(|i| vec![i; i as usize + 1])
+            .map(|c| (keccak256(&c), c))
+            .collect()
+    };
+    let contract = ContractDiff {
+        start: Form::Small,
+        end: Form::Large(8),
+        gone: false,
+        slots: [(B256::repeat_byte(1), (U256::ZERO, U256::from(7)))].into(),
+    };
+    let storage = StorageDiff::from([(B256::repeat_byte(2), contract)]);
+    let path = t.dir.join("one");
+    // The last one, with both, is changed below.
+    for (storage, codes) in [
+        (storage.clone(), some(0..255)),
+        (StorageDiff::new(), Codes::new()),
+        (StorageDiff::new(), some(3..5)),
+        (storage, some(3..5)),
+    ] {
+        let kept = Kept { storage, codes };
+        sd::write(
+            &path,
+            stream(&kept.storage),
+            Some(sd::code_stream(&kept.codes)),
+        )
+        .unwrap();
+        assert_eq!(sd::read(&path).unwrap(), kept);
+        // The file from before the codes, which has none and starts with a contract or 0.
+        let old = t.dir.join("old");
+        sd::write(&old, stream(&kept.storage), None).unwrap();
+        assert!(std::fs::read(&old).unwrap()[0] < 2);
+        let read = sd::read(&old).unwrap();
+        assert_eq!((read.storage, read.codes), (kept.storage, Codes::new()));
+    }
+    let (a, b) = (some(0..90), some(40..200));
+    let both: Codes = sd::merged_codes(sd::code_stream(&a), sd::code_stream(&b))
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(both, some(0..200));
+    assert_eq!(both, sd::union_codes([&a, &b]));
+    // One changed byte, the offset's among them, is refused.
+    let good = std::fs::read(&path).unwrap();
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i] ^= 1;
+        std::fs::write(&path, bad).unwrap();
+        assert!(DiffFile::open(&path, &|| Ok(())).is_err(), "byte {i}");
+    }
+}
+
+/// The switch: a follower that wrote a record for every code goes on packing them, from the
+/// first block above its copy on, over the slices it had. Nothing is stored twice (the sink
+/// refuses other bytes under one identifier), and codes of both times are read.
+#[test]
+fn a_follower_goes_on_packing_codes_where_it_stood() {
+    let mut t = Setup::new("switch");
+    let dir = t.dir.join("work");
+    let small_code = |n: u64| {
+        let c = [&[0xef, 1, 0], &keccak256(n.to_be_bytes())[..20]].concat();
+        (keccak256(&c), c)
+    };
+    // Each block brings a small code of its own.
+    let grow = |t: &mut Setup, to: u64, tag: &str| {
+        while t.chain.tip() < to {
+            let n = t.chain.tip() + 1;
+            t.grow(n, tag);
+            t.chain.blocks.last_mut().unwrap().codes.push(small_code(n));
+        }
+    };
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    grow(&mut t, S + 135, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 65);
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    // The blocks it had sent, a fork of the last, and on until merges hold both times.
+    t.chain.blocks.truncate(133);
+    grow(&mut t, S + 330, "fork");
+    t.run(&mut f);
+    assert!(f.state.stored.contains_key(&(7, 256)));
+    // Another start, without the option, goes on so.
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    grow(&mut t, S + 340, "");
+    t.run(&mut f);
+    let switch = S + 66;
+    let read = |t: &Setup, n: u64, from: Option<u64>| {
+        t.check(n);
+        let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
+        let mut fetch = |id: B256| {
+            let rec = t.out.0.get(&id).cloned();
+            rec.ok_or_else(|| anyhow!("no {id}"))
+        };
+        let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+        assert_eq!(v.codes_from, from, "block {n}");
+        let some = (S + 1..=n).step_by(7);
+        for b in some.chain([switch - 1, switch, n]).filter(|b| *b <= n) {
+            let (h, c) = small_code(b);
+            let a = Account {
+                code_hash: h,
+                ..account(0, &Slots::new(), 1)
+            };
+            let got = v.code(&a, &mut fetch);
+            let got = got.unwrap_or_else(|e| panic!("the code of {b} at {n}: {e:#}"));
+            assert_eq!(got, Code::Inline(c));
+        }
+    };
+    // The versions sent before the switch keep their bytes, those of the fork's two blocks
+    // too, whose states are the ones sent.
+    for n in [S + 60, S + 100, S + 134] {
+        read(&t, n, None);
+    }
+    for n in [S + 136, S + 200, S + 330, S + 340] {
+        read(&t, n, Some(switch));
+    }
+    // One of a block after the switch that was not sent before it has no record.
+    let id = |n| ethswarm_verify::state1::storage::id::code(CHAIN, &small_code(n).0);
+    assert!(t.out.0.contains_key(&id(S + 135)));
+    assert!(!t.out.0.contains_key(&id(S + 136)));
+    // Slices made again know nothing of the switch, and another one is refused while head
+    // slices of the first can be built again.
+    let mut again = t.side("again");
+    let other = store(&t.dir.join("again.redb"), &t.chain.base);
+    let copy = f.copy;
+    let end = copy.block.0;
+    t.backfill(&other, &mut again, end);
+    let mut f = Follower::open(&dir, copy, Some(again), &mut t.out).unwrap();
+    let e = format!("{:#}", f.pack_codes().expect_err("refused"));
+    assert!(
+        e.contains(&format!("until block {} is final", S + 341)),
+        "{e}"
+    );
+    // It goes on in the old format until then, and packs again.
+    grow(&mut t, S + 411, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 341);
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("again")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    grow(&mut t, S + 420, "");
+    t.run(&mut f);
+    read(&t, S + 340, Some(switch));
+    read(&t, S + 411, None);
+    read(&t, S + 420, Some(S + 342));
+}
+
+/// The storage slices take the cheapest chunk counts with the accounts': from the block a
+/// follower, or a backfill, was told at, the ones before it as they were sent.
+#[test]
+fn the_storage_slices_take_the_cheapest_counts_when_told() {
+    let mut t = Setup::new("counts");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 100, "");
+    t.run(&mut f);
+    drop(f.storage);
+    let mut f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.take_cheapest_counts().unwrap();
+    assert_eq!(f.state.cheapest_from, Some(S + 102));
+    t.grow(S + 109, "");
+    t.burst();
+    t.grow(S + 200, "");
+    t.run(&mut f);
+    for n in [1, 64, 99, 100, 101, 102, 128, 150, 192, 200] {
+        t.check(S + n);
+    }
+
+    // A backfill told at the base: from its second block on. Its records are its own.
+    let to = S + 130;
+    let run = |t: &mut Setup, name: &str, cheapest: bool| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        if cheapest {
+            side.take_cheapest_counts().unwrap();
+            side.take_cheapest_counts().unwrap();
+        }
+        assert_eq!(side.rules(S + 1).search, Search::FirstFit);
+        let after = [Search::FirstFit, Search::Cheapest][cheapest as usize];
+        assert_eq!(side.rules(S + 2).search, after);
+        let kept = std::mem::take(&mut t.out);
+        t.backfill(&db, &mut side, to);
+        std::mem::replace(&mut t.out, kept).0
+    };
+    let first_fit = run(&mut t, "first", false);
+    let cheapest = run(&mut t, "cheapest", true);
+    assert!(cheapest.len() < first_fit.len());
+    // Not handed over at a block whose cover it does not hold, and nothing is noted then.
+    let mut side = t.side("cheapest");
+    assert!(side.hand_over(to - 1).is_err());
+    assert!(!side.is_handed());
+    side.hand_over(to + 1).unwrap();
+    drop(side);
+    let side = t.side("cheapest");
+    assert!(side.is_handed());
+    let cheapest = Switches {
+        cheapest_from: Some(S + 2),
+        reuse_from: None,
+    };
+    assert_eq!(side.handover(), (to + 1, cheapest));
+}
+
+/// Issue 252: the slices directory of a follower that took over from a backfill with one switch
+/// and took another itself is lost. One made again without them is refused, before anything is
+/// sent; one made like the follower's is the same bytes (the sink refuses others), and it goes
+/// on there.
+#[test]
+fn a_lost_slices_directory_is_made_again_by_the_same_switches() {
+    let mut t = Setup::new("lost");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    let (at, handed) = (S + 60, S + 61);
+    t.grow_toggling(S + 20);
+    t.burst();
+    t.grow_toggling(at);
+    // The first block of the head, which stays with the backfill's search.
+    t.burst();
+    t.grow_toggling(at + 70);
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, at);
+    assert!(storage_past(&dir).is_err(), "no storage yet");
+    let make = |t: &mut Setup, name: &str, to: u64, how: &dyn Fn(&mut StorageSlices)| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        how(&mut side);
+        t.backfill(&db, &mut side, to);
+        (db, side)
+    };
+    let (db, side) = make(&mut t, "slices", at, &|s| s.take_cheapest_counts().unwrap());
+    t.chain.tries = Some(Tries::with_slices(db).unwrap());
+    let mut f = Follower::open(&dir, f.copy, Some(side), &mut t.out).unwrap();
+    f.reuse_held_nodes().unwrap();
+    let own = f.state.reuse_from;
+    t.grow_toggling(at + 150);
+    t.run(&mut f);
+    let n = f.copy.block.0;
+    assert_eq!(n, at + 80);
+    assert!(own.is_some_and(|b| (handed..n + 1).contains(&b)), "{own:?}");
+    drop(f.storage);
+    let past = storage_past(&dir).unwrap();
+    let backfill = Switches {
+        cheapest_from: Some(S + 2),
+        reuse_from: None,
+    };
+    let after = Switches {
+        cheapest_from: None,
+        reuse_from: own,
+    };
+    assert_eq!(
+        (past.handed, past.backfill, past.own),
+        (handed, backfill, after)
+    );
+
+    // Made again without the switches, or with the backfill's alone: other bytes.
+    let mut copy = f.copy;
+    let kept = std::mem::take(&mut t.out);
+    let plain = make(&mut t, "plain", n, &|_| ());
+    t.out = Records(HashMap::new());
+    let one = make(&mut t, "one", n, &|s| s.take_cheapest_counts().unwrap());
+    t.out = kept;
+    for (_, side) in [plain, one] {
+        let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+        let sent = t.out.0.len();
+        let e = loop {
+            if let Err(e) = f.step(&mut t.chain, &mut t.out) {
+                break format!("{e:#}");
+            }
+        };
+        assert!(e.contains("--switches-of"), "{e}");
+        assert_eq!(t.out.0.len(), sent);
+        let side = f.storage.take().unwrap();
+        assert!(!side.is_handed(), "nothing noted");
+        copy = f.copy;
+    }
+
+    let (_, mut side) = make(&mut t, "again", n, &|s| s.make_like(past).unwrap());
+    assert!(side.take_cheapest_counts().is_err());
+    side.make_like(past).unwrap();
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    t.grow_toggling(at + 200);
+    t.run(&mut f);
+    assert_eq!(storage_past(&dir).unwrap(), past);
+    // The first head it had published keeps its versions, without storage.
+    for b in [at + 71, n, n + 1, at + 200] {
+        t.check(b);
+    }
+}
+
+/// The state files of a follower of a build that noted no hand-over: it goes on in its own
+/// slices directory, and in one made again by its switches, with the same bytes. A follower
+/// that published no storage takes neither.
+#[test]
+fn a_follower_of_an_older_build_goes_on() {
+    let mut t = Setup::new("unnoted");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow_toggling(S + 130);
+    t.run(&mut f);
+    let n = f.copy.block.0;
+    drop(f.storage);
+    let strip = |path: std::path::PathBuf| {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for k in ["handed", "notes_handed"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        std::fs::write(&path, v.to_string()).unwrap();
+    };
+    strip(dir.join("follow.json"));
+    strip(t.dir.join("slices/slices.json"));
+    let past = storage_past(&dir).unwrap();
+    assert_eq!((past.handed, past.backfill), (0, Switches::default()));
+    let db = store(&t.dir.join("again.redb"), &t.chain.base);
+    let mut side = t.side("again");
+    side.make_like(past).unwrap();
+    t.backfill(&db, &mut side, n);
+
+    // Not for a follower that has published accounts only.
+    let other = t.dir.join("other");
+    let mut o = Follower::open(&other, t.copy(), None, &mut t.out).unwrap();
+    o.state.stored.clear();
+    let e = super::follow::handover(&o.state, &side, false).unwrap_err();
+    assert!(format!("{e:#}").contains("made for another"), "{e:#}");
+
+    // Its own directory, with a switch it takes now; then the one made again.
+    let mut f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.reuse_held_nodes().unwrap();
+    t.grow_toggling(S + 190);
+    t.run(&mut f);
+    assert!(f.state.handed.is_some());
+    let own = f.storage.take().unwrap();
+    assert!(own.went_on());
+    let e = super::follow::handover(&o.state, &own, false).unwrap_err();
+    assert!(format!("{e:#}").contains("another follower"), "{e:#}");
+    t.backfill(&db, &mut side, f.copy.block.0);
+    let mut f = Follower::<MemCopy>::open(&dir, f.copy, Some(side), &mut t.out).unwrap();
+    // Handed over, but no block finished there yet.
+    let side = f.storage.as_mut().unwrap();
+    side.hand_over(f.copy.block.0 + 1).unwrap();
+    assert!(!side.went_on());
+    let e = super::follow::handover(&o.state, side, false).unwrap_err();
+    assert!(format!("{e:#}").contains("another follower"), "{e:#}");
+    t.grow_toggling(S + 220);
+    t.run(&mut f);
+    for b in [S + 1, n, S + 190, S + 220] {
+        t.check(b);
+    }
+}
+
+/// A directory of a build that did not note a follower's writing from it takes no switch; a new
+/// one does.
+#[test]
+fn an_older_builds_slices_directory_takes_no_switch() {
+    let mut t = Setup::new("older");
+    t.grow(S + 41, "");
+    let db = store(&t.dir.join("b.redb"), &t.chain.base);
+    let mut side = t.side("slices");
+    t.backfill(&db, &mut side, S + 41);
+    drop(side);
+    let path = t.dir.join("slices/slices.json");
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains(",\"notes_handed\":true"));
+    std::fs::write(&path, file.replace(",\"notes_handed\":true", "")).unwrap();
+    let mut side = t.side("slices");
+    assert!(side.take_cheapest_counts().is_err());
+    assert!(side.reuse_held_nodes().is_err());
+    drop(side);
+    std::fs::write(&path, file).unwrap();
+    t.side("slices").take_cheapest_counts().unwrap();
+    // At the base too: head slices may have been sent from there.
+    t.side("base").take_cheapest_counts().unwrap();
+    let path = t.dir.join("base/slices.json");
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, file.replace(",\"notes_handed\":true", "")).unwrap();
+    let mut side = t.side("base");
+    assert!(side.reuse_held_nodes().is_err());
+    let past = Past {
+        handed: 0,
+        backfill: Switches::default(),
+        own: Switches::default(),
+    };
+    assert!(side.make_like(past).is_err());
+}
+
 /// While the merge at block 256 (level 7) is held back, the head goes on: its blocks are
 /// published and read, through a reorganization, and none is finalized. A stop in the middle
 /// loses no more than the merge, which is made again with the same bytes; then the blocks
 /// that became final meanwhile are, and the slice takes its halves' place.
 #[test]
 fn the_head_goes_on_while_a_merge_runs() {
-    let mut t = Setup::new("beside");
+    beside("beside", false);
+}
+
+/// The same with the small codes packed, the cheapest chunk counts and the held nodes reused:
+/// the merge on its thread goes by the same switches as the head.
+#[test]
+fn the_head_goes_on_while_a_merge_runs_by_the_new_rules() {
+    beside("beside-switched", true);
+}
+
+fn beside(name: &str, switched: bool) {
+    let mut t = Setup::new(name);
     let dir = t.dir.join("work");
     let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    if switched {
+        f.pack_codes().unwrap();
+        f.take_cheapest_counts().unwrap();
+        f.reuse_held_nodes().unwrap();
+    }
     // The merge's first record waits, and a step next to not at all.
     f.pace = Pace::held();
     f.turn = Duration::from_millis(1);
@@ -654,6 +1239,81 @@ fn the_head_goes_on_while_a_merge_runs() {
     }
 }
 
+/// The storage side of a merge made on its thread is the slice of its blocks by the switches'
+/// rules, small codes and all: built here from the blocks' diffs, every record of it is sent
+/// (the sink refuses other bytes), where the old rules and no codes make others.
+#[test]
+fn a_merge_on_its_thread_goes_by_the_switches() {
+    let mut t = Setup::new("merge-rules");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    f.take_cheapest_counts().unwrap();
+    f.reuse_held_nodes().unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    let merge = 256;
+    // Contract 7 has another shape at the merge's end than at its start, block 128.
+    t.grow_toggling(merge - 3);
+    t.burst();
+    t.grow(merge, "");
+    t.grow_toggling(merge + 70);
+    for b in &mut t.chain.blocks {
+        let c = [
+            &[0xef, 1, 0],
+            &keccak256(b.header.number.to_be_bytes())[..20],
+        ]
+        .concat();
+        b.codes.push((keccak256(&c), c));
+    }
+    let mut diffs: BTreeMap<u64, Kept> = BTreeMap::new();
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+        let n = f.tip().0;
+        if n > S && !diffs.contains_key(&n) {
+            let b = &t.chain.blocks[(n - S - 1) as usize];
+            let kept = Kept {
+                storage: f_diff(&t, &b.header).clone(),
+                codes: small(&b.codes),
+            };
+            diffs.insert(n, kept);
+        }
+    }
+    assert_eq!((f.merging().unwrap().0, f.copy.block.0), (merge, merge));
+    let store = t.chain.tries.as_ref().unwrap().shared();
+    let blocks: Vec<(u64, &Kept)> = diffs.range(..=merge).map(|(n, k)| (*n, k)).collect();
+    let hash = t.chain.blocks[(merge - S - 1) as usize].header.hash;
+    let build = |name: &str, rules: Rules, codes: bool| {
+        let mut side = t.side(name);
+        if codes {
+            side.pack_from(S + 1).unwrap();
+        }
+        let mut out = Records(HashMap::new());
+        let end = store.view(&[]);
+        let put = &mut |id, rec| out.put(id, rec);
+        let m7 = side.slice(Cut::Mainnet, 7, merge, &hash, rules, &blocks, &end, put);
+        (m7.unwrap(), out.0)
+    };
+    let new = Rules::at(merge, Some(0), Some(0));
+    let want = build("want", new, true);
+    let others = [
+        build("search", Rules::at(merge, None, Some(0)), true),
+        build("reuse", Rules::at(merge, Some(0), None), true),
+        build("codes", new, false),
+    ];
+    drop(store);
+    f.pace = Pace::new(0);
+    while f.merging().is_some() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.stored[&(7, merge)].m7, Some(want.0));
+    let has = |r: &HashMap<B256, Vec<u8>>| r.iter().all(|(id, rec)| t.out.0.get(id) == Some(rec));
+    assert!(has(&want.1));
+    for (i, other) in others.iter().enumerate() {
+        assert!(other.1 != want.1, "the slices differ, {i}");
+    }
+}
+
 /// The diff of a head block, as the follower holds it.
 fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
     t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()
@@ -663,7 +1323,18 @@ fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff 
 /// goes on with storage: every new version can be read, slots and all.
 #[test]
 fn an_account_follower_takes_storage_over_from_a_backfill() {
-    let mut t = Setup::new("takeover");
+    take_over("takeover", false);
+}
+
+/// The same with the small codes packed from the first block on, by the backfill too, and a
+/// follower that takes the cheapest chunk counts and reuses held nodes besides.
+#[test]
+fn a_backfill_packs_small_codes_too() {
+    take_over("takeover-packed", true);
+}
+
+fn take_over(name: &str, pack: bool) {
+    let mut t = Setup::new(name);
     let dir = t.dir.join("work");
     let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
     t.grow(S + 170, "");
@@ -673,6 +1344,9 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
 
     // Without the storage of its blocks it does not start.
     let mut early = Follower::open(&dir, copy, Some(t.side("none")), &mut t.out).unwrap();
+    let e = early.pack_codes().unwrap_err();
+    assert!(format!("{e:#}").contains("are at block 64"), "{e:#}");
+    assert!(!t.dir.join("none/slices.json").exists(), "nothing noted");
     let e = early.step(&mut t.chain, &mut t.out).unwrap_err();
     assert!(
         format!("{e:#}").contains("the storage slices are at block 64"),
@@ -692,11 +1366,19 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
         "{e}"
     );
     let mut early = Follower::open(&dir, copy, Some(late), &mut t.out).unwrap();
+    // A refused switch is not noted there: that backfill may still go on.
+    let e = early.pack_codes().unwrap_err();
+    assert!(format!("{e:#}").contains("has no storage"), "{e:#}");
+    let state = std::fs::read_to_string(t.dir.join("late/slices.json")).unwrap();
+    assert!(!state.contains("codes_from"));
     let e = early.step(&mut t.chain, &mut t.out).unwrap_err();
     assert!(format!("{e:#}").contains("has no storage"), "{e:#}");
     let copy = early.copy;
 
     let mut side = t.side("slices");
+    if pack {
+        side.pack_from(S + 1).unwrap();
+    }
     let other = store(&t.dir.join("b.redb"), &t.chain.base);
     // In two runs, the second to a later block.
     t.backfill(&other, &mut side, S + 63);
@@ -711,12 +1393,122 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     assert!(side.missing(S + 90).is_some());
     t.chain.tries = Some(Tries::with_slices(other).unwrap());
     let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    if pack {
+        // All format changes at once.
+        f.take_cheapest_counts().unwrap();
+        f.reuse_held_nodes().unwrap();
+    }
     t.grow(S + 200, "");
     t.run(&mut f);
     // The head blocks it had published keep their versions, without storage.
     for n in [171, 180, 200] {
         t.check(S + n);
     }
+    let state = std::fs::read_to_string(t.dir.join("slices/slices.json")).unwrap();
+    assert_eq!(state.contains("codes_from"), pack);
+    // Slices with a mark this build does not know are not gone on from.
+    let path = t.dir.join("other");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("slices.json"),
+        state.replacen('{', "{\"format\":1,", 1),
+    )
+    .unwrap();
+    let e = StorageSlices::open(&path, CHAIN, S).err().expect("refused");
+    assert!(format!("{e:#}").contains("format"), "{e:#}");
+}
+
+/// The block after a backfill's last, whose slices a stop may have cut, is sent by a follower
+/// as the backfill sends it, though the two search the chunk counts differently. After that no
+/// backfill goes on in the directory.
+#[test]
+fn a_follower_sends_the_block_a_backfill_may_have_begun_as_the_backfill_does() {
+    // The database a block before it: the follower sends it as a head block.
+    hand_over_at("begun", S + 64, false);
+}
+
+/// As before, the stop between the database's commit of the block and its slices: the follower
+/// sends it as a final block.
+#[test]
+fn a_follower_sends_the_final_block_a_backfill_may_have_begun_as_the_backfill_does() {
+    hand_over_at("committed", S + 56, true);
+}
+
+/// The same at a block that ends a slice above the head levels, where such a stop is likeliest:
+/// the follower makes it on the merge's own thread.
+#[test]
+fn a_follower_sends_the_merge_a_backfill_may_have_begun_as_the_backfill_does() {
+    hand_over_at("committed-merge", 256, true);
+}
+
+fn hand_over_at(name: &str, n: u64, committed: bool) {
+    let mut t = Setup::new(name);
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    let at = if committed { n } else { n - 1 };
+    t.grow(n - 3, "");
+    t.burst();
+    t.grow(at + 70, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, at);
+    let copy = f.copy;
+
+    // A backfill to `to`, left after the slices of block `end`.
+    let run = |t: &mut Setup, name: &str, cheapest: bool, to: u64, end: u64| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        if cheapest {
+            side.take_cheapest_counts().unwrap();
+        }
+        let kept = std::mem::take(&mut t.out);
+        t.backfill_until(&db, &mut side, to, end);
+        (db, side, std::mem::replace(&mut t.out, kept).0)
+    };
+    let (_, _, first_fit) = run(&mut t, "first", false, n, n);
+    let (_, _, begun) = run(&mut t, "cheapest", true, n, n);
+    let (db, mut side, records) = run(&mut t, "slices", true, at, n - 1);
+    // In the slices of block `n` itself, not only in those the backfill wrote before it.
+    assert!(
+        begun
+            .iter()
+            .any(|(id, rec)| !records.contains_key(id)
+                && first_fit.get(id).is_some_and(|r| r != rec)),
+        "the searches differ here"
+    );
+    for (id, rec) in records {
+        t.out.put(id, rec).unwrap();
+    }
+    if committed {
+        let b = &t.chain.blocks[(n - S - 1) as usize];
+        let block = Fetched {
+            number: n,
+            hash: b.header.hash,
+            parent: b.header.parent,
+            changes: b.storage.clone(),
+            codes: b.codes.clone(),
+        };
+        let mut hook = Slices::start(&db, &mut side, (CHAIN, S), n, &mut t.out).unwrap();
+        let mut layer = db.view(&[]).apply(&block.changes).unwrap();
+        hook.before(&db.view(&[]), &mut layer, &block).unwrap();
+        db.commit_block(&layer, n, block.hash).unwrap();
+    }
+    assert_eq!(side.merged().0, n - 1);
+    t.chain.tries = Some(Tries::with_slices(db).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    t.grow(at + 75, "");
+    t.run(&mut f);
+    assert!(f.copy.block.0 > n);
+    for (id, rec) in &begun {
+        assert_eq!(t.out.0.get(id), Some(rec), "record {id}");
+    }
+    t.check(at + 75);
+
+    drop(f.storage);
+    let mut side = t.side("slices");
+    let db = t.chain.tries.as_ref().unwrap().store();
+    let e = Slices::start(db, &mut side, (CHAIN, S), at + 9, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("a state1-follow may have published"), "{e}");
 }
 
 /// A follower far behind the chain when a merge begins adds no block beside it, though it
@@ -989,6 +1781,35 @@ fn one_process_at_a_time_works_in_the_slices() {
     assert!(e.to_string().contains("slices.lock"), "{e:#}");
     drop(first);
     t.side("slices");
+}
+
+/// A build refuses a directory whose state names what it does not know, and writes nothing.
+#[test]
+fn a_state_with_an_unknown_field_is_refused() {
+    let mut t = Setup::new("unknown");
+    let (dir, work) = (t.dir.join("slices"), t.dir.join("work"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let side =
+        format!(r#"{{"chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[],"later":1}}"#);
+    std::fs::write(dir.join("slices.json"), &side).unwrap();
+    let e = StorageSlices::open(&dir, CHAIN, S).err().expect("refused");
+    assert!(format!("{e:#}").contains("unknown field `later`"), "{e:#}");
+    std::fs::write(dir.join("slices.json"), side.replace(r#","later":1"#, "")).unwrap();
+    StorageSlices::open(&dir, CHAIN, S).unwrap();
+
+    let state = super::follow::FollowState {
+        merged: S,
+        ..Default::default()
+    };
+    let known = serde_json::to_string(&state).unwrap();
+    let file = work.join("follow.json");
+    std::fs::write(&file, known.replacen('{', r#"{"later":1,"#, 1)).unwrap();
+    let e = Follower::open(&work, t.copy(), None, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("unknown field `later`"), "{e}");
+    std::fs::write(&file, known).unwrap();
+    Follower::open(&work, t.copy(), None, &mut t.out).unwrap();
 }
 
 #[test]

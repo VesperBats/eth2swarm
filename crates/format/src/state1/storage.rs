@@ -16,7 +16,8 @@ use anyhow::{Result, bail, ensure};
 
 // The version record of kind 43 is the version codec's: it lives in `versions.rs`.
 pub use super::versions::{
-    KIND_STORAGE_VERSION, MAX_STORAGE_COVER, StorageVersion, decode_any_version, section7_bits,
+    KIND_CODES_VERSION, KIND_STORAGE_VERSION, MAX_STORAGE_COVER, StorageVersion,
+    decode_any_version, section7_bits,
 };
 
 pub const KIND_COMPANION: u8 = 38;
@@ -1988,6 +1989,7 @@ mod tests {
         let v = StorageVersion {
             version: cover(),
             m7: vec![7, 1 << 23],
+            codes_from: None,
         };
         let rec = v.encode().unwrap();
         assert_eq!(rec[4], KIND_STORAGE_VERSION);
@@ -1997,20 +1999,42 @@ mod tests {
         // An account reader takes either kind.
         assert_eq!(
             decode_any_version(&rec).unwrap(),
-            (cover(), Some(vec![7, 1 << 23]))
+            (cover(), Some(vec![7, 1 << 23]), None)
         );
         assert_eq!(
             decode_any_version(&cover().encode().unwrap()).unwrap(),
-            (cover(), None)
+            (cover(), None, None)
         );
         assert!(
             Version::decode(&rec).is_err(),
             "kind 35's decoder refuses 43"
         );
+        // Kind 49 has the first block of the small codes besides.
+        let from = v.version.cover[0].last;
+        let codes = StorageVersion {
+            codes_from: Some(from),
+            ..v.clone()
+        };
+        let other = codes.encode().unwrap();
+        assert_eq!((other[4], &other[13..]), (KIND_CODES_VERSION, &rec[5..]));
+        assert_eq!(other[5..13], from.to_be_bytes());
+        assert_eq!(StorageVersion::decode(&other).unwrap(), codes);
+        for bad in [v.version.generation_start, from + 1] {
+            let bad = StorageVersion {
+                codes_from: Some(bad),
+                ..v.clone()
+            };
+            assert!(bad.encode().is_err(), "{:?}", bad.codes_from);
+        }
+        assert_eq!(
+            decode_any_version(&other).unwrap(),
+            (cover(), Some(vec![7, 1 << 23]), Some(from))
+        );
         for m7 in [vec![0, 1], vec![1, (1 << 23) + 1], vec![1]] {
             let bad = StorageVersion {
                 version: cover(),
                 m7,
+                codes_from: None,
             };
             assert!(bad.encode().is_err(), "{:?}", bad.m7);
         }
@@ -2022,7 +2046,8 @@ mod tests {
         assert!(
             StorageVersion {
                 version: flat.clone(),
-                m7: vec![1, 2]
+                m7: vec![1, 2],
+                codes_from: None,
             }
             .encode()
             .is_err(),
@@ -2046,7 +2071,8 @@ mod tests {
         assert!(
             StorageVersion {
                 version: long(62),
-                m7: vec![1; 62]
+                m7: vec![1; 62],
+                codes_from: Some(62),
             }
             .encode()
             .is_ok()
@@ -2054,7 +2080,8 @@ mod tests {
         assert!(
             StorageVersion {
                 version: long(63),
-                m7: vec![1; 63]
+                m7: vec![1; 63],
+                codes_from: None,
             }
             .encode()
             .is_err()
