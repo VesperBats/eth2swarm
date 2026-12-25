@@ -57,7 +57,8 @@ pub const HEAD_LEVELS: u8 = 6;
 
 /// The most blocks held above the copy while a merge runs: no block is finalized then, and
 /// each block held takes memory (a few MB on mainnet), each 64 of them an entry of a
-/// version's cover. The head waits for the merge there, about seven hours of blocks on.
+/// version's cover. The head waits for the merge there, about seven hours of blocks on; so does
+/// one further behind the chain, which would only get there sooner.
 pub const MAX_ABOVE: u64 = 2048;
 
 /// How long one step sends a merge's records before it looks for a new block.
@@ -245,6 +246,8 @@ pub struct Follower<C: WorkCopy> {
     pub pace: Pace,
     /// How long one step sends them before it looks for a new block.
     pub(super) turn: Duration,
+    /// [`MAX_ABOVE`], but in the tests.
+    pub(super) max_above: u64,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
     /// Whether more blocks may wait: the last step added or dropped one, or there was none.
@@ -300,6 +303,7 @@ impl<C: WorkCopy> Follower<C> {
             merging: None,
             pace: Pace::new(0),
             turn: MERGE_TURN,
+            max_above: MAX_ABOVE,
             finalized_last: false,
             more_blocks: true,
         };
@@ -403,17 +407,22 @@ impl<C: WorkCopy> Follower<C> {
         Some((m.last, m.sent, m.started.elapsed()))
     }
 
-    /// Whether the head waits for the merge under way: at [`MAX_ABOVE`], or where a new version
-    /// could not name its slices. That is so when the merge's account side was stored without
+    /// Whether the head waits for the merge under way: where the chain's (`head`) is more than
+    /// [`MAX_ABOVE`] blocks above the copy, or where a new version could not name its slices.
+    /// That is so when its cover is full, when the merge's account side was stored without
     /// the storage side (a stop between the two, by a build before issue 144), and when this
     /// follower took storage over and the slices the merge replaces have none.
-    fn waits_for_merge(&self) -> bool {
+    fn waits_for_merge(&self, head: u64) -> bool {
         let Some(m) = &self.merging else {
             return false;
         };
+        let stored = self.state.stored.keys().copied().collect();
+        let full = cover(self.copy.base(), self.tip().0, &stored)
+            .is_some_and(|c| c.len() >= versions::max_cover(self.storage.is_some()));
         let bare = |((_, last), s): (&(u8, u64), &StoredSlice)| *last <= m.last && s.m7.is_none();
         !m.accounts
-            || self.head.len() as u64 >= MAX_ABOVE
+            || head > m.last + self.max_above
+            || full
             || (self.storage.is_some() && self.state.stored.iter().any(bare))
     }
 
@@ -427,7 +436,10 @@ impl<C: WorkCopy> Follower<C> {
         if self.merging.is_none() {
             self.merge(src, out)?;
         }
-        let waits = self.waits_for_merge();
+        let waits = self.merging.is_some() && {
+            let head = src.head()?;
+            self.waits_for_merge(head)
+        };
         if let Some(m) = &mut self.merging {
             // A short turn while blocks wait to be added, and no pace while none can be.
             let turn = if self.more_blocks && !waits {

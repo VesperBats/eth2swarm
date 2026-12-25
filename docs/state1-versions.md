@@ -220,10 +220,15 @@ resumes from its work directory.
   large one takes an hour or more. The state at its last block is what the working copy and
   the storage database hold, so no block is finalized until it is done: the finalized block
   stands still while the head goes on, one more level-6 slice in the cover for every 64
-  blocks. The head waits for the merge 2,048 blocks above the copy (about 7 hours), and
-  after a start that takes storage over in the middle of a merge. The records go out through the follower's one writer, `--merge-rate` a second (100 by default;
+  blocks. The head waits for the merge while the chain's is more than 2,048 blocks
+  above the copy (about 7 hours; a longer catch-up so holds no more blocks than before),
+  while its cover is full, and after a start that takes storage over in the middle of a
+  merge. The records go out through the follower's one writer, `--merge-rate` a second (100 by default;
   0: as fast as they are made), so that a block's own records do not wait behind them on
-  their way to the node: with an export, below what its uploader sends. The version that
+  their way to the node: with an export, below what its uploader sends (on devcon1 about
+  330 a second: 9,268 records in some 28 s over four short rounds on 2026-12-25, timed to
+  the second, and not yet timed under a merge; the nuc's node took 108, beside full state too
+  little for the default, so there it must be lower). The version that
   names the merged slice comes after all its records. While the head waits, they go out as
   fast as they are made. The blocks that became final meanwhile
   are then finalized in turn with new head blocks. A stop loses the merge under way, which

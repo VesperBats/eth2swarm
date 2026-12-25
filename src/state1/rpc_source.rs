@@ -388,7 +388,10 @@ mod tests {
             let h = source.header(base + i).unwrap();
             source.changes(&h).unwrap();
             if i % 50 == 0 {
-                eprintln!("{i} blocks above: {:?} a block", at.elapsed() / 50);
+                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let rss = status.lines().find(|l| l.starts_with("VmRSS"));
+                let took = at.elapsed() / 50;
+                eprintln!("{i} blocks above: {took:?} a block, {}", rss.unwrap_or(""));
                 at = std::time::Instant::now();
             }
         }

@@ -610,25 +610,33 @@ fn the_head_goes_on_while_a_merge_runs() {
     to_tip(&mut t, &mut f);
     assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
 
+    // The chain's head too far above the copy: the head waits, so the merge goes out at once.
+    f.max_above = 141;
+    t.grow(merge + 141, "fork");
+    to_tip(&mut t, &mut f);
+    assert_eq!(f.tip().0, merge + 141);
+    t.grow(merge + 142, "fork");
+
     // The merge let go: it ends, and the blocks final by now are finalized one by one while
     // new blocks still come first.
-    f.pace = Pace::new(0);
     while f.merging().is_some() {
+        assert_eq!(f.tip().0, merge + 141);
         f.step(&mut t.chain, &mut t.out).unwrap();
     }
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 141));
     assert_eq!(f.state.merged, merge);
     assert!(f.state.stored[&(7, merge)].m7.is_some());
     for i in 1..=10 {
-        t.grow(merge + 140 + i, "fork");
+        t.grow(merge + 141 + i, "fork");
         for _ in 0..2 {
             assert!(f.step(&mut t.chain, &mut t.out).unwrap());
         }
-        assert_eq!(f.tip().0, merge + 140 + i);
+        assert_eq!(f.tip().0, merge + 141 + i);
         assert_eq!(f.copy.block.0, merge + i);
     }
     t.run(&mut f);
-    assert_eq!((f.copy.block.0, f.tip().0), (merge + 80, merge + 150));
-    for n in [merge, merge + 64, merge + 100, merge + 141, merge + 150] {
+    assert_eq!((f.copy.block.0, f.tip().0), (merge + 81, merge + 151));
+    for n in [merge, merge + 64, merge + 100, merge + 141, merge + 151] {
         t.check(n);
     }
 }

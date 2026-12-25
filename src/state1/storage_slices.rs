@@ -111,6 +111,14 @@ impl StorageSlices {
         for n in low + 1..=state.merged {
             window.push_back((n, sd::read(&dir.join("diffs").join(n.to_string()))?));
         }
+        // A spool a stop left; none is written before this returns.
+        for e in std::fs::read_dir(dir)?.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("entries") && name.ends_with(".tmp") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
         let s = Self {
             dir: dir.to_path_buf(),
             state,
