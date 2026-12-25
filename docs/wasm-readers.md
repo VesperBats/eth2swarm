@@ -131,6 +131,7 @@ the cache, with a header read this session, is as good as one just read, or thro
 | `tip(hash)` | a `Header` with `by: 'tip'` | the tip record of the block of `hash` (`blocks1.md`, *`TipRecord`*), refused unless its header hashes to `hash`. Verified only as far as `hash` is: take it from `lc1.head()` or a verified child's `parentHash` |
 | `tips(top, count, stopAt)` | `{ headers, reaches }` | up to `count` blocks from `top` (`{ blockNumber, blockHash }` of `lc1.head()`) down by parent hash, newest first, stopping above `stopAt` (`{ number, hash }` of `F`); a block with no tip record is taken from its `hdr:<n>` when that is the block of the hash. `reaches`: the walk met `stopAt`'s hash, the only thing that shows the blocks are the head's chain. The reads are a chain (each hash comes from the record above): about 80 to 95 one after the other from the head to `F` |
 | `receipts(header, body)` | `Receipts` | `body.file` checked against the header again, then the receipts file, its blooms rebuilt, checked against `receiptsRoot` and `logsBloom`; `gasUsed`, `effectiveGasPrice` and `contractAddress` derived with the body |
+| `transactionAt(header, index)` | `{ transaction, receipt }` | one transaction of the block by its position, a `Tx` and a `Receipt` as `body()` and `receipts()` give them: both files are read at once and checked whole, but only this transaction's sender is recovered |
 
 `Trusted`: `{ number, hash }` and the headers its walks verified, which a later walk against
 the same `Trusted` starts from; `trusted.summaries(roots)` hands it newer
@@ -255,7 +256,8 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   summaries → the window's last block, or stale), `blocks1_body` (header RLP, body file →
   `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file,
   receipts file → `Receipt[]`, both files checked against the header; the class adds
-  `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
+  `file`, a copy), `blocks1_tx` (header RLP, body file, receipts file, position → that
+  transaction and its receipt, both files checked as above). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
   `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
   `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:

@@ -93,7 +93,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   first, the newest open. The head and the home page read the newest; a block of an older,
   ended segment is read through that segment's end record (found once per reader); a hash
   is looked up in the newest tx1 first, a candidate below the live blocks1 verified through
-  the older one; an address's history runs from the newest addr1 into the older ones.
+  the older one; an address's history runs from the newest addr1 into the older ones. What
+  the pages do while an older segment is still being uploaded: *Older segments*, below.
 - **Head blocks** (*Head blocks* there): with `owners.head`, the home page shows the newest
   optimistic update the light client verifies and the blocks from it down by parent hash,
   every slot while visible, marked not finalized with the signers; a head block has a
@@ -297,6 +298,24 @@ node moved to as well. A node chosen in the settings or accepted from a link is 
 `GET /health`, asked from the main thread, where Chrome shows its Local Network Access
 prompt.
 
+## Older segments
+
+How `Chain` reads the segments below the newest one, for the explorer's pages and for the
+RPC subset alike, while their upload is not finished or the node has only a part of them:
+
+- **An older blocks1 segment without an end record** is read under the newest segment's
+  trusted block: a closed period verifies through its period record and the summaries, as
+  always. That block is taken again when the light client enters a new period.
+- **An older addr1 segment that the node did not return** ends the history there:
+  `addressEntries` names its blocks in `unread`, and the address page says so. It may be on
+  another node, or come with another try.
+- **An older index that covers a part of its segment** is used as far as it goes.
+  `addressEntries` names in `gaps` the blocks among the segments that no index covers, and
+  the address page names them too. Whether it covers more by now is asked once per
+  light-client epoch, beside the reads and not in front of them.
+- **`historyReach()`** asks the node how far each segment goes, as a hint for the page: an
+  older index's `last` is the newest block it covers. The reads after it go by what it found.
+
 ## The RPC subset
 
 An app that speaks Ethereum's JSON-RPC (a wallet) can run this worker in an RPC's place:
@@ -308,7 +327,8 @@ Nothing in it asks an RPC node.
   `finalized` and `safe` here and what `eth_blockNumber` gives: a nonce, an owner list and a
   balance read together are of one state. It is the base's age old, so an app must show the
   block and must not sign or send on it unawares. Another block's state, `pending` and
-  `earliest` are errors. It needs a whole base (`Chain.wholeBase`).
+  `earliest` are errors. It needs a whole base (`Chain.wholeBase`); blocks and logs whose
+  blocks are named by number, and transactions, need none.
 - **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
   `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
   only), `eth_getTransactionByHash` (without the
@@ -332,12 +352,8 @@ Nothing in it asks an RPC node.
   and `txAt({number, index})` gives the transaction at one of them (`index` is the entry's `slot` less
   one) with its receipt. Its block's files are read at once and checked whole, but only that
   transaction's sender is recovered, which is most of the cost of a body.
-- **Older segments while they are uploaded.** An older blocks1 segment without an end record is
-  read under the newest segment's trusted block: a closed period verifies through its period
-  record and the summaries, as always. An older addr1 segment that a node does not have ends
-  the history there. `historyReach()` tells what is there, as a hint for the page:
-  an older index's `last` is the newest block it covers. `addressEntries` names in `gaps` the
-  blocks among those segments that no index covers: a page of a history must say so.
+- **Older segments while they are uploaded** (*Older segments*, above). A page of a history
+  must say what `gaps` and `unread` of `addressEntries` name.
 - **Logs** are found through addr1 (`EMITTER`) and taken from verified receipts. A log cannot
   be forged, but one would be missing if addr1 left its block out: that no block is left out
   is its publisher's word, not proved.

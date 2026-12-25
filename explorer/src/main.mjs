@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, noAppearance } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -1636,7 +1636,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
     h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {
-    out.push(h('p', {}, a.entries.length ? 'No transaction or log on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
+    out.push(h('p', {}, noAppearance(a, r.before)));
   } else {
     // Step 2 of the plan: the index's claims at once; step 3: checked against their
     // blocks in the background, in page order as each scrolls into view, at most 4
@@ -1660,7 +1660,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
   const last = a.entries.at(-1);
   if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
   if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, a.gaps.length ? `No index covers ${a.gaps.map((g) => `blocks ${count(g.first)} to ${count(g.last)}`).join(', ')}: what is there is missing above. ` : '', gapsLink()));
+  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, indexNote(a), gapsLink()));
   return out;
 }
 

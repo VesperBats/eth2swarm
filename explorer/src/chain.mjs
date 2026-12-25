@@ -177,7 +177,7 @@ export class Chain {
     if (head.uses === 0) head.trusted.drop();
   }
 
-  // The ended segments' heads (`#useSegment`) go with their readers.
+  // The older segments' heads (`#useSegment`) go with their readers.
   #retireSegments() {
     for (const seg of this.segs?.blocks1 ?? []) seg.head?.then((h) => this.#retire(h), () => {});
   }
@@ -197,18 +197,13 @@ export class Chain {
     return s0.first ?? (await s0.reader.origin()).firstBlock;
   }
 
-  // Runs `fn(head)` with an ended segment's head held: its end record's last block, verified
+  // Runs `fn(head)` with an older segment's head held: its end record's last block, verified
   // through its period record and the summaries (blocks1.mjs, `_ended`), found once for the
-  // reader's life, as an ended head can never change.
+  // reader's life, as an ended head can never change; or, while it has no end record, the
+  // newest segment's trusted block (`_under`), which only says which periods are closed and
+  // so is taken again once another may be (`#outdated`).
   async #useSegment(seg, fn) {
-    if (!seg.head) {
-      const p = this.#endedHead(seg);
-      seg.head = p;
-      p.catch(() => {
-        if (seg.head === p) seg.head = null;
-      });
-    }
-    const head = await seg.head;
+    const head = await this.#segmentHead(seg);
     head.uses++;
     try {
       return await fn(head);
@@ -218,17 +213,69 @@ export class Chain {
     }
   }
 
+  async #segmentHead(seg) {
+    const keep = (p) => {
+      seg.head = p;
+      p.catch(() => {
+        if (seg.head === p) seg.head = null;
+      });
+      return p;
+    };
+    const held = seg.head;
+    if (!held) return keep(this.#endedHead(seg));
+    const head = await held;
+    if (head.ended) return head;
+    const lc = await this.trust.refresh(this.now());
+    if (seg.head !== held) return seg.head ?? this.#segmentHead(seg); // another read was first
+    if (!this.#outdated(head, lc) || head.until > this.now()) return head;
+    return keep(this.#endedHead(seg).then(
+      (next) => {
+        this.#retire(head);
+        return next;
+      },
+      (e) => {
+        if (e?.name === 'VerifyError') {
+          this.#retire(head);
+          throw e;
+        }
+        // Not to be had now: what the held one verifies still holds. Asked again after that.
+        head.until = this.now() + 60;
+        return head;
+      },
+    ));
+  }
+
+  // Whether the light client may have closed a period since `head`, an older segment's with
+  // no end record, was made. `closed` null: made under a trusted block behind the light
+  // client, whose period is not known here, so asked each epoch.
+  #outdated(head, lc) {
+    return head.closed === null ? head.epoch !== lc.epoch : head.closed < this.#period(lc);
+  }
+
+  #period(lc) {
+    return Math.floor(lc.state.finalizedSlot / this.e2s.chain(this.config.chain).slotsPerPeriod);
+  }
+
   async #endedHead(seg) {
     const lc = await this.trust.refresh(this.now());
-    const spec = this.e2s.chain(this.config.chain);
-    const q = Math.floor(lc.state.finalizedSlot / spec.slotsPerPeriod);
+    const q = this.#period(lc);
+    let ended = true;
+    let { epoch } = lc;
+    let closed = null;
     const trustedBy = async (summaries) => {
       try {
         return await seg.reader._ended(summaries, q);
       } catch (e) {
         if (!e?.noEnd || seg.first === null) throw e;
         // Still being uploaded: its closed periods verify without the end record.
-        return this.#use(({ head }) => (head.reader === seg.reader ? Promise.reject(e) : seg.reader._under(head.reader, head.trusted, summaries, seg.first)));
+        return this.#use(async ({ lc: now, head }) => {
+          if (head.reader === seg.reader) throw e;
+          ended = false;
+          epoch = now.epoch;
+          // An ended newest segment's trusted block stays, and every older period is closed.
+          closed = head.ended ? Infinity : head.behind ? null : this.#period(now);
+          return seg.reader._under(head.reader, head.trusted, summaries, seg.first);
+        });
       }
     };
     let trusted;
@@ -238,7 +285,7 @@ export class Chain {
       if (e?.name !== 'StaleSummaries') throw e;
       trusted = await trustedBy(await this.#refreshSummaries());
     }
-    return { epoch: lc.epoch, trusted, reader: seg.reader, behind: true, ended: true, uses: 0, retired: false };
+    return { epoch, closed, until: 0, trusted, reader: seg.reader, behind: true, ended, uses: 0, retired: false };
   }
 
   // Runs `fn({lc, head})` with the head held, so it is not dropped under the read: the use
@@ -671,6 +718,7 @@ export class Chain {
       accessList: tx.accessList ?? null,
       effectiveGasPrice: receipt.effectiveGasPrice,
       contractAddress: this.#addr(receipt.contractAddress),
+      chainId: tx.chainId ?? null, // null: a legacy one signed for no chain
       logs: receipt.logs.map((l) => ({ index: l.index, address: this.#addr(l.address), topics: l.topics, data: l.data })),
       authorizations: tx.authorizations?.map((a) => ({ ...a, address: this.#addr(a.address), authority: this.#addr(a.authority) })) ?? null,
     };
@@ -815,27 +863,43 @@ export class Chain {
   // trusted block of an ended window and after Gloas, else the light client's finalized
   // block, once per epoch; for an older segment, its last block, once for the reader's life if
   // its index covers it all, else (one still being uploaded) once per epoch too, or a
-  // minute after a read that failed.
+  // minute after a read that failed, but off the reads' path: that search is long while
+  // nothing new is there, and the head held meanwhile still holds.
   async #indexHead(seg, lc, b) {
     const list = this.segs.tx1.includes(seg) ? this.segs.tx1 : this.segs.addr1;
     const newest = seg === list.at(-1);
     // The light client's epoch for an older one: an ended window's head keeps its own.
     const { epoch } = newest ? b : lc;
-    if (seg.index && ((!newest && !(seg.index.head.lastBlock < seg.last)) || seg.index.epoch === epoch || seg.index.until > this.now())) return seg.index.head;
+    if (seg.index && ((!newest && !(seg.index.head.lastBlock < seg.last)) || seg.index.epoch === epoch)) return seg.index.head;
     const F = lc.state.blockNumber;
     const n = !newest && seg.last !== null ? seg.last : b.ended || F === null ? b.trusted.number : F;
     const { reader } = seg;
-    let head;
-    try {
-      head = await reader.head(n);
-    } catch (e) {
-      // An older one's head read before still holds: only a newer one is not there to be had.
-      if (newest || !seg.index || e?.name === 'VerifyError') throw e;
-      seg.index = { ...seg.index, until: this.now() + 60 }; // asked again after that
-      return seg.index.head;
+    if (!newest && seg.index) {
+      const held = seg.index;
+      if (!held.reading && !(held.until > this.now())) {
+        held.reading = true;
+        reader.head(n).then(
+          (head) => this.#keepIndex(seg, epoch, head),
+          (e) => {
+            held.reading = false;
+            held.until = this.now() + 60; // asked again after that
+            // A bad record: the next read asks itself, and says so.
+            if (e?.name === 'VerifyError' && seg.index === held) seg.index = null;
+          },
+        );
+      }
+      return held.head;
     }
-    seg.index = { epoch, head };
+    const head = await reader.head(n);
+    if (newest) seg.index = { epoch, head };
+    else this.#keepIndex(seg, epoch, head);
     return head;
+  }
+
+  // Keeps an older segment's index head, unless one that covers more was kept meanwhile.
+  #keepIndex(seg, epoch, head) {
+    if (!(seg.index?.head.lastBlock > head.lastBlock)) seg.index = { epoch, head };
+    else seg.index = { epoch, head: seg.index.head };
   }
 
   /**
@@ -843,11 +907,13 @@ export class Chain {
    * appearances, newest first, as addr1's claims, at once. Each is marked against what
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
-   * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, blocksFirst,
-   * trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, unread,
+   * blocksFirst, trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
    * `{first, last}`, on this page that no index covers: at an end of a segment
-   * whose index does not hold all of it, or between two segments.
+   * whose index does not hold all of it, or between two segments. `unread` the blocks,
+   * `{first, last}`, of the older segments whose index the node did not return, or null: the
+   * history goes on there, but not in this answer, and another try or node may have it.
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -860,7 +926,7 @@ export class Chain {
       let indexRoles = null; // the roles every segment read detects
       let indexLast = null; // the newest block of the newest segment read
       const gaps = [];
-      let cut = false; // an older segment that this node does not have
+      let unread = null; // from the older segment on that this node did not return
       for (let i = 0; i < segs.length && found.length < limit; i++) {
         const seg = segs[i];
         // A page that starts below this segment: none of its entries.
@@ -874,7 +940,7 @@ export class Chain {
         } catch (e) {
           // An older segment another node may have: the history ends above it here.
           if (i === 0 || e?.name !== 'Missing') throw e;
-          cut = true;
+          unread = { first: this.segs.addr1[0].first, last: seg.last };
           indexFirst ??= segs[i - 1].first;
           break;
         }
@@ -904,7 +970,7 @@ export class Chain {
         else if (found.length >= limit && i < segs.length - 1) more = true;
         if (r.more) break;
       }
-      if (!cut) indexFirst = this.segs.addr1[0].first ?? indexFirst;
+      if (!unread) indexFirst = this.segs.addr1[0].first ?? indexFirst;
       else more = false;
       const firstBlock = await this.#firstBlock();
       const top = b.trusted.number;
@@ -921,6 +987,7 @@ export class Chain {
         indexRoles,
         indexLast,
         gaps: joinGaps(gaps).filter((g) => (!before || g.first < before.block) && !(more && found.length && g.last < found.at(-1).block)),
+        unread,
         blocksFirst: firstBlock,
         trustedNumber: top,
       };
@@ -1303,7 +1370,7 @@ export class Chain {
    */
   async txAt({ number, index }) {
     const kept = this.blocks.get(number);
-    if (kept?.receipts) {
+    if (kept?.receipts && Number.isInteger(index)) {
       const tx = kept.body.transactions[index];
       if (tx) return { tx: this.#txOut(tx, kept.receipts[index]), header: this.#headerOut(kept.header) };
     }
@@ -1324,7 +1391,6 @@ export class Chain {
    */
   historyReach({ fresh = false } = {}) {
     if (this.reach?.until > this.now() && !(fresh && this.reach.until < Infinity)) return this.reach.found;
-    if (fresh) for (const seg of this.segs.addr1) if (seg.index) seg.index.until = 0;
     const reach = { until: Infinity, found: this.#historyReach() };
     this.reach = reach;
     reach.found.then(() => { reach.until = this.now() + 60; }, () => { reach.until = 0; });
@@ -1355,7 +1421,11 @@ export class Chain {
       const out = [];
       for (const seg of [...this.segs.addr1].reverse()) {
         try {
-          const h = seg.last === null ? await this.#indexHead(seg, lc, head) : await probe(this.readers.Addr1, seg).head(seg.last).catch((e) => {
+          // What the node has now is what the reads go by from here on, too.
+          const h = seg.last === null ? await this.#indexHead(seg, lc, head) : await probe(this.readers.Addr1, seg).head(seg.last).then((found) => {
+            this.#keepIndex(seg, lc.epoch, found);
+            return found;
+          }, (e) => {
             if (e?.name === 'Missing') throw e;
             // No answer, or a bad one: the head verified before, held or in the cache.
             return seg.index?.head ?? this.#indexHead(seg, lc, head).catch(() => { throw e; });
@@ -1418,7 +1488,10 @@ export class Chain {
     const worker = async () => {
       while (next < todo.length) {
         const n = todo[next++];
-        const b = await this.#block(n);
+        const b = await this.#block(n).catch((e) => {
+          next = todo.length; // the answer has failed: the others read no further block
+          throw e;
+        });
         const { receipts } = b.receiptsAnswer;
         found.set(n, receipts.flatMap((r, i) => r.logs
           .filter((l) => l.address.toLowerCase() === a)

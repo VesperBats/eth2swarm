@@ -200,6 +200,11 @@ test('state that is not there is an error, never zero', async () => {
     for (const [m, ...p] of [['eth_blockNumber'], ['eth_getBalance', known], ['eth_call', { to: done.to, data: done.data }], ['eth_getLogs', { address: CONTRACT }]]) {
       assert.equal(await code(without, m, ...p), CODE.unavailable, m);
     }
+    // Blocks named by their number need no state; a tag does.
+    assert.equal(await code(without, 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.unavailable);
+    assert.equal(await code(without, 'eth_getBlockByNumber', 'latest', false), CODE.unavailable);
+    assert.equal((await ask(without, 'eth_getBlockByNumber', '0x50', false)).result.number, '0x50');
+    assert.deepEqual(await ask(without, 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c', toBlock: '0x50' }), { result: [] });
   }
 });
 
@@ -274,6 +279,8 @@ test('a blob transaction and one with authorizations keep what makes them so', a
   const blob = await get({ type: 3, maxFeePerBlobGas: 5n, blobVersionedHashes: [hash(1)] });
   assert.deepEqual([blob.maxFeePerBlobGas, blob.blobVersionedHashes, 'authorizationList' in blob], ['0x5', [hash(1)], false]);
   const set = await get({ type: 4, authorizations: [{ chainId: 1n, address: addr(3), nonce: 2n, authority: null }] });
+  assert.deepEqual([blob.chainId, 'chainId' in blob], [undefined, false], 'signed for no chain');
+  assert.equal((await get({ type: 0, chainId: 5n })).chainId, '0x5', 'its own');
   assert.deepEqual([set.authorizationList, 'blobVersionedHashes' in set], [[{ chainId: '0x1', address: addr(3), nonce: '0x2', authority: null }], false]);
 });
 

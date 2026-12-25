@@ -97,10 +97,13 @@ function ofBlock(named, r) {
   return r;
 }
 
-/** A block tag as a number, for blocks and logs: `latest` is `base`, the state's block. */
-function blockNumber(base, tag) {
+/**
+ * A block tag as a number, for blocks and logs: `latest` is the state's block, which `base()`
+ * gives. It is asked for only then, so that a block named by its number needs no state.
+ */
+async function blockNumber(base, tag) {
   if (tag === 'pending') throw new RpcError(CODE.unavailable, "no 'pending' block");
-  if (tag === undefined || tag === null || BASE_TAGS.has(tag)) return base.block;
+  if (tag === undefined || tag === null || BASE_TAGS.has(tag)) return whole(await base()).block;
   if (tag === 'earliest') return 0;
   const n = quantity(tag, 'the block');
   if (n > BigInt(Number.MAX_SAFE_INTEGER)) throw invalid('the block number is too large');
@@ -186,7 +189,7 @@ function blockOut({ header: h, hashes }) {
 
 // The signatures are left out, an authorization's too: the readers verify them and hand out
 // the sender (and each `authority`).
-function txOut({ tx, header }, chainId) {
+function txOut({ tx, header }) {
   return {
     hash: tx.hash,
     type: hex(tx.type),
@@ -205,7 +208,8 @@ function txOut({ tx, header }, chainId) {
     ...(tx.blobVersionedHashes ? { maxFeePerBlobGas: hexOrNull(tx.maxFeePerBlobGas), blobVersionedHashes: tx.blobVersionedHashes } : {}),
     ...(tx.authorizations ? { authorizationList: tx.authorizations.map((a) => ({ chainId: hex(a.chainId), address: low(a.address), nonce: hex(a.nonce), authority: low(a.authority) })) } : {}),
     input: tx.input,
-    chainId: hex(chainId),
+    // None for a legacy transaction signed for no chain, as nodes answer.
+    ...(tx.chainId == null ? {} : { chainId: hex(tx.chainId) }),
   };
 }
 
@@ -312,10 +316,10 @@ export class Rpc {
 
     eth_getBlockByNumber: async (chain, [tag, full]) => {
       if (full) throw invalid('blocks with whole transactions are not supported');
-      return blockOut(await chain.headerOf(blockNumber(whole(await chain.baseBlock()), tag)));
+      return blockOut(await chain.headerOf(await blockNumber(() => chain.baseBlock(), tag)));
     },
 
-    eth_getTransactionByHash: async (chain, [h]) => txOut(await this.#tx(chain, h), chain.config.chain),
+    eth_getTransactionByHash: async (chain, [h]) => txOut(await this.#tx(chain, h)),
 
     eth_getTransactionReceipt: async (chain, [h]) => receiptOut(await this.#tx(chain, h)),
 
@@ -326,9 +330,11 @@ export class Rpc {
       if (typeof of !== 'string') throw invalid('logs are read for one contract address: a filter without one is not supported');
       const a = address(of);
       const topics = topicFilter(filter.topics);
-      const base = whole(await chain.baseBlock());
-      const from = blockNumber(base, filter.fromBlock);
-      const to = blockNumber(base, filter.toBlock);
+      // Read once for both ends, so that they are of one state.
+      let read = null;
+      const base = () => (read ??= chain.baseBlock());
+      const from = await blockNumber(base, filter.fromBlock);
+      const to = await blockNumber(base, filter.toBlock);
       if (from > to) throw invalid(`fromBlock ${from} is after toBlock ${to}`);
       // Blocks after the state's are read when they are named: `latest` is the state's.
       const found = await chain.logs({ address: a, from, to });
