@@ -2571,3 +2571,97 @@ test('a user checkpoint: which failures are its own', () => {
   assert.ok(anchorRefused(err('Missing', 'lc1 bootstrap:1928 is not there')));
   assert.ok(!anchorBroken(err('Missing', 'lc1 bootstrap:1928 is not there')));
 });
+
+test('newestState and stateAt: all state of an app at one newer version, or an error, never the base\'s', async () => {
+  const { Rpc } = await import('../src/rpc.mjs');
+  const log = [];
+  const r = readers({ log });
+  const [own, other] = [addr(0x51), addr(0x61)];
+  const SLOT = hash(3);
+  const contract = { nonce: 1n, balance: 5n, storageRoot: hash(5), codeHash: hash(6) };
+  let ready = { [own]: 99, [other]: 98 };
+  const fails = {};
+  const fail = (name, where) => Object.assign(new Error(`${where}: not there`), { name });
+  r.State1 = class {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    close() {}
+    async origin() { return { block: 90, blockHash: hash(90) }; }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    async ready(slot) { log.push(['ready', slot]); return ready[this.owner] ? { slot, block: ready[this.owner] } : null; }
+    #read(where, h, value) {
+      log.push([where, this.owner, h.number]);
+      if (fails[this.owner]) throw fail(fails[this.owner], where);
+      return { block: h.number, blockHash: h.hash, ...value };
+    }
+    async account(a, h) { return this.#read('account', h, { account: { ...contract, balance: 1n } }); }
+    async storage(a, slots, h) { return { block: h.number, account: contract, slots: new Map(slots.map((s) => [s, 7n])) }; }
+    async code(a, h) { return { block: h.number, account: contract, code: new Uint8Array([1]) }; }
+    async accountAt(a, h) { return this.#read('accountAt', h, { account: contract }); }
+    async codeAt(a, h) { return this.#read('codeAt', h, { account: contract, code: new Uint8Array([2]) }); }
+    async storageAt(a, slots, h) {
+      if (a === addr(9)) return this.#read('storageAt', h, { account: null });
+      if (slots.includes(SLOT) && h.number > 90) throw fail('Missing', 'storageAt');
+      return this.#read('storageAt', h, { account: contract, slots: new Map(slots.map((s) => [s, 8n])) });
+    }
+  };
+  r.loadEvm = async () => ({
+    world: (h) => ({
+      async call(to, data, read) {
+        const got = await read({ accounts: [], slots: [{ address: to, slot: data === '0x03' ? SLOT : hash(1) }], code: [] });
+        assert.equal(got.stateRoot, h.stateRoot);
+        return { status: 'done', output: `0x0${got.slots[0].value}` };
+      },
+      close() {},
+    }),
+  });
+  const cfg = { ...config, owners: { ...config.owners, state1: own }, state1Sources: [{ owner: own, nibble: null }], state1Versions: [other] };
+  const make = () => {
+    const c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => 1000 });
+    // The index covers less than the light client verified.
+    c.newestLogBlock = async () => ({ block: 97, blockHash: hash(97), timestamp: 1097 });
+    return c;
+  };
+  const probes = [addr(9), addr(7)];
+  let c = make();
+  const found = await c.newestState(probes);
+  assert.deepEqual([found.block, found.blockHash, found.timestamp, found.follower, found.atBase], [97, hash(97), 1097, own, null], 'no newer than the index');
+  // Without `stateAt` nothing changes.
+  const to = addr(7);
+  assert.deepEqual([(await c.baseBlock()).block, (await c.call({ to, data: '0x01' })).output], [90, '0x07']);
+
+  c.stateAt = found;
+  const rpc = new Rpc();
+  const ask = (method, ...params) => rpc.request(c, method, params);
+  assert.equal((await c.baseBlock()).block, 97);
+  assert.equal((await c.baseBlock()).firstBlock, (await make().baseBlock()).firstBlock);
+  assert.deepEqual(await ask('eth_blockNumber'), { result: '0x61' });
+  assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, 'latest'), { result: '0x08' });
+  assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, '0x61'), { result: '0x08' });
+  assert.equal((await ask('eth_call', { to, data: '0x01' }, '0x5a')).error.code, -32001, 'another block, though the base\'s');
+  assert.deepEqual(await ask('eth_getBalance', to, 'latest'), { result: '0x5' });
+  assert.deepEqual(await ask('eth_getCode', to, 'latest'), { result: '0x02' });
+  assert.deepEqual(await ask('eth_getStorageAt', to, '0x1', 'latest'), { result: hash(8) });
+  assert.equal((await c.call({ to, data: '0x01' }, { atBase: true })).output, '0x07', 'asked for the base');
+
+  // A slot that changed after the base and whose records are not there: missing, not the base's 7.
+  for (const answer of [await ask('eth_call', { to, data: '0x03' }, 'latest'), await ask('eth_getStorageAt', to, '0x3', 'latest')]) {
+    assert.deepEqual([answer.result, answer.error.code, answer.error.data.name], [undefined, -32001, 'Missing']);
+  }
+  // Also when the version's follower is not read any more, or its block is another one.
+  c.stateAt = { ...found, follower: addr(0x77) };
+  assert.equal((await ask('eth_call', { to, data: '0x01' }, 'latest')).error.data.name, 'Unavailable');
+  c.stateAt = { ...found, blockHash: hash(1) };
+  assert.equal((await ask('eth_getBalance', to, 'latest')).error.data.name, 'VerifyError');
+
+  // One that cannot be used: the next one, or why there is none.
+  fails[own] = 'NoStorage';
+  c = make();
+  assert.equal((await c.newestState(probes)).follower, other);
+  fails[other] = 'Missing';
+  assert.deepEqual((await make().newestState(probes)).atBase, { name: 'Missing', message: 'storageAt: not there' });
+  delete fails[own];
+  delete fails[other];
+  assert.equal((await make().newestState([addr(9)])).atBase.message, 'no contract to read at block 97');
+  ready = { [own]: 90 };
+  assert.equal((await make().newestState(probes)).atBase.name, 'NoVersion', 'not newer than the base');
+});

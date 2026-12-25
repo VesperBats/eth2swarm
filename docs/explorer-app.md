@@ -382,6 +382,11 @@ Nothing in it asks an RPC node.
   block and must not sign or send on it unawares. Another block's state, `pending` and
   `earliest` are errors. It needs a whole base (`Chain.wholeBase`); blocks and logs whose
   blocks are named by number, and transactions, need none.
+- **Or one newer block.** `stateBlock({probes})` settles that block before the first read: the
+  newest version with contract storage that the address index covers and that is final
+  (`Chain.newestState`), or the base, and why. A state read of it that fails is an error,
+  never the base's value. A version costs a reader many more records than the base (about 100
+  for an account on 2026-12-25), so `baseCall` still runs a call at the base.
 - **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
   `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
   only), `eth_getTransactionByHash` (without the

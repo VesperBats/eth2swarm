@@ -278,6 +278,7 @@ function newChain() {
   state.chain = state.readers
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;
+  if (state.chain) state.chain.stateAt = state.stateAt ?? null;
 }
 
 // The catalog feed (docs/explorer-app.md, *The catalog*): what was last read of it, when it
@@ -437,6 +438,35 @@ const ops = {
   /** The block the RPC subset's state reads answer at (`Chain.baseBlock`). */
   baseBlock() {
     return onChain((c) => c.baseBlock());
+  },
+
+  /**
+   * Settles the block that all of the RPC subset's state is read at from now on, also after a
+   * new light client: the newest version with contract storage (`Chain.newestState`, by reading
+   * `probes`), or without `probes` or such a version the base. As `baseBlock`, with
+   * `base` (the base's `{block, timestamp}`) and `atBase`: null at a version, else why the
+   * base, `{name, message}`.
+   */
+  stateBlock({ probes = [] } = {}) {
+    return onChain(async (c) => {
+      const use = (at) => {
+        state.stateAt = c.stateAt = at;
+      };
+      use(null);
+      const found = await c.baseBlock();
+      if (!found || found.noWholeBase) return found;
+      const base = { block: found.block, timestamp: found.timestamp };
+      if (!probes.length) return { ...found, base, atBase: { name: 'Asked', message: 'asked for' } };
+      const { atBase, block, blockHash, timestamp, follower } = await c.newestState(probes);
+      if (atBase) return { ...found, base, atBase };
+      use({ block, blockHash, follower });
+      return { ...found, block, blockHash, timestamp, base, atBase: null };
+    });
+  },
+
+  /** An `eth_call` at state1's base, whatever `stateBlock` settled on (`Chain.call`). */
+  baseCall({ to, data }) {
+    return onChain((c) => c.call({ to, data }, { atBase: true }));
   },
 
   /** The address's newest account, and whether its storage and code are the base's (`Chain.newestAccount`). */
