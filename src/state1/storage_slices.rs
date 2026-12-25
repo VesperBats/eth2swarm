@@ -142,6 +142,24 @@ impl StorageSlices {
         Ok(())
     }
 
+    /// A follower at block `n` goes on from here, by its own choice of the search. Refused
+    /// when a backfill that took the cheapest counts was stopped before the slices of block
+    /// `n` were all stored: the follower would write them again by its own.
+    pub fn hand_over(&mut self, n: u64) -> Result<()> {
+        if self.state.cheapest_from.is_none() {
+            return Ok(());
+        }
+        ensure!(
+            self.state.merged >= n || self.search(self.state.merged + 1) == Search::FirstFit,
+            "{} is of a backfill stopped at block {}, before the slices of block {n} were \
+             stored: run state1-storage-backfill --to {n} again first",
+            self.dir.display(),
+            self.state.merged
+        );
+        self.state.cheapest_from = None;
+        self.save()
+    }
+
     /// How a backfill searches the chunk counts of a slice that ends at block `last`.
     pub fn search(&self, last: u64) -> Search {
         Search::at(last, self.state.cheapest_from)

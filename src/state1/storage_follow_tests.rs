@@ -586,6 +586,16 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
     let first_fit = run(&mut t, "first", false);
     let cheapest = run(&mut t, "cheapest", true);
     assert!(cheapest.len() < first_fit.len());
+    // A follower does not finish the block a backfill told so was stopped in; one that is
+    // done it takes over, by its own choice.
+    let mut side = t.side("handed");
+    side.take_cheapest_counts().unwrap();
+    side.hand_over(S + 1).unwrap();
+    assert_eq!(side.search(S + 2), Search::FirstFit);
+    let mut side = t.side("cheapest");
+    let e = side.hand_over(to + 1).unwrap_err().to_string();
+    assert!(e.contains("again first"), "{e}");
+    side.hand_over(to).unwrap();
 }
 
 /// The diff of a head block, as the follower holds it.

@@ -422,7 +422,10 @@ backfill to that `n` (it goes on from an earlier run, so the bulk is done while 
 runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
 stored (a version is sent only after everything it names), then start the follower with the
 backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
-`n` it had published keep their versions. The form listing is one step of about 8 minutes on
+`n` it had published keep their versions. `--cheapest-chunk-counts` (state1-versions.md,
+*Changing the search*) is given to each of the two commands that is to use it: the follower
+does not take it from the backfill, and refuses a backfill told so that was stopped before
+block `n` was done. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10

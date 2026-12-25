@@ -188,15 +188,19 @@ pub struct FollowState {
     /// it never moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cheapest_from: Option<u64>,
+    /// The highest block a slice was sent for: a restart forgets the head's slices, and a
+    /// block without a version leaves no other trace.
+    #[serde(default)]
+    pub sent: u64,
 }
 
 /// The last block a slice may have been sent for, by what `state` names and the copy's block
-/// `n`: every head block added left its version or its slice there, and a stop may have come
-/// while the next one's was sent.
+/// `n` (its versions and slices too: a build before `sent` kept only those). A stop may have
+/// come while the next block's was sent.
 fn sent_to(state: &FollowState, n: u64) -> u64 {
     let versions = state.versions.keys().map(|(b, _)| *b);
     let stored = state.stored.keys().map(|(_, last)| *last);
-    versions.chain(stored).fold(n, u64::max) + 1
+    versions.chain(stored).fold(n.max(state.sent), u64::max) + 1
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -274,6 +278,10 @@ impl<C: WorkCopy> Follower<C> {
         };
         let (n, _) = copy.block();
         let sent_to = sent_to(&state, n);
+        let mut storage = storage;
+        if let Some(side) = &mut storage {
+            side.hand_over(n)?;
+        }
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
         for b in low + 1..=n {
@@ -529,6 +537,7 @@ impl<C: WorkCopy> Follower<C> {
                     )?)
                 }
             };
+            self.state.sent = self.state.sent.max(n);
             self.state.stored.insert(
                 (level, n),
                 StoredSlice {

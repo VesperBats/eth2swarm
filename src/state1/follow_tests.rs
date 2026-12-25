@@ -638,6 +638,7 @@ fn a_follower_takes_the_cheapest_counts_only_when_told_and_never_for_a_sent_slic
         chain.push(block(i), "");
     }
     run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.state.sent, f.tip().0);
     // A second start keeps the block, told again or not.
     let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
     assert_eq!(f.state.cheapest_from, Some(old + 2));

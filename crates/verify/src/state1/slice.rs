@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(choose_m(&[(0, 2100), (1, 2100)], 23), 2);
     }
 
-    /// The rule before it, which a follower still needs for slices it may have begun.
+    /// The rule before it, a publisher's until it is told to take the cheapest counts.
     #[test]
     fn the_first_fit_search_is_pinned() {
         assert_eq!(first_fit(&uneven()), 2464);
