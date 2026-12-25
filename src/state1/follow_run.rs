@@ -116,17 +116,23 @@ impl Out for SinkOut {
 }
 
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new. With `reuse_held_nodes`, see [`Follower::reuse_held_nodes`].
+/// new. With `cheapest_counts`, see [`Follower::take_cheapest_counts`], with
+/// `reuse_held_nodes`, [`Follower::reuse_held_nodes`].
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     dir: &Path,
     copy: Disk,
     storage: Option<StorageSlices>,
     mut src: RpcSource,
     out: &mut SinkOut,
+    cheapest_counts: bool,
     reuse_held_nodes: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut f = Follower::open(dir, copy, storage, out)?;
+    if cheapest_counts {
+        f.take_cheapest_counts()?;
+    }
     if reuse_held_nodes {
         f.reuse_held_nodes()?;
     }

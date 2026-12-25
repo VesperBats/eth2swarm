@@ -6,7 +6,7 @@
 use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::build::{Entry, bucket, ref_bytes};
 use super::records::{Crown, Cut, crown_nibbles};
-use super::slice::{self, BucketChange, Built, HashChange, Reuse};
+use super::slice::{self, BucketChange, Built, HashChange, Rules};
 use super::step::{Need, VersionRead};
 use super::testkit::{self, Synthetic, Upper, keys_under, upper};
 use super::versions::{self, CoverEntry, Version};
@@ -187,7 +187,7 @@ impl History {
                 self.cut,
                 level,
                 &block_hash(last),
-                Reuse::at(last, self.reuse_from),
+                Rules::at(last, Some(0), self.reuse_from),
                 &changes,
                 &hashes,
             )

@@ -333,11 +333,16 @@ enum Command {
         /// Hours a run works before it stops (at most 8).
         #[arg(long, default_value_t = 7.5)]
         hours: f64,
+        /// Take the slices' chunk counts by the search that costs the fewest records
+        /// (docs/state1-versions.md, *SliceRecord*), from the first block on that no earlier
+        /// run can have sent a slice for. Recorded in the directory: later runs keep it, with
+        /// or without the flag. Without it, the search before that one. Readers read both.
+        /// Not on a directory a follower of an older build published storage from.
+        #[arg(long)]
+        cheapest_chunk_counts: bool,
         /// Leave records out of the slices that the state before them holds, whatever changed
-        /// above them (docs/state1-versions.md, *Below the cut*), from the first block on that
-        /// no earlier run can have sent a slice for. Recorded in the directory: later runs keep
-        /// it, with or without the flag; `state1-follow` needs its own. Without it, the rule
-        /// before that one. Readers read both.
+        /// above them (docs/state1-versions.md, *Below the cut*); from which block on, and for
+        /// which directories, as with --cheapest-chunk-counts. `state1-follow` needs its own. Readers read both.
         #[arg(long)]
         reuse_held_nodes: bool,
     },
@@ -552,10 +557,17 @@ enum Command {
         /// Records uploaded in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
+        /// Take the slices' chunk counts by the search that costs the fewest records
+        /// (docs/state1-versions.md, *SliceRecord*), from the first block on that no earlier
+        /// run can have sent a slice for. Recorded in the directory: later runs keep it, with
+        /// or without the flag. Without it, the search before that one. Readers read both.
+        /// After an older build, run without it first, until the blocks that build published
+        /// are final; see there, *Changing the search*.
+        #[arg(long)]
+        cheapest_chunk_counts: bool,
         /// Leave records out of the slices that the state before them holds, whatever changed
-        /// above them (docs/state1-versions.md, *Below the cut*), from the first block on that
-        /// no earlier run can have sent a slice for. Recorded in the directory: later runs keep
-        /// it, with or without the flag. Without it, the rule before that one. Readers read both.
+        /// above them (docs/state1-versions.md, *Below the cut*); from which block on, and for
+        /// which directories, as with --cheapest-chunk-counts. Readers read both.
         #[arg(long)]
         reuse_held_nodes: bool,
     },
@@ -1436,6 +1448,7 @@ async fn main() -> Result<()> {
             out,
             ahead,
             hours,
+            cheapest_chunk_counts,
             reuse_held_nodes,
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
@@ -1472,6 +1485,10 @@ async fn main() -> Result<()> {
                 state1::storage_backfill::check_final(to, last)?;
             }
             let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
+            side.check_not_handed()?;
+            if cheapest_chunk_counts {
+                side.take_cheapest_counts()?;
+            }
             if reuse_held_nodes {
                 side.reuse_held_nodes()?;
             }
@@ -1751,6 +1768,7 @@ async fn main() -> Result<()> {
             batch,
             out,
             concurrency,
+            cheapest_chunk_counts,
             reuse_held_nodes,
         } => {
             // One follower per working copy: two would write its files from diverging states.
@@ -1854,7 +1872,16 @@ async fn main() -> Result<()> {
             }
             tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
-                state1::follow_run::run(&work, copy, slices, src, &mut o, reuse_held_nodes, stop)
+                state1::follow_run::run(
+                    &work,
+                    copy,
+                    slices,
+                    src,
+                    &mut o,
+                    cheapest_chunk_counts,
+                    reuse_held_nodes,
+                    stop,
+                )
             })
             .await??;
         }

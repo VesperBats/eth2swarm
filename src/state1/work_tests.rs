@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, group_ref, ref_bytes};
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
-use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::slice::{self, Rules};
 use ethswarm_verify::state1::testkit::{self, Upper, filler, keys_under, upper};
 use ethswarm_verify::state1::versions::{self, CoverEntry, Version};
 use ethswarm_verify::state1::vread::OpenVersion;
@@ -223,7 +223,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                 Cut::Mainnet,
                 level,
                 &hash(n),
-                slice::Reuse::SamePath,
+                Rules::at(0, Some(0), Some(0)),
                 &bc,
                 &hc,
             )
@@ -249,7 +249,7 @@ fn blocks_applied_to_the_working_copy_read_back_at_every_version() {
                     Cut::Mainnet,
                     level,
                     &hash(n),
-                    slice::Reuse::SamePath,
+                    Rules::at(0, Some(0), Some(0)),
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, &end))),
                     &hashes,
                     &mut |id, rec| {
