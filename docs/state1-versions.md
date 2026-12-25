@@ -194,15 +194,26 @@ below, this section holds:
   same accounts fit both or neither) or form 1 (the node's RLP and the mask of its children
   this slice holds). A slice writes the records below a top that the bucket's
   representation before it does not already hold: all of them when the bucket was a list
-  before. Otherwise, going down from the tops, a child of a written node is skipped only
-  when that node's own node before the slice (at the same path, held in node form) named
-  the child by the same step and reference; below a node written with no node at its path
-  before, everything is written, even a subtree held before at the same paths through
-  another parent. A node whose shape changed (a branch collapsed, an extension split) has a
-  new reference, so it is simply written again, and so is what lies below it when its path
-  is new: one account that splits or joins an extension above a split subtree rewrites
-  that subtree. Extensions below depth 6 are rare in the account trie, so the rule is kept
-  simple.
+  before. Otherwise, going down from the tops, a child of a written node is skipped when
+  that representation holds a record of the same node (the same reference) at the same
+  path, whatever the nodes above it were. Whether it does is found by following the nodes
+  before the slice from their top down to that path, as a reader follows an older source.
+  So one account that splits or joins an extension above a split subtree costs the nodes on
+  its own path, not the subtree. An unchanged node is still written where the representation
+  before held it only inside a leaf-form record further up.
+  - **The rule before** (issue 228) skipped a child only when the node at its parent's own
+    path before the slice named it by the same step, so such an account had the whole
+    subtree written again, at every block if it came and went. Slices written by that rule
+    hold more records than needed and read the same: one cover may name slices of both, and
+    the reader did not change. The reader of webapp 0.4.0, built from its tag, read slices of
+    the new rule and of both mixed (2026-12-25: 72 versions of the test histories, 1,980
+    reads, all right); 0.1.0 to 0.3.0 walk an account by the same code.
+  - **Changing the rule.** A publisher keeps the rule before until it is started with
+    `--reuse-held-nodes` (`state1-follow`, `state1-storage-backfill`; the owner's order,
+    2026-12-24: readers of both first, publishing later). The block it holds from is found,
+    kept (`reuse_from`) and limited as `cheapest_from` is (*Changing the search*, above).
+    Nothing published is written again. A follower that takes over from a backfill needs the
+    flag itself; only the block the backfill may have begun still goes by the backfill's.
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the
@@ -211,12 +222,16 @@ below, this section holds:
   Merge oldest first: a bucket's changes apply to its list, a complete form replaces it, a
   form 1 makes the bucket a node tree whose newest top nodes count; each group takes the
   newest reference of each child. Rebuild the root with the version's crown and compare it
-  with the state root. Below the cut, walk the key's path: at each node, the sources that
-  hold a record of it (the base's split records and form-1 slices, newest first) are asked,
-  in their own node's terms, whether they hold the child; the newest that does must hold
-  the node its parent names (its hash, or its accounts rebuilt); the older ones only say
-  where unchanged nodes further down are held: an older source is asked only when the
-  newer ones do not hold the child, so a walk usually takes one record a level.
+  with the state root. Below the cut, walk the key's path: for each child, the sources of the
+  bucket's top nodes (the base's split records and form-1 slices) are asked, newest first,
+  whether they hold a record at the child's path. Each is followed from its own top node
+  down its own nodes and masks to that path, whether or not it holds the node the walk is
+  at: a slice may write an extension or a branch above a subtree that an older source holds
+  below nodes of other shapes (*Below the cut*). The newest that holds the child must
+  hold the node its parent names (its hash, or its accounts rebuilt), and an older one is
+  asked only when the newer ones do not hold it. So a walk usually takes one record a level,
+  and at a subtree that a slice left out also those that the older sources hold on their own
+  way to it.
 - **Tested** (`state1::vtests`): synthetic histories of 6 to 8 blocks after a base, slices
   built from every aligned pair of states, and versions of every block read under three
   tilings each (every merge stored, every merge pending, one merge pending): buckets that

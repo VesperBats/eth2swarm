@@ -666,3 +666,81 @@ fn a_follower_takes_the_cheapest_counts_only_when_told_and_never_for_a_sent_slic
     assert_eq!(f.state.cheapest_from, Some(last + 2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The same for the records below the cut (issue 228): over a bucket whose extension above
+/// 300 accounts splits and joins again at every block, a follower keeps the rule before until
+/// it is told, sends the same bytes for every slice it may have sent, and fewer records after.
+#[test]
+fn a_follower_reuses_held_nodes_only_when_told_and_never_for_a_sent_slice() {
+    let at = keccak256(b"below an extension");
+    let mut near = at;
+    near.0[4] ^= 0x80;
+    let ground = keys_under(&at, 40, 300, 1);
+    let toggled = keys_under(&near, 40, 1, 2)[0];
+    let accounts: State = ground.iter().map(|k| (*k, account(1))).collect();
+    let prefixes: BTreeSet<u32> = [prefix_of(&at)].into();
+    assert_eq!(prefix_of(&toggled), prefix_of(&at));
+    let at_base = Header {
+        number: S,
+        hash: hash(S),
+        parent: B256::ZERO,
+        state_root: B256::ZERO,
+        slot: S,
+    };
+    let base: Vec<Entry> = accounts.clone().into_iter().collect();
+    let sent = |switch: bool| {
+        let dir = std::env::temp_dir().join(format!(
+            "state1-follow-reuse-{switch}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let synthetic = testkit::mainnet(CHAIN, S, hash(S), &base, &[], &[]);
+        let mut out = Records(synthetic.records.into_iter().collect());
+        let mut chain = Chain {
+            blocks: vec![],
+            base: accounts.clone(),
+            prefixes: prefixes.clone(),
+            lag: 5,
+            behind: 0,
+        };
+        let push = |chain: &mut Chain, to: u64| {
+            while chain.tip() < to {
+                let on = chain.tip().is_multiple_of(2);
+                // No two blocks with one state root: a version is found by it.
+                let other = (ground[7], Some(account(100 + chain.tip())));
+                chain.push(vec![(toggled, on.then(|| account(7))), other], "");
+            }
+        };
+        let copy = fixture_copy(&at_base, &accounts, &[]);
+        let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
+        push(&mut chain, S + 20);
+        run(&mut f, &mut chain, &mut out);
+        let path = dir.join("follow.json");
+        let file = std::fs::read(&path).unwrap();
+        // Stopped while it sent the slice of the next block: sent, but not in its file.
+        push(&mut chain, S + 21);
+        run(&mut f, &mut chain, &mut out);
+        std::fs::write(&path, file).unwrap();
+        let mut from = None;
+        for (to, ask) in [(30, switch), (40, false)] {
+            f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+            if ask {
+                f.reuse_held_nodes().unwrap();
+                from = Some(S + 22);
+            }
+            push(&mut chain, S + to);
+            run(&mut f, &mut chain, &mut out);
+            assert_eq!(f.state.reuse_from, from);
+        }
+        for n in S + 1..=S + 40 {
+            check(&out, &chain, n, &[ground[7], ground[250], toggled]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        out.0.len()
+    };
+    let (old, new) = (sent(false), sent(true));
+    assert!(
+        new + 100 < old,
+        "{new} records with the switch, {old} without"
+    );
+}

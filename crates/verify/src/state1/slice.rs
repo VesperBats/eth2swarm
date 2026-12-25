@@ -4,15 +4,13 @@
 //! hash groups at depths 3 to 6.
 //!
 //! A bucket's entry follows from those two states alone, so every slice that ends at the
-//! same block from the same start, its chunk counts by the same [`Search`], is byte for byte
-//! the same, however it was computed:
+//! same block from the same start by the same [`Rules`] is byte for byte the same, however it was computed:
 //! - Its accounts at `end` do not fit one record (the base's rule): form 1, its top nodes at
 //!   `end`, and below them the records the representation at `start` does not already hold.
 //!   All of them when the bucket was a list at `start`. Otherwise a child of a written node
-//!   is skipped only when that node's own node at `start` (the same path, held in node form)
-//!   named the child by the same step and reference; below a node written with no node at
-//!   `start` at its path, everything is written, even a subtree `start` holds at the same
-//!   paths through another parent (an extension split or joined above it).
+//!   is skipped when `start` holds a record of the same node at the same path, whatever the
+//!   nodes above it were there ([`StartNode`]): an extension that splits or joins above a
+//!   subtree does not have it written again. ([`Reuse::SameParent`] is the rule before.)
 //! - They fit, the bucket was a list at `start`, and its changes fit a chunk alone: form 0,
 //!   the changes.
 //! - Otherwise form 2, every account.
@@ -58,6 +56,29 @@ pub struct Built {
     pub m: [u32; 5],
 }
 
+/// Which records below the cut a slice leaves out because the bucket at its start holds them
+/// (docs/state1-versions.md, *Below the cut*). A reader reads slices of both rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reuse {
+    /// Those of the same node at the same path.
+    SamePath,
+    /// The rule before issue 228, and still the one a writer uses until it is told to switch:
+    /// only a child that the node at its parent's own path at the start names by the same
+    /// step.
+    SameParent,
+}
+
+impl Reuse {
+    /// The rule for a slice whose last block is `last`, where `from` is the first block of
+    /// [`Self::SamePath`], if there is one.
+    pub fn at(last: u64, from: Option<u64>) -> Self {
+        match from {
+            Some(from) if last >= from => Self::SamePath,
+            _ => Self::SameParent,
+        }
+    }
+}
+
 /// Whether accounts fit one leaf-form bucket record, or one chunk as a complete group alone.
 pub fn bucket_fits(accounts: &[Entry]) -> bool {
     leaves_size(4, accounts) <= MAX_RECORD
@@ -95,6 +116,28 @@ impl Search {
         match from {
             Some(from) if last >= from => Self::Cheapest,
             _ => Self::FirstFit,
+        }
+    }
+}
+
+/// What a publisher chooses for a slice. Both are recorded nowhere in it: a reader reads
+/// slices of all of them, but a slice sent again must be written by the same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// How its sections' chunk counts are searched.
+    pub search: Search,
+    /// Which records below the cut it leaves out.
+    pub reuse: Reuse,
+}
+
+impl Rules {
+    /// The rules for a slice that ends at block `last`, by a publisher that takes the
+    /// cheapest counts from block `cheapest_from` on and reuses held nodes from block
+    /// `reuse_from` on, if it does.
+    pub fn at(last: u64, cheapest_from: Option<u64>, reuse_from: Option<u64>) -> Self {
+        Self {
+            search: Search::at(last, cheapest_from),
+            reuse: Reuse::at(last, reuse_from),
         }
     }
 }
@@ -253,7 +296,7 @@ impl<'a> Packer<'a> {
 /// Checks one bucket change and computes its section-0 group: its bytes, and the records
 /// below the cut it needs. A function of the change alone, so the two passes of
 /// [`build_streamed`] agree.
-fn bucket_group(cut: Cut, c: &BucketChange) -> Result<(Vec<u8>, Below)> {
+fn bucket_group(cut: Cut, reuse: Reuse, c: &BucketChange) -> Result<(Vec<u8>, Below)> {
     let depth = match cut {
         Cut::Mainnet => 6,
         Cut::Flat => 0,
@@ -289,12 +332,16 @@ fn bucket_group(cut: Cut, c: &BucketChange) -> Result<(Vec<u8>, Below)> {
                 tops.push((vec![], 0));
                 continue;
             };
-            let start_rlp = if listed_at_start {
+            // A top is held in node form however little lies below it.
+            let from = if listed_at_start {
                 None
             } else {
-                subtree_rlp(&trie_entries(start), depth)?
+                subtree_rlp(&trie_entries(start), depth)?.map(|rlp| StartNode {
+                    path: path.clone(),
+                    rlp,
+                })
             };
-            let mask = children(&path, &rlp, end, start, start_rlp.as_deref(), &mut nodes)?;
+            let mask = children(reuse, &path, &rlp, end, start, from.as_ref(), &mut nodes)?;
             tops.push((rlp, mask));
         }
         BucketEntry::Nodes(tops)
@@ -358,7 +405,7 @@ pub fn build(
     cut: Cut,
     level: u8,
     hash: &B256,
-    search: Search,
+    rules: Rules,
     buckets: &[BucketChange],
     hashes: &[HashChange],
 ) -> Result<Built> {
@@ -368,7 +415,7 @@ pub fn build(
         cut,
         level,
         hash,
-        search,
+        rules,
         &mut || Ok(Box::new(buckets.iter().cloned().map(Ok))),
         hashes,
         &mut |id, rec| {
@@ -392,7 +439,7 @@ pub fn build_streamed(
     cut: Cut,
     level: u8,
     hash: &B256,
-    search: Search,
+    rules: Rules,
     buckets: &mut Changes,
     hashes: &[HashChange],
     sink: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>,
@@ -408,9 +455,9 @@ pub fn build_streamed(
             sizes.last().is_none_or(|(p, _)| *p < c.prefix),
             "state1: buckets out of order"
         );
-        sizes.push((c.prefix, bucket_group(cut, &c)?.0.len()));
+        sizes.push((c.prefix, bucket_group(cut, rules.reuse, &c)?.0.len()));
     }
-    m[0] = choose_m_in(&sizes, bits0, versions::CHUNK_ROOM, search);
+    m[0] = choose_m_in(&sizes, bits0, versions::CHUNK_ROOM, rules.search);
     // Second pass: the records below the cut and the chunks, in order.
     let mut packer = Packer::new(of, 0, m[0], bits0);
     let mut seen = 0usize;
@@ -421,7 +468,7 @@ pub fn build_streamed(
             "state1: the bucket changes differ between passes"
         );
         seen += 1;
-        let (bytes, below) = bucket_group(cut, &c)?;
+        let (bytes, below) = bucket_group(cut, rules.reuse, &c)?;
         let i = chunk_of(c.prefix, m[0], bits0);
         for (path, node) in below {
             sink(
@@ -459,7 +506,7 @@ pub fn build_streamed(
         };
         let groups = hash_groups(cut, *t, bits, &sorted)?;
         let sizes: Vec<(u32, usize)> = groups.iter().map(|(g, b)| (*g, b.len())).collect();
-        m[si] = choose_m_in(&sizes, bits, versions::CHUNK_ROOM, search);
+        m[si] = choose_m_in(&sizes, bits, versions::CHUNK_ROOM, rules.search);
         let mut packer = Packer::new(of, *t, m[si], bits);
         for (g, bytes) in groups {
             packer.push(g, bytes, sink)?;
@@ -514,36 +561,116 @@ fn child_steps(node: &Node) -> Vec<(Vec<u8>, NodeRef, u8)> {
     }
 }
 
+/// A node of a bucket as the representation at the slice's start holds it in node form: where
+/// the search for what lies below it goes on from.
+#[derive(Debug, Clone)]
+pub(super) struct StartNode {
+    pub path: Vec<u8>,
+    pub rlp: Vec<u8>,
+}
+
+/// What the start holds at a path.
+pub(super) enum AtStart {
+    /// A record of the node asked for: nothing is written there.
+    Held,
+    /// Another node there.
+    Changed,
+    /// No record of a node found there by the rule: none is there, only a leaf-form record
+    /// further up holds it, or ([`Reuse::SameParent`]) it is not one step below the parent's
+    /// own path. The start's extension that passes the path, if one does: from it
+    /// everything the start holds below the path is reached.
+    Absent(Option<StartNode>),
+}
+
+/// The RLP of the start's node at a path, if the start holds it in node form.
+type NodeAt<'a> = dyn Fn(&[u8]) -> Result<Option<Vec<u8>>> + 'a;
+
+impl AtStart {
+    /// Where the start's nodes below `path`, the path asked for, are reached from.
+    pub(super) fn below(self, path: &[u8], node_at: &NodeAt) -> Result<Option<StartNode>> {
+        Ok(match self {
+            Self::Held => None,
+            Self::Changed => node_at(path)?.map(|rlp| StartNode {
+                path: path.to_vec(),
+                rlp,
+            }),
+            Self::Absent(n) => n,
+        })
+    }
+}
+
+/// Whether the start holds a record of the node `reference` names at `target`, a path below
+/// `from`: followed down the start's own nodes, the way a reader finds a record in an older
+/// source.
+pub(super) fn held_at_start(
+    reuse: Reuse,
+    parent: &[u8],
+    from: Option<&StartNode>,
+    target: &[u8],
+    reference: &NodeRef,
+    node_at: &NodeAt,
+) -> Result<AtStart> {
+    // The old rule: from the parent's own path, and in one step.
+    let one_step = reuse == Reuse::SameParent;
+    let mut at = from.filter(|n| !one_step || n.path == parent).cloned();
+    while let Some(n) = at {
+        let rest = &target[n.path.len()..];
+        let (step, named) = match Node::decode(&n.rlp)? {
+            Node::Leaf { .. } => break,
+            Node::Extension { path, child } => (path, child),
+            Node::Branch { children } => (vec![rest[0]], children[rest[0] as usize].clone()),
+        };
+        if step.len() > rest.len() && step.starts_with(rest) {
+            return Ok(AtStart::Absent(Some(n)));
+        }
+        if named == NodeRef::Empty || !rest.starts_with(&step) {
+            break;
+        }
+        let path = [&n.path[..], &step].concat();
+        if path.len() == target.len() {
+            return Ok(if named == *reference {
+                AtStart::Held
+            } else {
+                AtStart::Changed
+            });
+        }
+        if one_step {
+            break;
+        }
+        at = node_at(&path)?.map(|rlp| StartNode { path, rlp });
+    }
+    Ok(AtStart::Absent(None))
+}
+
 /// The records below the node at `path` (RLP `rlp`, accounts `end`) that the slice writes,
-/// and the mask of its children it writes a record of. `start_rlp` is the node at `path`
-/// as the representation at the slice's start holds it in node form, `None` if it holds no
-/// node record there.
+/// and the mask of its children it writes a record of. `from` is where the start's nodes at
+/// and below `path` are reached from ([`AtStart::below`]), `None` if the start holds no
+/// record below it.
 fn children(
+    reuse: Reuse,
     path: &[u8],
     rlp: &[u8],
     end: &[Entry],
     start: &[Entry],
-    start_rlp: Option<&[u8]>,
+    from: Option<&StartNode>,
     out: &mut Below,
 ) -> Result<u16> {
-    let node = Node::decode(rlp)?;
-    let start_children: Vec<(Vec<u8>, NodeRef)> = match start_rlp {
-        Some(s) => child_steps(&Node::decode(s)?)
-            .into_iter()
-            .map(|(p, r, _)| (p, r))
-            .collect(),
-        None => vec![],
+    let node_at = |p: &[u8]| {
+        let accounts = under(start, p);
+        if accounts.is_empty() || node_fits(p.len(), accounts) {
+            return Ok(None);
+        }
+        subtree_rlp(&trie_entries(accounts), p.len())
     };
+    let node = Node::decode(rlp)?;
     let mut mask = 0u16;
     for (step, reference, bit) in child_steps(&node) {
-        let held = start_children
-            .iter()
-            .any(|(p, r)| *p == step && *r == reference);
-        if held {
+        let child: Vec<u8> = [path, &step[..]].concat();
+        let there = held_at_start(reuse, path, from, &child, &reference, &node_at)?;
+        if matches!(there, AtStart::Held) {
             continue;
         }
         mask |= 1 << bit;
-        let child: Vec<u8> = [path, &step[..]].concat();
         let end_under = under(end, &child);
         ensure!(!end_under.is_empty(), "state1: a child with no account");
         let body = if node_fits(child.len(), end_under) {
@@ -557,23 +684,14 @@ fn children(
                 stored_of(Some(&child_rlp))? == h,
                 "state1: the trie and its accounts differ"
             );
-            // The child had a node record at start if its parent did, it was a child there,
-            // and its accounts there did not fit a leaf record.
-            let start_under = under(start, &child);
-            let had = start_children.iter().any(|(p, _)| *p == step)
-                && !start_under.is_empty()
-                && !node_fits(child.len(), start_under);
-            let child_start = if had {
-                subtree_rlp(&trie_entries(start_under), child.len())?
-            } else {
-                None
-            };
+            let below = there.below(&child, &node_at)?;
             let m = children(
+                reuse,
                 &child,
                 &child_rlp,
                 end_under,
                 start,
-                child_start.as_deref(),
+                below.as_ref(),
                 out,
             )?;
             SliceNodeBody::Node(child_rlp, m)
@@ -694,5 +812,70 @@ mod tests {
     #[test]
     fn a_spot_past_the_parts_of_a_chunk_raises_the_count() {
         assert_eq!(choose_m(&heavy(), 23), 8224);
+    }
+
+    /// Over random changes of a bucket whose trie has long extensions: a slice writes a
+    /// record exactly where the bucket at its start holds none of the same node.
+    #[test]
+    fn a_split_bucket_writes_only_the_nodes_the_start_does_not_hold() {
+        use alloy_primitives::{U256, keccak256};
+        use std::collections::{BTreeMap, BTreeSet};
+        let entry = |i: u64| Account {
+            nonce: i,
+            balance: U256::from(i),
+            storage_root: keccak256(i.to_be_bytes()),
+            code_hash: keccak256((i + 1).to_be_bytes()),
+        };
+        let bucket =
+            |s: &BTreeMap<B256, Account>| -> Vec<Entry> { s.clone().into_iter().collect() };
+        let nodes = |start: Vec<Entry>, end: Vec<Entry>| -> BTreeSet<(Vec<u8>, B256)> {
+            let c = BucketChange {
+                prefix: 0,
+                start,
+                end,
+            };
+            bucket_group(Cut::Flat, Reuse::SamePath, &c)
+                .unwrap()
+                .1
+                .into_iter()
+                .map(|(p, n)| {
+                    // The node without its mask, which says what this slice holds.
+                    let body = match n.body {
+                        SliceNodeBody::Leaves(l) => format!("{l:?}"),
+                        SliceNodeBody::Node(n, _) => format!("{n:?}"),
+                    };
+                    (p, keccak256(body))
+                })
+                .collect()
+        };
+        let mut reused = 0;
+        for seed in 0..12u64 {
+            let pool = crate::state1::testkit::clustered_keys(seed, 260);
+            let mut state: BTreeMap<B256, Account> =
+                pool[..220].iter().map(|k| (*k, entry(1))).collect();
+            let mut held = nodes(vec![], bucket(&state));
+            for n in 0..12u64 {
+                let start = bucket(&state);
+                for j in 0..1 + n % 3 {
+                    let r = keccak256([seed, n, j].map(u64::to_be_bytes).concat());
+                    let k = pool[u16::from_be_bytes([r[0], r[1]]) as usize % pool.len()];
+                    if r[2] % 4 == 0 || state.remove(&k).is_none() {
+                        state.insert(k, entry(100 + n));
+                    }
+                }
+                let end = bucket(&state);
+                assert!(!bucket_fits(&start) && !bucket_fits(&end));
+                let all = nodes(vec![], end.clone());
+                let written = nodes(start, end);
+                assert_eq!(
+                    written,
+                    all.difference(&held).cloned().collect(),
+                    "seed {seed}, change {n}"
+                );
+                reused += all.len() - written.len();
+                held = all;
+            }
+        }
+        assert!(reused > 0);
     }
 }

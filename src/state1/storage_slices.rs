@@ -19,7 +19,7 @@ use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use ethswarm_verify::state1::records::Cut;
-use ethswarm_verify::state1::slice::Search;
+use ethswarm_verify::state1::slice::Rules;
 use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
 use ethswarm_verify::state1::storage::{
     Place, Section7Body, decode_section7_below, key_prefix, section7_below_record,
@@ -59,10 +59,14 @@ struct State {
     /// The stored slices up to it that no stored slice above holds.
     slices: Vec<Built>,
     /// In a backfill, the first block whose slices take their chunk counts by
-    /// [`Search::Cheapest`] ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
+    /// `Search::Cheapest` ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
     /// own, but for the blocks up to `handed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cheapest_from: Option<u64>,
+    /// In a backfill, the first block whose slices leave out records by `Reuse::SamePath`
+    /// ([`StorageSlices::reuse_held_nodes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reuse_from: Option<u64>,
     /// The last block whose slices a backfill may have begun, once a follower wrote slices
     /// from here ([`StorageSlices::hand_over`]). No backfill goes on after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +113,7 @@ impl StorageSlices {
                 hash: None,
                 slices: vec![],
                 cheapest_from: None,
+                reuse_from: None,
                 handed: None,
             },
             Err(e) => return Err(e.into()),
@@ -140,7 +145,7 @@ impl StorageSlices {
         (self.state.merged, self.state.hash)
     }
 
-    /// Takes the chunk counts of a backfill's slices by [`Search::Cheapest`] from the block
+    /// Takes the chunk counts of a backfill's slices by `Search::Cheapest` from the block
     /// after the next: a stop may have cut the next one's. On a directory that has the block
     /// already it changes nothing.
     pub fn take_cheapest_counts(&mut self) -> Result<()> {
@@ -151,9 +156,19 @@ impl StorageSlices {
         Ok(())
     }
 
+    /// Leaves records out of a backfill's slices by `Reuse::SamePath`, from the same block on
+    /// as [`Self::take_cheapest_counts`].
+    pub fn reuse_held_nodes(&mut self) -> Result<()> {
+        if self.state.reuse_from.is_none() {
+            self.state.reuse_from = Some(self.state.merged + 2);
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// Called before a follower writes the slices of block `n` from here. The first time, the
     /// block after the last whose slices are all stored may have been begun by a backfill, so
-    /// its slices stay with the backfill's search ([`Self::search_of`]). Refused, with nothing
+    /// its slices stay with the backfill's rules ([`Self::rules_of`]). Refused, with nothing
     /// noted, if the cover of `n` names a slice that is not here.
     pub fn hand_over(&mut self, n: u64) -> Result<()> {
         if self.state.handed.is_none() {
@@ -171,7 +186,7 @@ impl StorageSlices {
     }
 
     /// Refuses a backfill once a follower wrote slices from here: it may have sent some of
-    /// the blocks above by its own search, which a backfill does not know.
+    /// the blocks above by its own rules, which a backfill does not know.
     pub fn check_not_handed(&self) -> Result<()> {
         ensure!(
             self.state.handed.is_none(),
@@ -181,19 +196,18 @@ impl StorageSlices {
         Ok(())
     }
 
-    /// How a follower that would search by `own` searches the chunk counts of a slice that
-    /// ends at block `last`.
-    pub fn search_of(&self, last: u64, own: Search) -> Search {
+    /// The rules of a slice that ends at block `last`, by a follower whose own are `own`.
+    pub fn rules_of(&self, last: u64, own: Rules) -> Rules {
         match self.state.handed {
-            Some(handed) if last <= handed => self.search(last),
+            Some(handed) if last <= handed => self.rules(last),
             _ => own,
         }
     }
 
-    /// How a backfill searches the chunk counts of a slice that ends at block `last`; a
-    /// follower does too up to `handed` ([`Self::search_of`]).
-    pub fn search(&self, last: u64) -> Search {
-        Search::at(last, self.state.cheapest_from)
+    /// A backfill's rules for a slice that ends at block `last`; a follower's too up to
+    /// `handed` ([`Self::rules_of`]).
+    pub fn rules(&self, last: u64) -> Rules {
+        Rules::at(last, self.state.cheapest_from, self.state.reuse_from)
     }
 
     fn save(&self) -> Result<()> {
@@ -257,7 +271,7 @@ impl StorageSlices {
         level: u8,
         last: u64,
         hash: &B256,
-        search: Search,
+        rules: Rules,
         head: &[(u64, &StorageDiff)],
         end: &dyn EndState,
         sink: &mut Sink,
@@ -275,7 +289,7 @@ impl StorageSlices {
             "state1 storage: diffs missing among blocks {first} to {last}"
         );
         let diff = sd::union(range.into_iter().map(|(_, d)| d));
-        self.build(cut, level, hash, search, sd::stream(&diff), end, sink)
+        self.build(cut, level, hash, rules, sd::stream(&diff), end, sink)
     }
 
     /// Writes one slice's contract sections and section 7. The entries of section 7, which
@@ -286,7 +300,7 @@ impl StorageSlices {
         cut: Cut,
         level: u8,
         hash: &B256,
-        search: Search,
+        rules: Rules,
         diffs: Stream,
         end: &dyn EndState,
         sink: &mut Sink,
@@ -296,7 +310,7 @@ impl StorageSlices {
             cut,
             level,
             hash,
-            search,
+            rules,
         };
         let path = self.dir.join("entries.tmp");
         let mut spool = BufWriter::with_capacity(
@@ -331,7 +345,7 @@ impl StorageSlices {
         cut: Cut,
         n: u64,
         hash: B256,
-        search: Search,
+        rules: Rules,
         lower: Option<u32>,
         emit: impl Fn(u8) -> bool,
         end: &dyn EndState,
@@ -373,13 +387,13 @@ impl StorageSlices {
                 match lower {
                     Some(m) => Some(m),
                     None if emit(level) => {
-                        Some(self.slice(cut, level, n, &hash, search, &[], end, sink)?)
+                        Some(self.slice(cut, level, n, &hash, rules, &[], end, sink)?)
                     }
                     None => None,
                 }
             } else if emit(level) {
                 let all = DiffFile::open(&self.side_path(level, n))?;
-                Some(self.build(cut, level, &hash, search, all.contracts(), end, sink)?)
+                Some(self.build(cut, level, &hash, rules, all.contracts(), end, sink)?)
             } else {
                 None
             };
