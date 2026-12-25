@@ -44,7 +44,10 @@ pub struct Built {
     pub m7: u32,
 }
 
+/// `slices.json`. A field this build does not know is refused: it may name a switch the
+/// slices sent from here went by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     chain: u64,
     /// The base block, `S`.

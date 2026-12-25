@@ -23,7 +23,7 @@
 //! redone from disk: the copy's journal, the diff of the block being finalized (written
 //! before it), its merges (`merged` lags the copy by at most one block), the head above the
 //! copy (rebuilt from the source). Slices, merges and crowns come out the same from the
-//! same blocks; version and ready records do not (a version's cover depends on the merges
+//! same blocks and the same switch block (`cheapest_from`, kept in this directory); version and ready records do not (a version's cover depends on the merges
 //! stored by then), so their bytes are kept in `follow.json` before they are sent, and sent
 //! again as kept.
 
@@ -164,7 +164,11 @@ pub struct StoredSlice {
 }
 
 /// `follow.json`.
+///
+/// A field this build does not know is refused: it may name a switch the slices sent from
+/// here went by.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FollowState {
     /// The slices a cover may take, by `(level, last block)`, only those no stored slice
     /// above them holds.
@@ -372,7 +376,7 @@ impl<C: WorkCopy> Follower<C> {
     /// a directory that has the block already it changes nothing.
     pub fn take_cheapest_counts(&mut self) -> Result<()> {
         if self.state.cheapest_from.is_none() {
-            self.state.cheapest_from = Some(self.sent_to + 1);
+            self.state.cheapest_from = Some(self.sent_to.max(self.state.sent) + 1);
             self.save()?;
         }
         Ok(())

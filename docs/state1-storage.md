@@ -410,7 +410,8 @@ of the database at the base block it replays storage block by block through ever
 follower has published (the changes from our own Erigon's traces, as the storage job reads
 them), writing section 7, the contracts' sections and the storage sidecars of every slice
 still in a cover, at the follower's own `m` choices. Resumable in steps of at most 8 hours,
-each record a function of the chain alone. The follower writes kind-43 versions only from
+each record a function of the chain and, once the chunk counts are switched, of the
+directory's switch block (state1-versions.md, *Changing the search*). The follower writes kind-43 versions only from
 the first block after the backfill reaches it; the versions before stay kind 35, account
 reads only, since `version:<R>` is written once.
 

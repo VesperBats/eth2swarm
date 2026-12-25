@@ -156,8 +156,16 @@ below, this section holds:
     (`cheapest_from` in the follower's `follow.json`, and in a backfill's `slices.json`), and
     later runs go by it with or without the flag. A follower that ran an older build runs
     once without the flag first, until the blocks it had published are final: that build did
-    not record the last block it sent. Nothing published is written again. An
-    older build must not run in that directory afterwards: it does not know the block.
+    not record the last block it sent. Nothing published is written again:
+    only slices that end at or after the block get cheaper.
+    - A build from before the flag must not run in that directory afterwards. It drops the
+      block and sends the head's slices again by first fit: other bytes under identifiers
+      already stored. Builds since then refuse a state file with a field they do not know.
+    - The block is known to its directory only. A second directory that writes slices of
+      blocks already published under the same owner (a backfill started over, or later a
+      follower over the next base) takes a block of its own, and so writes other bytes
+      under the same identifiers. So go on in the old directory; once it has the block, a
+      second one needs a way to be given it first, which is not built.
   - Storage slices (docs/state1-storage.md, section 7 and the contract sections) use section
     0's placement rule, both searches and kind 47 (state1-storage.md, *Chunk parts*).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their

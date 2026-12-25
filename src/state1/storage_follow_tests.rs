@@ -975,6 +975,35 @@ fn one_process_at_a_time_works_in_the_slices() {
     t.side("slices");
 }
 
+/// A build refuses a directory whose state names what it does not know, and writes nothing.
+#[test]
+fn a_state_with_an_unknown_field_is_refused() {
+    let mut t = Setup::new("unknown");
+    let (dir, work) = (t.dir.join("slices"), t.dir.join("work"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let side =
+        format!(r#"{{"chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[],"later":1}}"#);
+    std::fs::write(dir.join("slices.json"), &side).unwrap();
+    let e = StorageSlices::open(&dir, CHAIN, S).err().expect("refused");
+    assert!(format!("{e:#}").contains("unknown field `later`"), "{e:#}");
+    std::fs::write(dir.join("slices.json"), side.replace(r#","later":1"#, "")).unwrap();
+    StorageSlices::open(&dir, CHAIN, S).unwrap();
+
+    let state = super::follow::FollowState {
+        merged: S,
+        ..Default::default()
+    };
+    let known = serde_json::to_string(&state).unwrap();
+    let file = work.join("follow.json");
+    std::fs::write(&file, known.replacen('{', r#"{"later":1,"#, 1)).unwrap();
+    let e = Follower::open(&work, t.copy(), None, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("unknown field `later`"), "{e}");
+    std::fs::write(&file, known).unwrap();
+    Follower::open(&work, t.copy(), None, &mut t.out).unwrap();
+}
+
 #[test]
 fn the_slices_do_not_share_the_followers_directory() {
     let t = Setup::new("shared");

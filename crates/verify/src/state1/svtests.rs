@@ -900,10 +900,9 @@ fn the_storage_chunk_count_is_pinned() {
     // 4,091 bytes are one record there, a byte too many here.
     let one = [(0u32, 2045usize), (1 << 22, 2046)];
     assert_eq!(choose_m(&one, 23), 1);
-    assert_eq!(
-        choose_m_in(&one, 23, STORAGE_CHUNK_ROOM, Search::Cheapest),
-        2
-    );
+    for search in [Search::FirstFit, Search::Cheapest] {
+        assert_eq!(choose_m_in(&one, 23, STORAGE_CHUNK_ROOM, search), 2);
+    }
 }
 
 /// A section-7 entry that names another chunk count: the contract's honest chunk does not
