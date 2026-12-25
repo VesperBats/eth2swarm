@@ -220,9 +220,11 @@ export async function balances(world, read, holder, tokens, stop = () => false, 
     const readOne = typeof read === 'function' && read.withBudget ? read.withBudget(budget) : read;
     const run = async (data) => {
       halt();
+      const left = budget.left;
       const r = await world.call(address, data, readOne).catch((e) => {
         if (notTheToken(e) || !again(e)) throw e;
         halt();
+        budget.left = left;
         return world.call(address, data, readOne);
       });
       return r.status === 'done' ? r.output : null;

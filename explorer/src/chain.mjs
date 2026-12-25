@@ -1047,7 +1047,7 @@ export class Chain {
    * block reuses what the first read (`#inWorld`).
    */
   async tokenBalances(holder, tokens, { current = true } = {}) {
-    const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop, nodeFailure) });
+    const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop, (e) => nodeFailure(e) && e.name !== 'TimeoutError') });
     return this.#onWholeBase(async (state, bases, b) => {
       const atBase = async (some, why) => ({ ...(await this.#inWorld(state, bases, list(some))), head: false, atBase: why });
       if (!current) return atBase(tokens, 'Asked');
@@ -1077,7 +1077,7 @@ export class Chain {
       const unread = r.tokens.flatMap((t, i) => (t.unread ? [i] : []));
       if (unread.length) {
         for (const i of unread) said(r.tokens[i]);
-        // Those from the base, each with its block; a base not there leaves them as they are.
+        // Those from the base, each with its block; a base not read leaves them as they are.
         try {
           const old = await atBase(unread.map((i) => tokens[i]), 'Unread');
           old.tokens.forEach((t, k) => {
@@ -1085,7 +1085,7 @@ export class Chain {
             if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp, why: r.tokens[unread[k]].unread } };
           });
         } catch (e) {
-          if (this.disposed || bases !== this.state1 || notTheToken(e) || notARecords(e)) throw e;
+          if (this.disposed || bases !== this.state1 || notTheToken(e)) throw e;
           console.warn(`the base's token balances: ${e.message}`);
         }
       }
