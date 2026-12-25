@@ -556,7 +556,8 @@ enum Command {
         /// (docs/state1-versions.md, *SliceRecord*), from the first block on that no earlier
         /// run can have sent a slice for. Recorded in the directory: later runs keep it, with
         /// or without the flag. Without it, the search before that one. Readers read both.
-        /// After an older build, run once without it first; see there, *Changing the search*.
+        /// After an older build, run without it first, until the blocks that build published
+        /// are final; see there, *Changing the search*.
         #[arg(long)]
         cheapest_chunk_counts: bool,
     },

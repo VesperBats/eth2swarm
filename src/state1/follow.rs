@@ -22,10 +22,10 @@
 //! **Resuming** (the job rule, `.claude/agent/long-jobs.md`). Everything a stop can cut is
 //! redone from disk: the copy's journal, the diff of the block being finalized (written
 //! before it), its merges (`merged` lags the copy by at most one block), the head above the
-//! copy (rebuilt from the source). Slices, merges and crowns come out the same from the
-//! same blocks and the same switch block (`cheapest_from`, kept in this directory); version and ready records do not (a version's cover depends on the merges
-//! stored by then), so their bytes are kept in `follow.json` before they are sent, and sent
-//! again as kept.
+//! copy (rebuilt from the source). Slices, merges and crowns come out the same from the same
+//! blocks and the same switch block (`cheapest_from`, kept in this directory); version and
+//! ready records do not (a version's cover depends on the merges stored by then), so their
+//! bytes are kept in `follow.json` before they are sent, and sent again as kept.
 
 use super::code_stage::code_objects;
 use super::disk::Disk;
@@ -155,6 +155,7 @@ pub(super) fn fits(n: u64, s: u64, level: u8) -> bool {
 
 /// A stored slice: its last block's hash and its sections' chunk counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StoredSlice {
     pub hash: B256,
     pub m: [u32; 5],
@@ -376,7 +377,8 @@ impl<C: WorkCopy> Follower<C> {
     /// a directory that has the block already it changes nothing.
     pub fn take_cheapest_counts(&mut self) -> Result<()> {
         if self.state.cheapest_from.is_none() {
-            self.state.cheapest_from = Some(self.sent_to.max(self.state.sent) + 1);
+            let now = sent_to(&self.state, self.copy.block().0);
+            self.state.cheapest_from = Some(self.sent_to.max(now) + 1);
             self.save()?;
         }
         Ok(())
