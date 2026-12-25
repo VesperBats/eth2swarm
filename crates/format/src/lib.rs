@@ -1,7 +1,8 @@
 //! The format of the eth2swarm datasets, without I/O: the record codecs of addr1, tx1,
 //! blocks1 and lc1 with their identifiers, Swarm chunk and file addresses, single owner
-//! chunks, the slice cover, the beacon branches and the chain table. state1's codecs are
-//! still in `ethswarm-verify`.
+//! chunks, the slice cover, the beacon branches and the chain table. The codecs of
+//! state1, lc1's postage proofs, the feed updates, the manifests and the catalog are still in
+//! `ethswarm-verify`.
 //!
 //! Publishers and readers share this crate. What a reader decides (which record to fetch
 //! next, what a light client or a proof makes trustworthy) is not here. It depends on no

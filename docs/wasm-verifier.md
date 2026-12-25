@@ -16,7 +16,7 @@ so the browser runs the code the tests run.
 | Crate | Path | What |
 |---|---|---|
 | `ethswarm-format` | `crates/format` | The datasets' format without I/O, for publishers and readers: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table; the records of lc1 (but the postage proofs), blocks1, tx1 and addr1, with the slice cover tx1 and addr1 share; blocks1's beacon branch check and body and receipts checks (`alloy-consensus` without `std`, with `k256`). `HeadRecord`'s serde derive is behind the `serde` feature, which the tool turns on. It depends on crates.io packages only, nothing from git or by path, and so never on Myotis (`tests/no_myotis.rs`). |
-| `ethswarm-verify` | `crates/verify` | What a reader decides, without I/O, over that format, whose modules it re-exports under its own paths: lc1's light client (Myotis's `myotis-consensus`, BLS through `blst`) and postage proofs; the reader's decisions for blocks1 (`blocks1::read`), tx1 (`tx1::{lookup, read}`) and addr1 (`addr::read`); state1's records, trie core (RLP, accounts, trie nodes and proofs) and step reader. |
+| `ethswarm-verify` | `crates/verify` | What a reader decides, without I/O, over that format, whose modules it re-exports under its own paths: lc1's light client (Myotis's `myotis-consensus`, BLS through `blst`) and postage proofs; the reader's decisions for blocks1 (`blocks1::read`), tx1 (`tx1::{lookup, read}`) and addr1 (`addr::read`); state1's records, trie core (RLP, accounts, trie nodes and proofs) and step reader; the catalog (`catalog`), with the feed updates (`feed`) and manifests (`manifest`) it is read through ([catalog-feed.md](catalog-feed.md)). |
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
 | `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}`, `lc1::{record, verify, source::ChainSpec}` and `blocks1::{beacon, layout, receipts}`, `tx::{layout, lookup}`, `addr::layout` and the cover in `addr::slice` re-export the core, so their paths are unchanged; its blocks1 reader drives the core's `blocks1::read::Trusted`. |
 
@@ -69,6 +69,8 @@ moves to Myotis, except `ethswarm-format`, which stays here (app plan, *Owner de
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
 - `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
+- `crates/wasm/js/catalog.mjs`: finds and checks the newest catalog of a feed
+  ([catalog-feed.md](catalog-feed.md), *Reading it*).
 
 ## Building and testing
 

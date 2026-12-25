@@ -8,10 +8,9 @@ publish = false
 
 # The base of the dependency order: format <- readers (Myotis) <- the ethswarm tool. This
 # crate must never depend on Myotis, directly or through another crate, or the two
-# repositories would depend on each other in a circle. So it
-# depends on crates.io packages only, nothing by path or from git (owner's decision,
-# 2026-12-25), and on no `myotis*` or `ethswarm*` package from crates.io.
-# tests/no_myotis.rs checks both.
+# repositories would depend on each other in a circle. So it depends on crates.io
+# packages only, nothing by path or from git (owner's decision, 2026-12-25), and on no
+# `myotis*` or `ethswarm*` package from crates.io. tests/no_myotis.rs checks both.
 [dependencies]
 # `k256`: SOC signer recovery (secp256k1, pure Rust, builds for wasm32).
 # No `std`: it would bring getrandom, which has no source of randomness in a wasm module
