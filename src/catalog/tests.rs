@@ -287,8 +287,10 @@ async fn the_feed_moves_to_another_batch() {
         .unwrap();
     let next = bee.buy_batch(24_000 * 20_000, 18, "next").await.unwrap();
     assert_eq!(publisher(&bee, next).restamp(&state).await.unwrap(), 2);
-    let s = State::open(&state).unwrap();
-    assert!(s.updates.iter().all(|u| u.batch == next && u.confirmed));
+    {
+        let s = State::open(&state).unwrap();
+        assert!(s.updates.iter().all(|u| u.batch == next && u.confirmed));
+    }
     // A run stopped inside an update: its chunks are on the batch, the state says only that
     // they were begun. Every bucket it fills up counts once.
     {

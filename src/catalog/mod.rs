@@ -93,9 +93,9 @@ pub enum Command {
         /// The feed's owner (or its key, below).
         #[arg(required_unless_present = "key")]
         owner: Option<Address>,
-        /// The owner's private key, to learn its address.
+        /// The owner's private key, to learn its address. Not looked at with an owner given.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
-        key: Option<PrivateKeySigner>,
+        key: Option<String>,
     },
 }
 
@@ -170,8 +170,15 @@ pub async fn run(bee: &Bee, command: Command) -> Result<()> {
             println!("{}", std::str::from_utf8(&file)?);
         }
         Command::Feed { owner, key } => {
-            let owner = owner.or(key.map(|k| k.address()));
-            print_feed(&feed_of(owner.context("no owner")?))?
+            let owner = match owner {
+                Some(owner) => owner,
+                // Its value is never repeated in the error.
+                None => key
+                    .and_then(|k| k.trim().parse::<PrivateKeySigner>().ok())
+                    .context("the key (ETH2SWARM_KEY) is not a private key")?
+                    .address(),
+            };
+            print_feed(&feed_of(owner))?
         }
     }
     Ok(())

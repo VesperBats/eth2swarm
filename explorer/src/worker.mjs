@@ -267,8 +267,8 @@ function newChain() {
 }
 
 // The catalog feed (docs/explorer-app.md, *The catalog*): what was last read of it, when it
-// was last tried, and the read in flight. Read beside the pages, never waited for.
-const feed = { last: null, tried: null, reading: null };
+// was last tried, the read in flight, and whether the node changed under it. Read beside the pages, never waited for.
+const feed = { last: null, tried: null, reading: null, again: false };
 
 const publicConfig = ({ owners: o, segments, state1Sources }) => ({ owners: o, segments, state1Sources });
 
@@ -299,6 +299,10 @@ function catalogSoon(missing = false) {
     .catch((e) => console.warn('the catalog:', e))
     .finally(() => {
       feed.reading = null;
+      if (!feed.again) return;
+      feed.again = false;
+      if (!feed.last?.catalog || feed.last.error) feed.tried = null;
+      catalogSoon();
     });
 }
 
@@ -487,7 +491,8 @@ const ops = {
   },
   setNode({ node }) {
     const info = setNode(node);
-    // A read of the catalog that failed says nothing of this node.
+    // A read of the catalog that failed says nothing of this node: again, after one in flight.
+    feed.again = Boolean(feed.reading);
     if (!feed.last?.catalog || feed.last.error) {
       feed.tried = null;
       setTimeout(catalogSoon, 0);

@@ -44,6 +44,16 @@ test('a live entry this version cannot read leaves the dataset as shipped', () =
   assert.deepEqual([r.segments.blocks1, r.owners.blocks1, r.owners.tx1], [c.segments.blocks1, o(1), o(6)]);
 });
 
+test('a readable retiring entry stands in for a live one this version cannot read', () => {
+  const next = (dataset, fields = {}) => ({ ...entry(dataset, 9, fields), unknownKinds: [99] });
+  const r = withCatalog(config(), catalog(
+    range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 500, 2000, 'retiring'), next('blocks1', { first: 1500, last: null }),
+    entry('state1', 7, { base: 20, last: null, status: 'retiring' }), next('state1', { base: 30, last: null }),
+    entry('head', 8, { status: 'retiring' }), next('head')));
+  assert.deepEqual(r.segments.blocks1, [{ owner: o(5), first: 0, last: 499 }, { owner: o(6), first: 500, last: 2000 }]);
+  assert.deepEqual([r.owners.state1, r.owners.head], [o(7), o(8)]);
+});
+
 test('new owners replace the shipped ones', () => {
   const c = config();
   const r = withCatalog(c, catalog(

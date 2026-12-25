@@ -9,13 +9,21 @@ import { DATASETS, SEGMENTED } from './config.mjs';
 export const DAILY_S = 24 * 3600;
 export const HOURLY_S = 3600;
 
+// An older blocks1 segment is read from its end record, which only an ended one has. So of the
+// others only the newest segment is taken: the live one or, without one, a retiring one that
+// reaches past every ended one.
+function blocks1List(entries) {
+  const ended = entries.filter((e) => e.status === 'ended');
+  const end = (e) => e.last ?? Infinity;
+  const newest = entries.find((e) => e.status === 'live')
+    ?? entries.find((e) => e.status === 'retiring' && ended.every((o) => end(o) <= end(e)));
+  return newest ? [newest, ...ended] : ended;
+}
+
 // The segments of a dataset (config.mjs, `segments`) from its entries: every block is the
 // first entry's that covers it, in their order of preference, so no two overlap.
 function segmentsOf(dataset, entries) {
-  // An older blocks1 segment is read from its end record, which only an ended one has: of the
-  // others only the first is taken, and a retiring one only where nothing else is there.
-  const lasting = entries.filter((e, i) => i === 0 || e.status === 'ended');
-  const list = dataset === 'blocks1' ? lasting : entries;
+  const list = dataset === 'blocks1' ? blocks1List(entries) : entries;
   const out = [];
   for (const e of list) {
     let from = e.first;
@@ -35,14 +43,16 @@ function segmentsOf(dataset, entries) {
 
 /**
  * `shipped` (config.mjs's config) with the owners the `catalog` names for its chain. A
- * dataset the catalog has no readable entry for, or a live one that is not, keeps the shipped one: the catalog may be
- * older than the release, or need a newer one. No catalog: `shipped` itself.
+ * dataset the catalog has no readable entry for keeps the shipped one: the catalog may be
+ * older than the release, or need a newer one. So does one whose live entry is not readable,
+ * unless a readable retiring one still stands in for it. No catalog: `shipped` itself.
  */
 export function withCatalog(shipped, catalog) {
   if (!catalog) return shipped;
   // A live entry this version cannot read: its other entries alone would show an ended
   // dataset where the shipped owner may still be read.
-  const unread = (d) => catalog.datasets.some((e) => e.chain === shipped.chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length);
+  const unread = (d) => catalog.datasets.some((e) => e.chain === shipped.chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length)
+    && entriesOf(catalog, shipped.chain, d).every((e) => e.status === 'ended');
   const entries = (d) => (unread(d) ? [] : entriesOf(catalog, shipped.chain, d));
   const owners = { ...shipped.owners };
   const segments = { ...shipped.segments };
@@ -55,7 +65,9 @@ export function withCatalog(shipped, catalog) {
   }
   const lc1 = unread('lc1') ? null : lc1Entry(catalog, shipped.chain, shipped.anchor.period);
   if (lc1) owners.lc1 = lc1.owner;
-  const head = unread('head') ? null : headEntry(catalog, shipped.chain);
+  // The head being replaced, while the new one needs a newer version.
+  const head = headEntry(catalog, shipped.chain)
+    ?? (needsNewer(catalog, shipped.chain).includes('head') ? entries('head').find((e) => e.status === 'retiring') : null);
   if (head) owners.head = head.owner;
   // The newest state first, then older bases where a node lacks it: live, ended, retiring.
   const rank = ['live', 'ended', 'retiring'];

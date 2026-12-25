@@ -324,7 +324,9 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   update again on a new batch, before the old one runs out.
 
 `scripts/mainnet/run-catalog.sh` runs `publish` on the files of one directory (`key`,
-`list.json`, `batch`, `state/`), daily from `e2s-catalog.timer` once both are installed.
+`list.json`, `batch`, `state/`), daily from `e2s-catalog.timer` once both are installed. A run that
+fails is mailed to `MAIL_TO` (`~/.config/e2s/mail.env`); the feed's batch is among those
+`e2s-mainnet-batch-watch` mails about ([mainnet-run.md](mainnet-run.md)).
 
 **`crates/verify`** (`catalog`, `feed`, `manifest`) holds the checks without I/O, and
 **`crates/wasm/js/catalog.mjs`** the reader over them ([wasm-readers.md](wasm-readers.md),
