@@ -442,7 +442,7 @@ impl<C: WorkCopy> Follower<C> {
         // Each block looked for beside the merge asks for the chain's head, below; here only a
         // start does. Once the head waits, it does so until the merge is done, and no node is
         // asked: one that is down does not end the merge.
-        if self.merging.is_some() && self.chain == 0 {
+        if self.merging.is_some() && self.chain == 0 && !self.waits_for_merge() {
             self.chain = src.head()?;
         }
         let waits = self.waits_for_merge();
@@ -465,8 +465,7 @@ impl<C: WorkCopy> Follower<C> {
         }
         self.more_blocks = false;
         let (copy_n, _) = self.copy.block();
-        let finalized = src.finalized()?;
-        let more = self.merging.is_none() && finalized > copy_n && !self.head.is_empty();
+        let more = self.merging.is_none() && !self.head.is_empty() && src.finalized()? > copy_n;
         let head_first = std::mem::take(&mut self.finalized_last);
         if more && !head_first {
             // The block must still be the one the head holds.
