@@ -35,10 +35,10 @@ const BACKFILL: usize = 2;
 /// How long the node is not asked again after a read failed.
 const QUIET: Duration = Duration::from_secs(60);
 
-/// The same after a block's time for reads was used up, or the node did not have a block: less
-/// than a slot, so that at the head every block goes on with the reads, and a step that
+/// The same after a block's time for reads was used up, or the node did not have a block: with
+/// the reads before it less than a slot, so that at the head every block goes on with them, and a step that
 /// publishes many blocks does not wait for each.
-const PAUSE: Duration = Duration::from_secs(8);
+const PAUSE: Duration = Duration::from_secs(5);
 
 /// Keeps of `all` (one block's appearances) what the tip index holds.
 pub fn tip_appearances(all: Vec<Appearance>) -> Vec<Appearance> {
@@ -178,7 +178,7 @@ pub struct Published {
     /// The batch they are stamped with.
     #[serde(default)]
     batch: Option<B256>,
-    /// No block is read before this, after a read failed.
+    /// No block is read before this, after one was not to be had.
     #[serde(skip)]
     quiet: Option<Instant>,
     /// The blocks of a piece whose reads were not finished: kept for the next try.
@@ -192,7 +192,8 @@ pub struct Published {
 /// Where a missing block is read, and where objects go.
 pub trait Io {
     /// The block `number` with hash `hash`, or `None` where the node has no such block or the
-    /// time for reads is used up. An error keeps the publisher off the node for a while.
+    /// time for reads is used up: a short pause. An error keeps the publisher off the node for
+    /// longer.
     async fn read(&self, number: u64, hash: B256) -> Result<Option<Indexed>>;
     /// Publishes `objects`, and returns once all are stored.
     async fn put(&self, objects: Vec<Object>) -> Result<()>;
