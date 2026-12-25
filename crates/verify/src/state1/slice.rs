@@ -3,8 +3,9 @@
 //! block's parent (`start`) and at its last block (`end`), and the changed children of the
 //! hash groups at depths 3 to 6.
 //!
-//! A bucket's entry follows from those two states alone, so every slice that ends at the
-//! same block from the same start is byte for byte the same, however it was computed:
+//! A bucket's entry follows from those two states and the publisher's rule for what it leaves
+//! out ([`Reuse`]) alone, so every slice that ends at the same block from the same start by the
+//! same rule is byte for byte the same, however it was computed:
 //! - Its accounts at `end` do not fit one record (the base's rule): form 1, its top nodes at
 //!   `end`, and below them the records the representation at `start` does not already hold.
 //!   All of them when the bucket was a list at `start`. Otherwise a child of a written node

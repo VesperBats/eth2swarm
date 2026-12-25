@@ -146,6 +146,14 @@ impl StorageSlices {
         Reuse::at(last, self.state.reuse_from)
     }
 
+    /// The backfill's rule for the first block a follower finalizes here, whose slices the
+    /// backfill may have sent in part; none if the backfill was not asked for the new one, or
+    /// a follower has saved here since. After that block a follower goes by its own.
+    pub fn take_over(&mut self, last: u64) -> Option<Reuse> {
+        let from = self.state.reuse_from.take()?;
+        Some(Reuse::at(last, Some(from)))
+    }
+
     fn save(&self) -> Result<()> {
         write_atomic(
             &self.dir.join("slices.json"),

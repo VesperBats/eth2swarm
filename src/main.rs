@@ -336,7 +336,8 @@ enum Command {
         /// Leave records out of the slices that the state before them holds, whatever changed
         /// above them (docs/state1-versions.md, *Below the cut*), from the first block on that
         /// no earlier run can have sent a slice for. Recorded in the directory: later runs keep
-        /// it, with or without the flag. Without it, the rule before that one. Readers read both.
+        /// it, with or without the flag; `state1-follow` needs its own. Without it, the rule
+        /// before that one. Readers read both.
         #[arg(long)]
         reuse_held_nodes: bool,
     },

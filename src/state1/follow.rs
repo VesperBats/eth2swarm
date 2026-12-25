@@ -724,6 +724,7 @@ impl<C: WorkCopy> Follower<C> {
                 .and_then(|(_, s)| s.m7);
             let tries = src.tries().context("state1 follow: no storage tries")?;
             let end = tries.view(n, hash)?;
+            let reuse = side.take_over(n).unwrap_or(reuse);
             // One sink for the records and the flush after them.
             let out = std::cell::RefCell::new(&mut *out);
             side.finalize(

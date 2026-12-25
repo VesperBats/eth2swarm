@@ -174,7 +174,8 @@ below, this section holds:
     must be the same bytes, so the new rule holds from the first block on that no earlier run
     of that directory can have sent a slice for. The block is kept (`reuse_from` in the
     follower's `follow.json`, and in a backfill's `slices.json`), and later runs go by it with
-    or without the flag. Nothing published is written again. An older build must not run in
+    or without the flag. A follower that takes over from a backfill needs the flag itself; only
+    the first block it finalizes there still goes by the backfill's. Nothing published is written again. An older build must not run in
     that directory afterwards: it does not know the block. Nor can a new directory for blocks
     already uploaded under the same key know them: there the old directory is resumed, or the
     flag is left out.

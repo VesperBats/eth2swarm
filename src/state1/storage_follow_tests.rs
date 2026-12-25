@@ -606,6 +606,16 @@ fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
     t.backfill(&other, &mut side, S + 150);
     side.reuse_held_nodes().unwrap();
     assert_eq!(side.reuse(merged + 1), Reuse::SameParent, "never moves");
+
+    // A follower takes over: the block the backfill may have cut goes by the backfill's rule.
+    assert_eq!(side.take_over(S + 151), Some(Reuse::SamePath));
+    assert_eq!(side.take_over(S + 152), None, "then by its own");
+    drop(side);
+    let mut side = t.side("backfill");
+    assert!(
+        side.take_over(S + 151).is_some(),
+        "until that block is saved"
+    );
 }
 
 /// The diff of a head block, as the follower holds it.
