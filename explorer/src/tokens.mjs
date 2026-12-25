@@ -129,32 +129,11 @@ export function stateReader(state, header) {
  * A state1 reader's versioned reads (`accountAt()`, `codeAt()`, `storageAt()`) under the
  * names `stateReader` reads by, for a header above the base's block.
  */
-const atVersion = (state) => ({
+export const atVersion = (state) => ({
   account: (address, header) => state.accountAt(address, header),
   code: (address, header) => state.codeAt(address, header),
   storage: (address, slots, header) => state.storageAt(address, slots, header),
 });
-
-/** Why a version's state could not be read, where the base's still may be. */
-const NOT_AT_VERSION = new Set(['NoStorage', 'Missing', 'VerifyError']);
-
-/**
- * `stateReader` over the version at `header`'s block. State that is not there, does not
- * verify, or is not published (`NoStorage`) ends the whole list as `NotAtVersion` (`why`:
- * the failure's name): the caller reads the base, so that every balance is of one block and
- * none is lost that the base can prove.
- */
-export function versionReader(state, header) {
-  const wrap = (read) => Object.assign(async (needs) => {
-    try {
-      return await read(needs);
-    } catch (e) {
-      if (!NOT_AT_VERSION.has(e?.name)) throw e;
-      throw Object.assign(new Error(`not readable at block ${header.number}: ${e.message}`, { cause: e }), { name: 'NotAtVersion', why: e.name });
-    }
-  }, { withBudget: (budget) => wrap(read.withBudget(budget)) });
-  return wrap(stateReader(atVersion(state), header));
-}
 
 function reader(state, header, budget) {
   const outside = (a) => Object.assign(new Error(`the state data this explorer reads does not hold ${a}`), { name: 'Outside' });
@@ -207,7 +186,7 @@ function reader(state, header, budget) {
 }
 
 /** Failures that are not a token's own: the list stops, and the read throws them. */
-const NOT_THE_TOKEN = new Set(['NotAtVersion', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
+const NOT_THE_TOKEN = new Set(['NoStorage', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
 
 function notTheToken(e) {
   return NOT_THE_TOKEN.has(e?.name) || e instanceof WebAssembly.RuntimeError || /trapped earlier/.test(e?.message ?? '');
@@ -220,7 +199,8 @@ function notTheToken(e) {
  * does not, or not as text the page shows); `decimals` as the token answers, or null;
  * `balance` a bigint; `notes` what of `decimals` and `symbol` could not be read (the balance
  * stands). `{address, error}` for a token whose `balanceOf` failed: not a contract, a revert,
- * or state that could not be read (`missing` true when it is not on the node yet). Failures
+ * or state that could not be read (`missing` true when it is not on the node yet, `unread`
+ * when it is not there or does not verify, so another block's may do). Failures
  * that are not the token's (a node that refuses, a chain replaced, a module that trapped)
  * end the list and are thrown; so does `stop()` turning true before a token or a call. One
  * token at a time: its reads are paced like the rest of the page's.
@@ -246,7 +226,7 @@ export async function balances(world, read, holder, tokens, stop = () => false) 
       balance = decodeUint((await run(calls.balanceOf(holder))) ?? '0x');
     } catch (e) {
       if (notTheToken(e)) throw e;
-      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside' });
+      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside', unread: e.name === 'Missing' || e.name === 'VerifyError' });
       continue;
     }
     if (balance === null) {

@@ -7,7 +7,7 @@
 // what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
-import { balances, stateReader, versionReader } from './tokens.mjs';
+import { atVersion, balances, stateReader } from './tokens.mjs';
 
 /** The token-balance reads one EVM world serves before a new one is made. */
 const WORLD_READS = 50;
@@ -1037,26 +1037,45 @@ export class Chain {
    * that block's verified header, from the first whole base this
    * node has (`wholeBase`: a part cannot run a call). `{block, blockHash, timestamp, head,
    * atBase, owner, tokens}`: `head` for a block not final yet, `atBase` for the base's.
+   * A token whose state that version does not give is read at the base, `older` its
+   * `{block, timestamp}`; when the first one's is not given, the whole list is.
    * `{noWholeBase: true}` when the node has none of the release's whole bases, or null when
    * the release names no state1 or this build reads none; a build without the
    * EVM throws `NoEvm`. The EVM module loads on the first call; a second token at the same
    * block reuses what the first read (`#inWorld`).
    */
   async tokenBalances(holder, tokens) {
-    const use = async (world, read, stop) => ({ tokens: await balances(world, read, holder, tokens, stop) });
+    const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop) });
     return this.#onWholeBase(async (state, bases, b) => {
-      const v = b.noStorageUntil > this.now() ? null : await this.#versionHeader(b);
-      if (v) {
+      const atBase = async (some) => ({ ...(await this.#inWorld(state, bases, list(some))), head: false, atBase: true });
+      const v = !tokens.length || b.noStorageUntil > this.now() ? null : await this.#versionHeader(b);
+      if (!v) return atBase(tokens);
+      let r;
+      try {
+        // The first token alone: a version whose state this node does not have, or that
+        // does not verify, costs one token's reads, not the list's.
+        r = await this.#inWorld(state, bases, list(tokens.slice(0, 1)), v.header);
+        if (r.tokens[0].unread) return atBase(tokens);
+        if (tokens.length > 1) r.tokens.push(...(await this.#inWorld(state, bases, list(tokens.slice(1)), v.header)).tokens);
+      } catch (e) {
+        // The follower publishes accounts only: not tried again for a minute.
+        if (e?.name !== 'NoStorage') throw e;
+        b.noStorageUntil = this.now() + 60;
+        return atBase(tokens);
+      }
+      const unread = r.tokens.flatMap((t, i) => (t.unread ? [i] : []));
+      if (unread.length) {
+        // Those from the base, each with its block; a base that fails leaves them as they are.
         try {
-          return { ...(await this.#inWorld(state, bases, use, v.header)), head: v.head, atBase: false };
+          const old = await atBase(unread.map((i) => tokens[i]));
+          old.tokens.forEach((t, k) => {
+            if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp } };
+          });
         } catch (e) {
-          // State this version does not give: the whole list from the base (`versionReader`).
-          if (e?.name !== 'NotAtVersion') throw e;
-          // The follower publishes accounts only: not tried again for a minute.
-          if (e.why === 'NoStorage') b.noStorageUntil = this.now() + 60;
+          if (this.disposed || bases !== this.state1 || e instanceof WebAssembly.RuntimeError) throw e;
         }
       }
-      return { ...(await this.#inWorld(state, bases, use)), head: false, atBase: true };
+      return { ...r, head: v.head, atBase: false };
     });
   }
 
@@ -1226,7 +1245,7 @@ export class Chain {
     // A chain replaced or a reader swapped meanwhile stops the read at its next step.
     const stop = () => this.disposed || bases !== this.state1;
     try {
-      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, (at ? versionReader : stateReader)(state, header), stop)) };
+      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, stateReader(at ? atVersion(state) : state, header), stop)) };
     } finally {
       w.uses--;
       if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();

@@ -1442,7 +1442,7 @@ function tokenSection(address, seq) {
     const missing = r.tokens.filter((t) => t.missing).length;
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
     const at = ['As of block ', blockAt(r.block, r.timestamp), r.atBase ? ', the state1 base' : r.head ? ' (not final yet)' : '', ', verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root.',
-      r.atBase ? ' Not the current balance: no newer contract storage was found on this node, so a transfer since then does not show here.' : ''];
+      r.atBase ? ' Not the current balance: no newer contract storage could be read and verified from this node, so a transfer since then does not show here.' : ''];
     if (!shown.length) {
       const gotten = r.tokens.filter((t) => !t.missing);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
@@ -1458,6 +1458,7 @@ function tokenSection(address, seq) {
             h('td', {}, t.error
               ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : shownAsData(t.error, 200))
               : [t.decimals === null ? `${count(t.balance)} (raw: no decimals read)` : units(t.balance, t.decimals),
+                t.older ? h('span', { class: 'muted' }, ' (as of block ', blockAt(t.older.block, t.older.timestamp), ', the state1 base: this token\'s newer storage could not be read and verified)') : null,
                 t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
             h('td', {}, addrLink(t.address)))))))));
     }

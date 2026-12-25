@@ -925,10 +925,12 @@ test('token balances: at the newest version with storage, else at the base', asy
   let fails = null;
   // The one token they fail for, or all.
   let only = null;
+  let baseFails = false;
   const account = { nonce: 1n, balance: 0n, storageRoot: hash(5), codeHash: hash(6) };
   const read = (at) => async (a, slots, header) => {
     log.push([at, header.number]);
     if (at === 'storageAt' && fails && (!only || a === only)) throw Object.assign(new Error('not there'), { name: fails });
+    if (at === 'storage' && baseFails) throw Object.assign(new Error('too many requests'), { name: 'Unavailable' });
     return { block: header.number, account, slots: new Map(slots.map((s) => [s, at === 'storageAt' ? 8n : 7n])) };
   };
   r.State1 = class {
@@ -977,11 +979,16 @@ test('token balances: at the newest version with storage, else at the base', asy
   // The version's records are not on this node yet: the base, and the version again next time.
   const atBase = { block: 90, head: false, atBase: true, balance: 7n };
   for (fails of ['Missing', 'VerifyError']) assert.deepEqual(await get(), atBase, fails);
-  // One token of several that the version does not give: the whole list from the base.
+  // One token of several that the version does not give: that one from the base.
   only = addr(0x15);
   fails = 'Missing';
   const two = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
-  assert.deepEqual([two.block, ...two.tokens.map((x) => x.balance)], [90, 7n, 7n]);
+  assert.deepEqual([two.block, ...two.tokens.map((x) => [x.balance, x.older])], [99, [8n, undefined], [7n, { block: 90, timestamp: 1090 }]]);
+  // The base fails too: the version's balances stand.
+  baseFails = true;
+  const half = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
+  assert.deepEqual([half.block, half.tokens[0].balance, half.tokens[1].missing], [99, 8n, true]);
+  baseFails = false;
   only = null;
   // Any other failure is the token's own, at the version.
   fails = 'OverBudget';
