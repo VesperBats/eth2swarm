@@ -3,13 +3,14 @@
 //! content, and versions read back through the version reader.
 
 use super::follow::{Follower, Header, Out, Source, WorkCopy};
-use super::work::{BlockDiff, Buckets, Edit, Refs};
+use super::work::{BlockDiff, Buckets, Edit, Refs, range_changes};
 use super::work_tests::{MemBuckets, MemRefs, account, hash, mem_refs, prefix_of, root_of};
 use alloy::primitives::{B256, keccak256};
 use anyhow::{Result, anyhow};
 use ethswarm_verify::state1::account::Account;
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::{self, Rules};
 use ethswarm_verify::state1::testkit::{self, keys_under, upper};
 use ethswarm_verify::state1::vread::OpenVersion;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -743,4 +744,85 @@ fn a_follower_reuses_held_nodes_only_when_told_and_never_for_a_sent_slice() {
         new + 100 < old,
         "{new} records with the switch, {old} without"
     );
+}
+
+/// The account side of a merge made on its thread is the slice of its blocks by the
+/// switches' rules: built here from the blocks' diffs, it has the same records and counts,
+/// where either old rule makes others.
+#[test]
+fn a_merge_on_its_thread_takes_the_account_slice_by_the_switches() {
+    let dir = std::env::temp_dir().join(format!("state1-follow-rules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Adjacent buckets that do not fit one record together, for the search, and a bucket
+    // whose extension is split at the merge's start and whole at its end, for the reuse.
+    let spot = keccak256(b"spot");
+    let mut next = spot;
+    next.0[2] ^= 2;
+    let crowd: Vec<B256> = [keys_under(&spot, 23, 25, 1), keys_under(&next, 23, 25, 2)].concat();
+    let at = keccak256(b"below an extension");
+    let mut near = at;
+    near.0[4] ^= 0x80;
+    let ground = keys_under(&at, 40, 300, 1);
+    let split = keys_under(&near, 40, 1, 2)[0];
+    let all = crowd.iter().chain(&ground).chain([&split]);
+    let accounts: State = all.map(|k| (*k, account(1))).collect();
+    let prefixes: BTreeSet<u32> = accounts.keys().map(prefix_of).collect();
+    assert_eq!(prefixes.len(), 3);
+    let at_base = Header {
+        number: S,
+        hash: hash(S),
+        parent: B256::ZERO,
+        state_root: B256::ZERO,
+        slot: S,
+    };
+    let base: Vec<Entry> = accounts.clone().into_iter().collect();
+    let synthetic = testkit::mainnet(CHAIN, S, hash(S), &base, &[], &[]);
+    let mut out = Records(synthetic.records.into_iter().collect());
+    let copy = fixture_copy(&at_base, &accounts, &[]);
+    let mut chain = Chain {
+        blocks: vec![],
+        base: accounts,
+        prefixes,
+        lag: 5,
+        behind: 0,
+    };
+    let merge = 256;
+    while chain.tip() < merge + 6 {
+        let n = chain.tip() + 1;
+        let mut changes: Changes = crowd
+            .iter()
+            .chain(&ground[7..8])
+            .map(|k| (*k, Some(account(3000 + 3 * n))))
+            .collect();
+        if n == 200 {
+            changes.push((split, None));
+        }
+        chain.push(changes, "");
+    }
+    let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
+    f.take_cheapest_counts().unwrap();
+    f.reuse_held_nodes().unwrap();
+    let mut diffs: BTreeMap<u64, BlockDiff> = BTreeMap::new();
+    while f.step(&mut chain, &mut out).unwrap() {
+        if let Some(d) = f.head.last() {
+            diffs.entry(d.number).or_insert_with(|| d.clone());
+        }
+    }
+    assert_eq!(f.state.merged, merge + 1);
+    let range: Vec<&BlockDiff> = diffs.range(129..=merge).map(|(_, d)| d).collect();
+    assert_eq!(range.len(), 128);
+    let (buckets, refs) = range_changes(&range);
+    let build = |rules| {
+        let hash = hash(merge);
+        let b = slice::build(CHAIN, Cut::Mainnet, 7, &hash, rules, &buckets, &refs).unwrap();
+        (b.m, b.records.into_iter().collect::<BTreeMap<_, _>>())
+    };
+    let want = build(Rules::at(merge, Some(0), Some(0)));
+    assert_eq!(f.state.stored[&(7, merge)].m, want.0);
+    for (id, rec) in &want.1 {
+        assert_eq!(out.0.get(id), Some(rec), "record {id}");
+    }
+    assert!(build(Rules::at(merge, None, Some(0))) != want, "search");
+    assert!(build(Rules::at(merge, Some(0), None)) != want, "reuse");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1058,6 +1058,81 @@ fn beside(name: &str, switched: bool) {
     }
 }
 
+/// The storage side of a merge made on its thread is the slice of its blocks by the switches'
+/// rules, small codes and all: built here from the blocks' diffs, it has the same records (the
+/// sink refuses other bytes), where the old rules and no codes make others.
+#[test]
+fn a_merge_on_its_thread_goes_by_the_switches() {
+    let mut t = Setup::new("merge-rules");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    f.take_cheapest_counts().unwrap();
+    f.reuse_held_nodes().unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    let merge = 256;
+    // Contract 7 has another shape at the merge's end than at its start, block 128.
+    t.grow_toggling(merge - 3);
+    t.burst();
+    t.grow(merge, "");
+    t.grow_toggling(merge + 70);
+    for b in &mut t.chain.blocks {
+        let c = [
+            &[0xef, 1, 0],
+            &keccak256(b.header.number.to_be_bytes())[..20],
+        ]
+        .concat();
+        b.codes.push((keccak256(&c), c));
+    }
+    let mut diffs: BTreeMap<u64, Kept> = BTreeMap::new();
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+        let n = f.tip().0;
+        if n > S && !diffs.contains_key(&n) {
+            let b = &t.chain.blocks[(n - S - 1) as usize];
+            let kept = Kept {
+                storage: f_diff(&t, &b.header).clone(),
+                codes: small(&b.codes),
+            };
+            diffs.insert(n, kept);
+        }
+    }
+    assert_eq!((f.merging().unwrap().0, f.copy.block.0), (merge, merge));
+    let store = t.chain.tries.as_ref().unwrap().shared();
+    let blocks: Vec<(u64, &Kept)> = diffs.range(..=merge).map(|(n, k)| (*n, k)).collect();
+    let hash = t.chain.blocks[(merge - S - 1) as usize].header.hash;
+    let build = |name: &str, rules: Rules, codes: bool| {
+        let mut side = t.side(name);
+        if codes {
+            side.pack_from(S + 1).unwrap();
+        }
+        let mut out = Records(HashMap::new());
+        let end = store.view(&[]);
+        let put = &mut |id, rec| out.put(id, rec);
+        let m7 = side.slice(Cut::Mainnet, 7, merge, &hash, rules, &blocks, &end, put);
+        (m7.unwrap(), out.0)
+    };
+    let new = Rules::at(merge, Some(0), Some(0));
+    let want = build("want", new, true);
+    let others = [
+        build("search", Rules::at(merge, None, Some(0)), true),
+        build("reuse", Rules::at(merge, Some(0), None), true),
+        build("codes", new, false),
+    ];
+    drop(store);
+    f.pace = Pace::new(0);
+    while f.merging().is_some() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.stored[&(7, merge)].m7, Some(want.0));
+    let has = |r: &HashMap<B256, Vec<u8>>| r.iter().all(|(id, rec)| t.out.0.get(id) == Some(rec));
+    assert!(has(&want.1));
+    for (i, other) in others.iter().enumerate() {
+        assert!(other.1 != want.1, "the slices differ, {i}");
+    }
+}
+
 /// The diff of a head block, as the follower holds it.
 fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
     t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()
