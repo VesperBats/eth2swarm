@@ -357,6 +357,24 @@ impl Setup {
         }
     }
 
+    /// [`Self::grow`], with contract 7: slots that share their first two nibbles, and at
+    /// every other block one that shares neither, which splits the extension above them: the
+    /// rules differ in what they write below it.
+    fn grow_toggling(&mut self, to: u64) {
+        let of = |x| (0..).filter(move |p| hashed(*p)[0] == x);
+        let cluster: Slots = of(0x11).take(200).map(|p| (p, p + 1)).collect();
+        while self.chain.tip() < to {
+            let n = self.chain.tip() + 1;
+            let mut s = evolve(self.chain.state(n - 1), n - S);
+            let mut c = cluster.clone();
+            if n.is_multiple_of(2) {
+                c.insert(of(0x22).next().unwrap(), 1);
+            }
+            s.insert(7, c);
+            self.chain.push(s, "");
+        }
+    }
+
     /// Runs the backfill's own steps over the chain's blocks up to `to`, with a stop after
     /// each 20th block's commit, before its slices are made.
     fn backfill(&mut self, store: &Store, side: &mut StorageSlices, to: u64) {
@@ -564,20 +582,20 @@ fn held_nodes_are_reused_only_once_asked_for_and_never_in_a_slice_sent_before() 
         let mut t = Setup::new(name);
         let dir = t.dir.join("work");
         let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
-        t.grow(S + 90, "");
+        t.grow_toggling(S + 80);
         t.run(&mut f);
         let tip = f.tip().0;
         assert!(tip > f.copy.block.0 + 1, "a head that is sent again");
         assert_eq!(from(&t), [None, None], "not asked for");
         let mut want = [None, None];
-        for (to, ask) in [(150, switch), (200, false), (260, switch)] {
+        for (to, ask) in [(86, switch), (92, false), (98, switch)] {
             drop(f.storage);
             f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
             if ask {
                 f.reuse_held_nodes().unwrap();
                 want = [Some(tip + 2), None];
             }
-            t.grow(S + to, "");
+            t.grow_toggling(S + to);
             t.run(&mut f);
             assert_eq!(from(&t), want, "later starts move nothing");
             t.check(S + to);
@@ -592,7 +610,7 @@ fn held_nodes_are_reused_only_once_asked_for_and_never_in_a_slice_sent_before() 
 #[test]
 fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
     let mut t = Setup::new("reuse-backfill");
-    t.grow(S + 150, "");
+    t.grow_toggling(S + 150);
     let other = store(&t.dir.join("backfill.redb"), &t.chain.base);
     let mut side = t.side("backfill");
     t.backfill_until(&other, &mut side, S + 150, S + 40);
