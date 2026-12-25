@@ -747,8 +747,8 @@ fn a_follower_reuses_held_nodes_only_when_told_and_never_for_a_sent_slice() {
 }
 
 /// The account side of a merge made on its thread is the slice of its blocks by the
-/// switches' rules: built here from the blocks' diffs, it has the same records and counts,
-/// where either old rule makes others.
+/// switches' rules: built here from the blocks' diffs, every record of it is sent and the
+/// counts are the same, where either old rule makes others.
 #[test]
 fn a_merge_on_its_thread_takes_the_account_slice_by_the_switches() {
     let dir = std::env::temp_dir().join(format!("state1-follow-rules-{}", std::process::id()));

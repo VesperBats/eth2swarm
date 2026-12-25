@@ -1059,8 +1059,8 @@ fn beside(name: &str, switched: bool) {
 }
 
 /// The storage side of a merge made on its thread is the slice of its blocks by the switches'
-/// rules, small codes and all: built here from the blocks' diffs, it has the same records (the
-/// sink refuses other bytes), where the old rules and no codes make others.
+/// rules, small codes and all: built here from the blocks' diffs, every record of it is sent
+/// (the sink refuses other bytes), where the old rules and no codes make others.
 #[test]
 fn a_merge_on_its_thread_goes_by_the_switches() {
     let mut t = Setup::new("merge-rules");
