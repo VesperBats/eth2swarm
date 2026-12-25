@@ -41,6 +41,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::Context;
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, under};
+use ethswarm_verify::state1::slice::Search;
 use ethswarm_verify::state1::sslice::{
     ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change, section7,
 };
@@ -182,6 +183,7 @@ fn with_storage(
             cut: version.cut,
             level: e.level,
             hash: &e.hash,
+            search: Search::FirstFit,
         };
         let at = |n: u64| &states[(n - MAINNET_AT) as usize];
         let (start, end) = (at(e.last - (1 << e.level)), at(e.last));

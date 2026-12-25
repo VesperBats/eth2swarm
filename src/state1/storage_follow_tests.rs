@@ -20,6 +20,7 @@ use anyhow::{Result, anyhow, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Search;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
 use ethswarm_verify::state1::trie::streamed_root;
@@ -356,6 +357,15 @@ impl Setup {
         }
     }
 
+    /// One block that fills a contract with so many slots that its section of a slice takes
+    /// other chunk counts by the two searches.
+    fn burst(&mut self) {
+        let n = self.chain.tip() + 1;
+        let mut s = evolve(self.chain.state(n - 1), n - S);
+        s.get_mut(&5).unwrap().extend(slots(10_000, 16_000, n));
+        self.chain.push(s, "");
+    }
+
     /// Runs the backfill's own steps over the chain's blocks up to `to`, with a stop after
     /// each 20th block's commit, before its slices are made.
     fn backfill(&mut self, store: &Store, side: &mut StorageSlices, to: u64) {
@@ -547,6 +557,67 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     }
 }
 
+/// The storage slices take the cheapest chunk counts with the accounts': from the block a
+/// follower, or a backfill, was told at, the ones before it as they were sent.
+#[test]
+fn the_storage_slices_take_the_cheapest_counts_when_told() {
+    let mut t = Setup::new("counts");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 100, "");
+    t.run(&mut f);
+    drop(f.storage);
+    let mut f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.take_cheapest_counts().unwrap();
+    assert_eq!(f.state.cheapest_from, Some(S + 102));
+    t.grow(S + 109, "");
+    t.burst();
+    t.grow(S + 200, "");
+    t.run(&mut f);
+    for n in [1, 64, 99, 100, 101, 102, 128, 150, 192, 200] {
+        t.check(S + n);
+    }
+
+    // A backfill told at the base: from its second block on. Its records are its own.
+    let to = S + 130;
+    let run = |t: &mut Setup, name: &str, cheapest: bool| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        if cheapest {
+            side.take_cheapest_counts().unwrap();
+            side.take_cheapest_counts().unwrap();
+        }
+        assert_eq!(side.search(S + 1), Search::FirstFit);
+        let after = [Search::FirstFit, Search::Cheapest][cheapest as usize];
+        assert_eq!(side.search(S + 2), after);
+        let kept = std::mem::take(&mut t.out);
+        t.backfill(&db, &mut side, to);
+        std::mem::replace(&mut t.out, kept).0
+    };
+    let first_fit = run(&mut t, "first", false);
+    let cheapest = run(&mut t, "cheapest", true);
+    assert!(cheapest.len() < first_fit.len());
+    // A follower that goes on from a backfill leaves the block it may have begun to its
+    // search, whichever of the two takes the cheapest counts, and the later ones to its own.
+    let (first_fit, cheapest) = (Search::FirstFit, Search::Cheapest);
+    for (name, own, begun) in [
+        ("first", cheapest, first_fit),
+        ("cheapest", first_fit, cheapest),
+    ] {
+        let mut side = t.side(name);
+        assert_eq!(side.search_of(to + 1, own), own, "not handed over yet");
+        // Not at a block whose cover it does not hold, and nothing is noted then.
+        assert!(side.hand_over(to - 1).is_err());
+        assert_eq!(side.search_of(to + 1, own), own);
+        side.hand_over(to + 1).unwrap();
+        drop(side);
+        let mut side = t.side(name);
+        side.hand_over(to + 1).unwrap();
+        assert_eq!(side.search_of(to + 1, own), begun);
+        assert_eq!(side.search_of(to + 2, own), own);
+    }
+}
+
 /// The diff of a head block, as the follower holds it.
 fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
     t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()
@@ -610,6 +681,92 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     for n in [171, 180, 200] {
         t.check(S + n);
     }
+}
+
+/// The block after a backfill's last, whose slices a stop may have cut, is sent by a follower
+/// as the backfill sends it, though the two search the chunk counts differently. After that no
+/// backfill goes on in the directory.
+#[test]
+fn a_follower_sends_the_block_a_backfill_may_have_begun_as_the_backfill_does() {
+    // The database a block before it: the follower sends it as a head block.
+    hand_over_at("begun", S + 64, false);
+}
+
+/// As before, the stop between the database's commit of the block and its slices: the follower
+/// sends it as a final block.
+#[test]
+fn a_follower_sends_the_final_block_a_backfill_may_have_begun_as_the_backfill_does() {
+    hand_over_at("committed", S + 56, true);
+}
+
+fn hand_over_at(name: &str, n: u64, committed: bool) {
+    let mut t = Setup::new(name);
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    let at = if committed { n } else { n - 1 };
+    t.grow(n - 3, "");
+    t.burst();
+    t.grow(at + 70, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, at);
+    let copy = f.copy;
+
+    // A backfill to `to`, left after the slices of block `end`.
+    let run = |t: &mut Setup, name: &str, cheapest: bool, to: u64, end: u64| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        if cheapest {
+            side.take_cheapest_counts().unwrap();
+        }
+        let kept = std::mem::take(&mut t.out);
+        t.backfill_until(&db, &mut side, to, end);
+        (db, side, std::mem::replace(&mut t.out, kept).0)
+    };
+    let (_, _, first_fit) = run(&mut t, "first", false, n, n);
+    let (_, _, begun) = run(&mut t, "cheapest", true, n, n);
+    let (db, mut side, records) = run(&mut t, "slices", true, at, n - 1);
+    // In the slices of block `n` itself, not only in those the backfill wrote before it.
+    assert!(
+        begun
+            .iter()
+            .any(|(id, rec)| !records.contains_key(id)
+                && first_fit.get(id).is_some_and(|r| r != rec)),
+        "the searches differ here"
+    );
+    for (id, rec) in records {
+        t.out.put(id, rec).unwrap();
+    }
+    if committed {
+        let b = &t.chain.blocks[(n - S - 1) as usize];
+        let block = Fetched {
+            number: n,
+            hash: b.header.hash,
+            parent: b.header.parent,
+            changes: b.storage.clone(),
+            codes: b.codes.clone(),
+        };
+        let mut hook = Slices::start(&db, &mut side, (CHAIN, S), n, &mut t.out).unwrap();
+        let mut layer = db.view(&[]).apply(&block.changes).unwrap();
+        hook.before(&db.view(&[]), &mut layer, &block).unwrap();
+        db.commit_block(&layer, n, block.hash).unwrap();
+    }
+    assert_eq!(side.merged().0, n - 1);
+    t.chain.tries = Some(Tries::with_slices(db).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    t.grow(at + 75, "");
+    t.run(&mut f);
+    assert!(f.copy.block.0 > n);
+    for (id, rec) in &begun {
+        assert_eq!(t.out.0.get(id), Some(rec), "record {id}");
+    }
+    t.check(at + 75);
+
+    drop(f.storage);
+    let mut side = t.side("slices");
+    let db = t.chain.tries.as_ref().unwrap().store();
+    let e = Slices::start(db, &mut side, (CHAIN, S), at + 9, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("a state1-follow may have published"), "{e}");
 }
 
 /// The re-cut rule against the trie: after every block a listed contract's cut has only
@@ -816,6 +973,35 @@ fn one_process_at_a_time_works_in_the_slices() {
     assert!(e.to_string().contains("slices.lock"), "{e:#}");
     drop(first);
     t.side("slices");
+}
+
+/// A build refuses a directory whose state names what it does not know, and writes nothing.
+#[test]
+fn a_state_with_an_unknown_field_is_refused() {
+    let mut t = Setup::new("unknown");
+    let (dir, work) = (t.dir.join("slices"), t.dir.join("work"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let side =
+        format!(r#"{{"chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[],"later":1}}"#);
+    std::fs::write(dir.join("slices.json"), &side).unwrap();
+    let e = StorageSlices::open(&dir, CHAIN, S).err().expect("refused");
+    assert!(format!("{e:#}").contains("unknown field `later`"), "{e:#}");
+    std::fs::write(dir.join("slices.json"), side.replace(r#","later":1"#, "")).unwrap();
+    StorageSlices::open(&dir, CHAIN, S).unwrap();
+
+    let state = super::follow::FollowState {
+        merged: S,
+        ..Default::default()
+    };
+    let known = serde_json::to_string(&state).unwrap();
+    let file = work.join("follow.json");
+    std::fs::write(&file, known.replacen('{', r#"{"later":1,"#, 1)).unwrap();
+    let e = Follower::open(&work, t.copy(), None, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("unknown field `later`"), "{e}");
+    std::fs::write(&file, known).unwrap();
+    Follower::open(&work, t.copy(), None, &mut t.out).unwrap();
 }
 
 #[test]

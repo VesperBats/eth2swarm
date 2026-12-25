@@ -22,10 +22,10 @@
 //! **Resuming** (the job rule, `.claude/agent/long-jobs.md`). Everything a stop can cut is
 //! redone from disk: the copy's journal, the diff of the block being finalized (written
 //! before it), its merges (`merged` lags the copy by at most one block), the head above the
-//! copy (rebuilt from the source). Slices, merges and crowns come out the same from the
-//! same blocks; version and ready records do not (a version's cover depends on the merges
-//! stored by then), so their bytes are kept in `follow.json` before they are sent, and sent
-//! again as kept.
+//! copy (rebuilt from the source). Slices, merges and crowns come out the same from the same
+//! blocks and the same switch block (`cheapest_from`, kept in this directory); version and
+//! ready records do not (a version's cover depends on the merges stored by then), so their
+//! bytes are kept in `follow.json` before they are sent, and sent again as kept.
 
 use super::code_stage::code_objects;
 use super::disk::Disk;
@@ -39,7 +39,7 @@ use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
-use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::slice::{self, Search};
 use ethswarm_verify::state1::storage::StorageVersion;
 use ethswarm_verify::state1::versions::{self, CoverEntry, Ready, Version};
 use serde::{Deserialize, Serialize};
@@ -155,6 +155,7 @@ pub(super) fn fits(n: u64, s: u64, level: u8) -> bool {
 
 /// A stored slice: its last block's hash and its sections' chunk counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StoredSlice {
     pub hash: B256,
     pub m: [u32; 5],
@@ -164,7 +165,11 @@ pub struct StoredSlice {
 }
 
 /// `follow.json`.
+///
+/// A field this build does not know is refused: it may name a switch the slices sent from
+/// here went by.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FollowState {
     /// The slices a cover may take, by `(level, last block)`, only those no stored slice
     /// above them holds.
@@ -182,6 +187,25 @@ pub struct FollowState {
     /// that changes nothing has the same root, and gets these bytes.
     #[serde(default)]
     pub finalized_version: Option<(B256, Vec<u8>)>,
+    /// The first block whose slices take their chunk counts by [`Search::Cheapest`], once
+    /// [`Follower::take_cheapest_counts`] was asked for; those before it, and all without it,
+    /// by [`Search::FirstFit`]. A slice sent again after a restart must be the same bytes, so
+    /// it never moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cheapest_from: Option<u64>,
+    /// The highest block a slice was sent for: a restart forgets the head's slices, and a
+    /// block without a version leaves no other trace.
+    #[serde(default)]
+    pub sent: u64,
+}
+
+/// The last block a slice may have been sent for, by what `state` names and the copy's block
+/// `n` (its versions and slices too: a build before `sent` kept only those). A stop may have
+/// come while the next block's was sent.
+fn sent_to(state: &FollowState, n: u64) -> u64 {
+    let versions = state.versions.keys().map(|(b, _)| *b);
+    let stored = state.stored.keys().map(|(_, last)| *last);
+    versions.chain(stored).fold(n.max(state.sent), u64::max) + 1
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -216,6 +240,8 @@ pub struct Follower<C: WorkCopy> {
     /// The last finalized diffs, oldest first, at most `2^HEAD_LEVELS`.
     window: VecDeque<BlockDiff>,
     pub state: FollowState,
+    /// The last block a run before this one may have sent a slice for ([`sent_to`]).
+    sent_to: u64,
     /// The storage side, if this follower publishes storage: its slices, and the storage
     /// diffs of the blocks in `head`.
     pub(super) storage: Option<StorageSlices>,
@@ -256,6 +282,7 @@ impl<C: WorkCopy> Follower<C> {
             Err(e) => return Err(e.into()),
         };
         let (n, _) = copy.block();
+        let sent_to = sent_to(&state, n);
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
         for b in low + 1..=n {
@@ -269,6 +296,7 @@ impl<C: WorkCopy> Follower<C> {
             head: vec![],
             window,
             state,
+            sent_to,
             storage,
             storage_head: vec![],
             codes: Default::default(),
@@ -342,6 +370,23 @@ impl<C: WorkCopy> Follower<C> {
             }
         }
         Ok(())
+    }
+
+    /// Takes the chunk counts of the slices by [`Search::Cheapest`] from the first block on
+    /// that no earlier run can have sent a slice for. Called right after [`Self::open`]; on
+    /// a directory that has the block already it changes nothing.
+    pub fn take_cheapest_counts(&mut self) -> Result<()> {
+        if self.state.cheapest_from.is_none() {
+            let now = sent_to(&self.state, self.copy.block().0);
+            self.state.cheapest_from = Some(self.sent_to.max(now) + 1);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// How the chunk counts of a slice that ends at block `last` are searched.
+    fn search(&self, last: u64) -> Search {
+        Search::at(last, self.state.cheapest_from)
     }
 
     fn save(&self) -> Result<()> {
@@ -467,11 +512,12 @@ impl<C: WorkCopy> Follower<C> {
             let len = 1u64 << level;
             let range = self.diffs_from(n - len + 1)?;
             let (bc, hc) = range_changes(&range);
-            let built = slice::build(chain, cut, level, &h.hash, &bc, &hc)?;
+            let built = slice::build(chain, cut, level, &h.hash, self.search(n), &bc, &hc)?;
             for (id, rec) in built.records {
                 out.put(id, rec)?;
             }
-            let m7 = match &self.storage {
+            let search = self.search(n);
+            let m7 = match &mut self.storage {
                 None => None,
                 Some(side) => {
                     let above: Vec<(u64, &StorageDiff)> = self
@@ -482,13 +528,20 @@ impl<C: WorkCopy> Follower<C> {
                         .collect();
                     let tries = src.tries().context("state1 follow: no storage tries")?;
                     let end = tries.view(n, h.hash)?;
-                    Some(
-                        side.slice(cut, level, n, &h.hash, &above, &end, &mut |id, rec| {
-                            out.put(id, rec)
-                        })?,
-                    )
+                    side.hand_over(n)?;
+                    Some(side.slice(
+                        cut,
+                        level,
+                        n,
+                        &h.hash,
+                        side.search_of(n, search),
+                        &above,
+                        &end,
+                        &mut |id, rec| out.put(id, rec),
+                    )?)
                 }
             };
+            self.state.sent = self.state.sent.max(n);
             self.state.stored.insert(
                 (level, n),
                 StoredSlice {
@@ -654,6 +707,7 @@ impl<C: WorkCopy> Follower<C> {
     /// storage), from it.
     fn merge_storage(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<()> {
         let (n, hash) = self.copy.block();
+        let search = self.search(n);
         let Some(side) = &mut self.storage else {
             return Ok(());
         };
@@ -683,12 +737,15 @@ impl<C: WorkCopy> Follower<C> {
                 .and_then(|(_, s)| s.m7);
             let tries = src.tries().context("state1 follow: no storage tries")?;
             let end = tries.view(n, hash)?;
+            side.hand_over(n)?;
+            let search = side.search_of(n, search);
             // One sink for the records and the flush after them.
             let out = std::cell::RefCell::new(&mut *out);
             side.finalize(
                 self.copy.cut(),
                 n,
                 hash,
+                search,
                 lower,
                 |_| true,
                 &end,
@@ -741,6 +798,7 @@ impl<C: WorkCopy> Follower<C> {
                     cut,
                     level,
                     &hash,
+                    self.search(n),
                     &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, copy))),
                     &hashes,
                     &mut |id, rec| out.put(id, rec),
