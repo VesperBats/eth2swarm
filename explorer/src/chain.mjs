@@ -972,6 +972,7 @@ export class Chain {
       let indexFirst = null;
       let indexRoles = null; // the roles every segment read detects
       let indexLast = null; // the newest block of the newest segment read
+      let indexEnd = null; // the last block the newest segment's index can reach, once it ended
       const gaps = [];
       let unread = null; // from the older segment on that this node did not return
       for (let i = 0; i < segs.length && found.length < limit; i++) {
@@ -993,7 +994,10 @@ export class Chain {
           break;
         }
         indexLast ??= seg.last === null ? head.lastBlock : Math.min(head.lastBlock, seg.last);
-        if (seg.last !== null && head.lastBlock < seg.last) gaps.push({ first: head.lastBlock + 1, last: seg.last });
+        // An ended window holds no block after its last one, whatever end the segment names.
+        const end = i === 0 && b.ended ? Math.min(seg.last ?? b.trusted.number, b.trusted.number) : seg.last;
+        if (i === 0) indexEnd = end === null ? null : end - ((end + 1) % 64);
+        if (end !== null && head.lastBlock < end) gaps.push({ first: head.lastBlock + 1, last: end });
         if (seg.first !== null && head.firstBlock > seg.first) gaps.push({ first: seg.first, last: head.firstBlock - 1 });
         // `before` in a newer segment: this one from its newest entry.
         // An index may reach above its segment too, where a newer one is preferred: from there.
@@ -1028,8 +1032,6 @@ export class Chain {
       const firstBlock = await this.#firstBlock();
       const top = b.trusted.number;
       const r = { entries: found, more };
-      // The block the newest index is read up to at most: its segment's end, or an ended window's.
-      const end = b.ended ? Math.min(segs[0].last ?? top, top) : segs[0].last;
       return {
         entries: r.entries.map((e) => ({
           block: e.block,
@@ -1046,7 +1048,7 @@ export class Chain {
         blocksFirst: firstBlock,
         trustedNumber: top,
         finalNumber: lc.state.blockNumber ?? top,
-        indexEnd: end === null ? null : end - ((end + 1) % 64),
+        indexEnd,
         lcStale: Boolean(lc.behind || lc.refreshError),
       };
     });

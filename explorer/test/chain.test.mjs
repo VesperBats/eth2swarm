@@ -958,6 +958,17 @@ test('an address page says how far the index can grow: the finalized block, and 
   assert.equal((await read(short))[0], 99, 'not past the end the release names, where its entries stop');
   const far = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 1400 }] } };
   assert.equal((await read(far, { ended: true }))[3], 63, 'an ended window ends the index before the end the release names');
+  // As it is read: an index of whole units, in a window that ended at block 100.
+  const whole = segmentReaders([]);
+  whole.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: this.owner === live.owner ? 63 : 100 }; };
+  const { trust: find } = whole.Blocks1.prototype;
+  whole.Blocks1.prototype.trust = async function () { return { ...(await find.call(this)), ended: true }; };
+  for (const last of [null, 100, 1400]) {
+    const config = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last }] } };
+    const a = await new Chain({ e2s, src: {}, config, trust: trust(400), readers: whole }).addressEntries(addr(7), { limit: 3 });
+    assert.deepEqual([a.indexLast, a.indexEnd, a.gaps[0]], [63, 63, { first: 64, last: 100 }]);
+    assert.match(indexReach(a).text, /index ends\.$/);
+  }
   const cut = segmentReaders([]);
   cut.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: 100 }; };
   const c = new Chain({ e2s, src: {}, config: short, trust: trust(), readers: cut });
