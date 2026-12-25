@@ -905,6 +905,17 @@ export class Chain {
     return head;
   }
 
+  // Before a read that a gap would fail (`logs`): waits for how far the older address indexes
+  // go by now, but only those whose blocks not covered yet are among `from` to `to`.
+  async #askIndexes(from, to) {
+    await this.#use(({ lc, head }) => Promise.all(this.segs.addr1
+      .filter((seg) => seg.last !== null && seg.index && seg.index.head.lastBlock < Math.min(seg.last, to) && seg.last >= from)
+      .map(async (seg) => {
+        await this.#indexHead(seg, lc, head);
+        await seg.index?.reading;
+      })));
+  }
+
   // Keeps an older segment's index head, unless one that covers more was kept meanwhile.
   #keepIndex(seg, epoch, head) {
     if (!(seg.index?.head.lastBlock > head.lastBlock)) seg.index = { epoch, head };
@@ -1466,7 +1477,8 @@ export class Chain {
    * blocks or has blocks the index does not cover is `OutOfWindow`, and one that needs too many reads `OverBudget`: never a part
    * of the answer.
    */
-  async logs({ address, from, to }, waited = false) {
+  async logs({ address, from, to }) {
+    await this.#askIndexes(from, to);
     const EMITTER = ROLE.EMITTER;
     const blocks = new Set();
     let before = { block: to + 1, slot: 0 };
@@ -1479,16 +1491,6 @@ export class Chain {
       if (r.unread && from <= r.unread.last) throw Object.assign(new Error(`the node did not return the address index of blocks up to ${r.unread.last}, and logs from ${from} on are asked for: try again, or another node`), { name: 'OutOfWindow', firstBlock: first });
       if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
       const gap = r.gaps.find((g) => g.first <= to && g.last >= from);
-      if (gap && !waited) {
-        // Not between two segments, so an older index leaves it: it may be being asked how far
-        // it goes by now, or have answered since this page was read. Read once more after that.
-        const older = this.segs.addr1.filter((seg) => seg.last !== null);
-        const within = (seg, a, b) => seg.last >= a && (seg.first ?? 0) <= b;
-        if (older.some((seg) => within(seg, Math.max(gap.first, from), Math.min(gap.last, to)))) {
-          await Promise.all(older.filter((seg) => within(seg, from, to)).map((seg) => seg.index?.reading));
-          return this.logs({ address, from, to }, true);
-        }
-      }
       if (gap) throw Object.assign(new Error(`the address index does not cover blocks ${gap.first} to ${gap.last}, and logs from ${from} to ${to} are asked for`), { name: 'OutOfWindow', firstBlock: gap.last + 1 });
       // The index may be behind the verified blocks: what it lacks would be missing unsaid.
       if (page === 0 && !(to <= r.indexLast)) throw Object.assign(new Error(`logs are read up to block ${r.indexLast}, the newest the address index covers, and ${to} is after it`), { name: 'OutOfWindow' });

@@ -314,7 +314,8 @@ RPC subset alike, while their upload is not finished or the node has only a part
   `addressEntries` names in `gaps` the blocks among the segments that no index covers, and
   the address page names them too. Whether it covers more by now is asked once per
   light-client epoch, beside the reads and not in front of them: an address page may show
-  the older state once, while `logs` waits for the answer before it refuses a range.
+  the older state once, while `logs` waits for the answer when its range has blocks the
+  index did not cover.
 - **`historyReach()`** asks the node how far each segment goes, as a hint for the page: an
   older index's `last` is the newest block it covers. The reads after it go at least that far.
 

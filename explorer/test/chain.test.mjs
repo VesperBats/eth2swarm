@@ -956,6 +956,7 @@ test('segments: logs see an older index that grew while their page was read, and
 test('segments: logs over two older indexes that both grew', async () => {
   const r = segmentReaders([]);
   let grown = false;
+  let entries = [];
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
   r.Addr1.prototype.head = async function () {
     if (this.owner === addr(0xa2)) return { firstBlock: 89, lastBlock: 100 };
@@ -963,16 +964,21 @@ test('segments: logs over two older indexes that both grew', async () => {
     if (grown) await wait(first === 40 ? 20 : 1);
     return { firstBlock: first, lastBlock: grown ? last : part };
   };
-  r.Addr1.prototype.entries = async function (a, head) { return { entries: [], more: false, firstBlock: head.firstBlock }; };
+  r.Addr1.prototype.entries = async function (a, head, { before }) { return { entries: this.owner === addr(0xa1) && !(before?.block === 65) ? entries : [], more: false, firstBlock: head.firstBlock }; };
   let epoch = 7;
   const lc = trust();
   const { refresh } = lc;
   lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
   const addr1 = [{ owner: addr(0xa0), first: 40, last: 60 }, { owner: addr(0xa1), first: 61, last: 88 }, { owner: addr(0xa2), first: 89, last: null }];
-  const c = new Chain({ e2s, src: {}, config: { ...segConfig, segments: { ...segConfig.segments, addr1 } }, trust: lc, readers: r });
-  assert.equal((await c.addressEntries(addr(7), { limit: 10 })).gaps.length, 2);
-  [grown, epoch] = [true, 8];
-  assert.deepEqual(await c.logs({ address: addr(7), from: 50, to: 95 }), []);
+  for (const n of [0, 250]) { // 250: the newer of them fills a page, the older one is on the next
+    [grown, epoch] = [false, epoch + 1];
+    entries = [];
+    const c = new Chain({ e2s, src: {}, config: { ...segConfig, segments: { ...segConfig.segments, addr1 } }, trust: lc, readers: r });
+    assert.equal((await c.addressEntries(addr(7), { limit: 10 })).gaps.length, 2);
+    [grown, epoch] = [true, epoch + 1];
+    entries = Array.from({ length: n }, (_, i) => ({ block: 65, slot: 300 - i, roles: 0x01 }));
+    assert.deepEqual(await c.logs({ address: addr(7), from: 50, to: 95 }), []);
+  }
 });
 
 test('segments: a bad head record of a partly covered older index is said by the next read', async () => {
