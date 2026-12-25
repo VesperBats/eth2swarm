@@ -514,7 +514,6 @@ impl<C: WorkCopy> Follower<C> {
             let m7 = match &mut self.storage {
                 None => None,
                 Some(side) => {
-                    side.hand_over()?;
                     let above: Vec<(u64, &StorageDiff)> = self
                         .head
                         .iter()
@@ -523,6 +522,7 @@ impl<C: WorkCopy> Follower<C> {
                         .collect();
                     let tries = src.tries().context("state1 follow: no storage tries")?;
                     let end = tries.view(n, h.hash)?;
+                    side.hand_over(n)?;
                     Some(side.slice(
                         cut,
                         level,
@@ -731,7 +731,7 @@ impl<C: WorkCopy> Follower<C> {
                 .and_then(|(_, s)| s.m7);
             let tries = src.tries().context("state1 follow: no storage tries")?;
             let end = tries.view(n, hash)?;
-            side.hand_over()?;
+            side.hand_over(n)?;
             let search = side.search_of(n, search);
             // One sink for the records and the flush after them.
             let out = std::cell::RefCell::new(&mut *out);

@@ -606,10 +606,13 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
     ] {
         let mut side = t.side(name);
         assert_eq!(side.search_of(to + 1, own), own, "not handed over yet");
-        side.hand_over().unwrap();
+        // Not at a block whose cover it does not hold, and nothing is noted then.
+        assert!(side.hand_over(to - 1).is_err());
+        assert_eq!(side.search_of(to + 1, own), own);
+        side.hand_over(to + 1).unwrap();
         drop(side);
         let mut side = t.side(name);
-        side.hand_over().unwrap();
+        side.hand_over(to + 1).unwrap();
         assert_eq!(side.search_of(to + 1, own), begun);
         assert_eq!(side.search_of(to + 2, own), own);
     }
@@ -685,31 +688,42 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
 /// backfill goes on in the directory.
 #[test]
 fn a_follower_sends_the_block_a_backfill_may_have_begun_as_the_backfill_does() {
-    let mut t = Setup::new("begun");
+    // The database a block before it: the follower sends it as a head block.
+    hand_over_at("begun", S + 64, false);
+}
+
+/// As before, the stop between the database's commit of the block and its slices: the follower
+/// sends it as a final block.
+#[test]
+fn a_follower_sends_the_final_block_a_backfill_may_have_begun_as_the_backfill_does() {
+    hand_over_at("committed", S + 56, true);
+}
+
+fn hand_over_at(name: &str, n: u64, committed: bool) {
+    let mut t = Setup::new(name);
     let dir = t.dir.join("work");
     let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
-    let to = S + 63;
-    t.grow(S + 29, "");
+    let at = if committed { n } else { n - 1 };
+    t.grow(n - 3, "");
     t.burst();
-    t.grow(to + 70, "");
+    t.grow(at + 70, "");
     t.run(&mut f);
-    assert_eq!(f.copy.block.0, to);
+    assert_eq!(f.copy.block.0, at);
     let copy = f.copy;
 
-    // The one slice in the cover of the next block, by either search.
-    let run = |t: &mut Setup, name: &str, cheapest: bool, to: u64| {
+    // A backfill to `to`, left after the slices of block `end`.
+    let run = |t: &mut Setup, name: &str, cheapest: bool, to: u64, end: u64| {
         let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
         let mut side = t.side(name);
         if cheapest {
             side.take_cheapest_counts().unwrap();
         }
         let kept = std::mem::take(&mut t.out);
-        t.backfill(&db, &mut side, to);
+        t.backfill_until(&db, &mut side, to, end);
         (db, side, std::mem::replace(&mut t.out, kept).0)
     };
-    let (_, _, first_fit) = run(&mut t, "first", false, to + 1);
-    let (_, side, begun) = run(&mut t, "cheapest", true, to + 1);
-    assert_eq!(side.stored().into_keys().collect::<Vec<_>>(), [(6, to + 1)]);
+    let (_, _, first_fit) = run(&mut t, "first", false, n, n);
+    let (_, _, begun) = run(&mut t, "cheapest", true, n, n);
     assert!(
         begun
             .iter()
@@ -717,26 +731,41 @@ fn a_follower_sends_the_block_a_backfill_may_have_begun_as_the_backfill_does() {
         "the searches differ here"
     );
 
-    let (db, side, records) = run(&mut t, "slices", true, to);
+    let (db, mut side, records) = run(&mut t, "slices", true, at, n - 1);
     for (id, rec) in records {
         t.out.put(id, rec).unwrap();
     }
+    if committed {
+        let b = &t.chain.blocks[(n - S - 1) as usize];
+        let block = Fetched {
+            number: n,
+            hash: b.header.hash,
+            parent: b.header.parent,
+            changes: b.storage.clone(),
+            codes: b.codes.clone(),
+        };
+        let mut hook = Slices::start(&db, &mut side, (CHAIN, S), n, &mut t.out).unwrap();
+        let mut layer = db.view(&[]).apply(&block.changes).unwrap();
+        hook.before(&db.view(&[]), &mut layer, &block).unwrap();
+        db.commit_block(&layer, n, block.hash).unwrap();
+    }
+    assert_eq!(side.merged().0, n - 1);
     t.chain.tries = Some(Tries::with_slices(db).unwrap());
     let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
-    t.grow(to + 75, "");
+    t.grow(at + 75, "");
     t.run(&mut f);
-    assert!(f.copy.block.0 > to + 1);
+    assert!(f.copy.block.0 > n);
     for (id, rec) in &begun {
         assert_eq!(t.out.0.get(id), Some(rec), "record {id}");
     }
-    t.check(to + 75);
+    t.check(at + 75);
 
     drop(f.storage);
     let mut side = t.side("slices");
     let db = t.chain.tries.as_ref().unwrap().store();
-    let e = Slices::start(db, &mut side, (CHAIN, S), to + 9, &mut t.out).err();
+    let e = Slices::start(db, &mut side, (CHAIN, S), at + 9, &mut t.out).err();
     let e = format!("{:#}", e.expect("refused"));
-    assert!(e.contains("a state1-follow has published"), "{e}");
+    assert!(e.contains("a state1-follow may have published"), "{e}");
 }
 
 /// The re-cut rule against the trie: after every block a listed contract's cut has only

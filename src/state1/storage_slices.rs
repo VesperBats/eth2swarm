@@ -147,11 +147,19 @@ impl StorageSlices {
         Ok(())
     }
 
-    /// Called before a follower writes slices from here. The block after the last whose slices are all stored may
-    /// have been begun by a backfill, so its slices stay with the backfill's search
-    /// ([`Self::search_of`]).
-    pub fn hand_over(&mut self) -> Result<()> {
+    /// Called before a follower writes the slices of block `n` from here. The first time, the
+    /// block after the last whose slices are all stored may have been begun by a backfill, so
+    /// its slices stay with the backfill's search ([`Self::search_of`]). Refused, with nothing
+    /// noted, if the cover of `n` names a slice that is not here.
+    pub fn hand_over(&mut self, n: u64) -> Result<()> {
         if self.state.handed.is_none() {
+            if let Some((level, last)) = self.missing(n) {
+                anyhow::bail!(
+                    "state1 follow: the slice of level {level} that ends at block {last} has no \
+                     storage: the backfill that reached block {} was run to a block after {n}",
+                    self.state.merged
+                );
+            }
             self.state.handed = Some(self.state.merged + 1);
             self.save()?;
         }
@@ -163,7 +171,7 @@ impl StorageSlices {
     pub fn check_not_handed(&self) -> Result<()> {
         ensure!(
             self.state.handed.is_none(),
-            "a state1-follow has published from {}: a backfill cannot go on there",
+            "a state1-follow may have published from {}: a backfill cannot go on there",
             self.dir.display()
         );
         Ok(())
