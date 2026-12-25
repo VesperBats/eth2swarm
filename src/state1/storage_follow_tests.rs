@@ -615,6 +615,14 @@ fn the_head_goes_on_while_a_merge_runs() {
     to_tip(&mut t, &mut f);
     assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
 
+    // The node fails: the merge stays, and so do the blocks above it.
+    t.chain.down = true;
+    for _ in 0..5 {
+        assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+    }
+    assert_eq!((f.merging().unwrap().0, f.tip().0), (merge, merge + 140));
+    t.chain.down = false;
+
     // The chain's head too far above the copy: the head waits, so the merge goes out at once.
     f.max_above = 141;
     t.grow(merge + 141, "fork");

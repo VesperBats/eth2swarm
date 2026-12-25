@@ -250,6 +250,8 @@ pub struct Follower<C: WorkCopy> {
     pub(super) max_above: u64,
     /// The chain's head when it was last asked for.
     chain: u64,
+    /// Whether a node failed beside the merge in the last step.
+    node_failed: bool,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
     /// Whether more blocks may wait: the last step added or dropped one, or there was none.
@@ -307,6 +309,7 @@ impl<C: WorkCopy> Follower<C> {
             turn: MERGE_TURN,
             max_above: MAX_ABOVE,
             chain: 0,
+            node_failed: false,
             finalized_last: false,
             more_blocks: true,
         };
@@ -443,13 +446,16 @@ impl<C: WorkCopy> Follower<C> {
         // start does. Once the head waits, it does so until the merge is done, and no node is
         // asked: one that is down does not end the merge.
         if self.merging.is_some() && self.chain == 0 && !self.waits_for_merge() {
-            self.chain = src.head()?;
+            self.chain = self.asked(src.head())?.unwrap_or(0);
         }
         let waits = self.waits_for_merge();
         if let Some(m) = &mut self.merging {
             // A short turn while blocks wait to be added, and no pace while none can be.
+            // A node that failed is left alone for longer: each try takes about as long.
             let turn = if self.more_blocks && !waits {
                 self.turn / 20
+            } else if std::mem::take(&mut self.node_failed) {
+                self.turn * 15
             } else {
                 self.turn
             };
@@ -476,7 +482,9 @@ impl<C: WorkCopy> Follower<C> {
                 return Ok(true);
             }
         }
-        let head = src.head()?;
+        let Some(head) = self.asked(src.head())? else {
+            return Ok(true);
+        };
         self.chain = head;
         if self.waits_for_merge() {
             return Ok(true);
@@ -494,21 +502,29 @@ impl<C: WorkCopy> Follower<C> {
             } else {
                 Some(self.head[(probe - copy_n - 1) as usize].hash)
             };
-            if let Some(ours) = ours
-                && src.header(probe)?.hash != ours
-            {
-                self.drop_tip()?;
-                self.more_blocks = true;
-                return Ok(true);
+            if let Some(ours) = ours {
+                let Some(theirs) = self.asked(src.header(probe))? else {
+                    return Ok(true);
+                };
+                if theirs.hash != ours {
+                    self.drop_tip()?;
+                    self.more_blocks = true;
+                    return Ok(true);
+                }
             }
         }
         if head <= tip {
             // The merge's records, or the final block left for the next step.
             return Ok(self.merging.is_some() || (more && head_first));
         }
-        let h = src.header(tip + 1)?;
+        let Some(h) = self.asked(src.header(tip + 1))? else {
+            return Ok(true);
+        };
         if h.parent == tip_hash {
-            self.add(src, out, h)?;
+            let Some(edits) = self.asked(src.changes(&h))? else {
+                return Ok(true);
+            };
+            self.add(src, out, h, edits)?;
             self.more_blocks = true;
         } else if tip > copy_n {
             self.drop_tip()?;
@@ -521,6 +537,19 @@ impl<C: WorkCopy> Follower<C> {
             );
         }
         Ok(true)
+    }
+
+    /// What a node answered. While a merge runs, which needs none, a failure is logged and
+    /// means no new block for now (`None`): it would lose the merge.
+    fn asked<T>(&mut self, answer: Result<T>) -> Result<Option<T>> {
+        match answer {
+            Err(e) if self.merging.is_some() => {
+                tracing::warn!("state1 follow: no new block beside the merge: {e:#}");
+                self.node_failed = true;
+                Ok(None)
+            }
+            answer => answer.map(Some),
+        }
     }
 
     /// A reorganization: drops the newest head block and the head slices that end at it.
@@ -547,8 +576,14 @@ impl<C: WorkCopy> Follower<C> {
         Ok(all)
     }
 
-    fn add(&mut self, src: &mut dyn Source, out: &mut dyn Out, h: Header) -> Result<()> {
-        let edits = src.changes(&h)?;
+    /// Adds block `h`, which changed `edits`.
+    fn add(
+        &mut self,
+        src: &mut dyn Source,
+        out: &mut dyn Out,
+        h: Header,
+        edits: Vec<(B256, Edit)>,
+    ) -> Result<()> {
         let codes = src.codes();
         let view = self.view();
         let changes = view.resolve(&edits)?;

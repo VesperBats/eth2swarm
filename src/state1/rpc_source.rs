@@ -367,7 +367,8 @@ mod tests {
 
     /// How long a block's changes take with hundreds of blocks above the storage database, as
     /// while a merge runs: `ETH2SWARM_STORAGE` a database Erigon (`ETH2SWARM_ERIGON`) still
-    /// holds the next blocks of, `ETH2SWARM_BLOCKS` how many. The database is not written.
+    /// holds the next blocks of, `ETH2SWARM_BLOCKS` how many. No block is written, but a run that
+    /// fails or is killed may leave a repair of hours to the next open: use a copy.
     #[test]
     #[ignore = "needs a storage database and a live Erigon (ETH2SWARM_STORAGE, ETH2SWARM_ERIGON)"]
     fn a_deep_heads_blocks_take_no_longer() {
