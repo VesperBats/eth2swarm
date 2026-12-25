@@ -152,6 +152,30 @@ export function indexNote(a) {
   return gaps + unread;
 }
 
+/**
+ * How many blocks the address index may be behind the finalized block before the page calls
+ * it late: it grows by 64 finalized blocks at a time, so up to 63 of them wait for their
+ * unit, plus those finalized while a unit is built and uploaded.
+ */
+export const INDEX_LATE = 256;
+
+/**
+ * How far the newest page of `a` (`Chain.addressEntries`) reaches: `{text, late}`, or null
+ * where there is nothing newer to wait for (an ended window) or no index was read. The
+ * balances on the same page are read a few blocks behind the head, so they can already
+ * count a transaction that this list does not show yet. `balances`: the page shows them.
+ */
+export function indexReach(a, balances) {
+  if (a.ended || a.indexLast === null) return null;
+  const behind = a.trustedNumber - a.indexLast;
+  const late = behind > INDEX_LATE;
+  const wait = late
+    ? `That is ${count(behind)} blocks behind the finalized block, more than usual: the index's publisher is late, and newer transactions are missing here until it catches up.`
+    : 'A newer transaction appears once its block is final and indexed, usually 15 to 30 minutes after it was sent: reload the page then.';
+  const above = balances ? ` The balances above can already include ${late ? 'them' : 'it'}.` : '';
+  return { text: `This list reaches block ${count(a.indexLast)}. ${wait}${above}`, late };
+}
+
 /** Why an address page of `a` has no row; `before`: it is a page of older appearances. */
 export function noAppearance(a, before) {
   if (a.entries.length) return 'No transaction or log on this page of its appearances; see every appearance, or older ones.';

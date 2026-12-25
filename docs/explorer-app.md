@@ -33,6 +33,10 @@ Five part PRs into `feature/explorer-week`:
    at most 4 blocks at a time, in page order, each row once it scrolls into view (the
    owner's request, 2026-12-07: a row never looked at reads no block). A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
+   The newest page says which block the list reaches (2026-12-25): the index covers whole
+   units of 64 finalized blocks, usually 15 to 30 minutes behind, while the balances above it
+   are read a few blocks behind the head. More than 256 blocks behind the finalized block, it
+   says that the index is late.
 
 **Token balances** (2026-12-14): the address page reads the ERC-20 balances of the
 chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH, wstETH, LINK, UNI, MKR, BZZ,

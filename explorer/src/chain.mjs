@@ -950,12 +950,13 @@ export class Chain {
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, unread,
-   * blocksFirst, trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * blocksFirst, trustedNumber, ended}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
    * `{first, last}`, on this page that no index covers: at an end of a segment
    * whose index does not hold all of it, or between two segments. `unread` the blocks,
    * `{first, last}`, of the older segments whose index the node did not return, or null: the
    * history goes on there, but not in this answer, and another try or node may have it.
+   * `ended`: the blocks are an ended window, whose index gets no newer ones.
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -1038,6 +1039,7 @@ export class Chain {
         unread,
         blocksFirst: firstBlock,
         trustedNumber: top,
+        ended: Boolean(b.ended),
       };
     });
   }

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, indexReach, INDEX_LATE, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -917,6 +917,20 @@ test('the address page says what its indexes leave out', () => {
   assert.match(noAppearance(page({ unread }), { block: 80, slot: 1 }), /^No older appearance in the index this node returned\. .* for blocks 40 to 1,088, which it did not return\.$/);
   assert.match(noAppearance(page({ unread }), null), /^No appearance in the index this node returned\./);
   assert.match(noAppearance(page({ entries: [{}] }), null), /^No transaction or log on this page/);
+});
+
+test('the address page says how far its list reaches, and when the index is late', () => {
+  const page = (a) => ({ indexLast: 26710015, trustedNumber: 26710060, ended: false, ...a });
+  const usual = indexReach(page(), true);
+  assert.equal(usual.late, false);
+  assert.match(usual.text, /^This list reaches block 26,710,015\. A newer transaction appears once its block is final and indexed, .* The balances above can already include it\.$/);
+  assert.doesNotMatch(indexReach(page(), false).text, /balances/, 'a release with no state1 shows none');
+  assert.equal(indexReach(page({ trustedNumber: 26710015 + INDEX_LATE }), true).late, false);
+  const late = indexReach(page({ trustedNumber: 26710015 + INDEX_LATE + 1 }), true);
+  assert.equal(late.late, true);
+  assert.match(late.text, /That is 257 blocks behind the finalized block, more than usual: .* can already include them\.$/);
+  assert.equal(indexReach(page({ ended: true }), true), null, 'an ended window gets no newer transactions');
+  assert.equal(indexReach(page({ indexLast: null }), true), null);
 });
 
 test('segments: a partly covered older index is read again beside the reads, not in front of them', async () => {
