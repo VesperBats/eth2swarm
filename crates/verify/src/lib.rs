@@ -1,7 +1,7 @@
 //! What a reader of the eth2swarm datasets verifies, without I/O: lc1's light client, the
-//! readers of blocks1, tx1 and addr1, and state1's account trie (RLP, accounts, trie nodes
-//! and proofs). The record codecs and the Swarm hashing below them are `ethswarm-format`
-//! (`crates/format`), re-exported here.
+//! readers of blocks1, tx1 and addr1, state1's account trie (RLP, accounts, trie nodes and
+//! proofs), and the catalog that says where the datasets are. The record codecs and the
+//! Swarm hashing below them are `ethswarm-format` (`crates/format`), re-exported here.
 //!
 //! The `ethswarm` tool and the browser's wasm module (`crates/wasm`) share this crate, so
 //! the code that checks a dataset in the browser is the code its tests and its publisher
@@ -17,6 +17,9 @@ pub use ethswarm_format::{bmt, chain, file, format, soc};
 
 pub mod addr;
 pub mod blocks1;
+pub mod catalog;
+pub mod feed;
 pub mod lc1;
+pub mod manifest;
 pub mod state1;
 pub mod tx1;

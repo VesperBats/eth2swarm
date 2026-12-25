@@ -7,7 +7,9 @@
 
 use super::records::{Cut, MAX_RECORD, end, finish, put_bytes, reader};
 use super::trie::nibbles;
-use super::versions::{HashGroup, chunk_of, hash_group_bytes};
+use super::versions::{
+    HashGroup, KIND_SLICE_MORE, MAX_PARTS, chunk_of, chunk_split_in, hash_group_bytes,
+};
 use crate::format::{Reader, header};
 use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Result, bail, ensure};
@@ -117,6 +119,17 @@ pub mod id {
         named(format!("eth:{chain}:state1:slice:{k}:{h:#x}:7:{i}"))
     }
 
+    /// Part `p` of section 7's chunk `i` (docs/state1-storage.md, *Chunk parts*): part 0 is
+    /// the chunk's own identifier.
+    pub fn section7_part(chain: u64, k: u8, h: &B256, i: u32, p: u32) -> B256 {
+        match p {
+            0 => section7(chain, k, h, i),
+            _ => named(format!(
+                "eth:{chain}:state1:slice:{k}:{h:#x}:7:{i}:part:{p}"
+            )),
+        }
+    }
+
     /// Below the cut of a section-7 group of chunk `i`, at account-key nibble path `path`.
     pub fn section7_at(chain: u64, k: u8, h: &B256, i: u32, path: &[u8]) -> Result<B256> {
         ensure!(
@@ -136,6 +149,24 @@ pub mod id {
         named(format!(
             "eth:{chain}:state1:slice:{k}:{h:#x}:storage:{account:#x}:{t}:{i}"
         ))
+    }
+
+    /// Part `p` of a contract section's chunk `i`: part 0 is the chunk's own identifier.
+    pub fn contract_section_part(
+        chain: u64,
+        k: u8,
+        h: &B256,
+        account: &B256,
+        t: u8,
+        i: u32,
+        p: u32,
+    ) -> B256 {
+        match p {
+            0 => contract_section(chain, k, h, account, t, i),
+            _ => named(format!(
+                "eth:{chain}:state1:slice:{k}:{h:#x}:storage:{account:#x}:{t}:{i}:part:{p}"
+            )),
+        }
     }
 
     /// Below the cut of contract `account`'s section-0 chunk `i`, at slot-key nibble path
@@ -720,7 +751,7 @@ fn changes(
 }
 
 /// The most bytes a form-4 entry's changes take, after its `b`.
-pub const MAX_INLINE_CHANGES: usize = 512;
+pub const MAX_INLINE_CHANGES: usize = 2048;
 
 /// Changed children of one node above a large contract's cut, in a form-4 entry: the
 /// parent's depth (0 to `D - 1`), its position (its first `4 · depth` key bits), and each
@@ -861,6 +892,21 @@ fn inline(r: &mut Reader, b: u8) -> Result<ContractChange> {
         before - r.0.len()
     );
     Ok(ContractChange::LargeInline { b, slots, children })
+}
+
+/// The bytes a form-4 entry's changes take, which [`MAX_INLINE_CHANGES`] limits.
+pub fn inline_changes_len(slots: &[SlotChange], children: &[ChildChange]) -> usize {
+    4 + changes_len(slots)
+        + children
+            .iter()
+            .map(|c| 7 + 32 * c.children.len())
+            .sum::<usize>()
+}
+
+/// The bytes these slot changes take as entries: a key, a length byte and the value's bytes
+/// (none for a zero) each.
+pub fn changes_len(changes: &[SlotChange]) -> usize {
+    changes.iter().map(|(_, v)| 33 + v.byte_len()).sum()
 }
 
 fn put_contracts(buf: &mut Vec<u8>, contracts: &[(B256, ContractChange)]) -> Result<()> {
@@ -1071,10 +1117,7 @@ pub fn storage_chunk_record(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<u8>> 
 
 fn chunk_bytes(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut buf = header(KIND_STORAGE_SLICE);
-    buf.push(match of {
-        ChunkOf::Section7 { .. } => 0,
-        ChunkOf::Contract { .. } => 1,
-    });
+    buf.push(part_byte(of));
     for g in groups {
         buf.extend(g);
     }
@@ -1112,7 +1155,25 @@ impl StorageChunk {
     /// Decodes the chunk `of` names, refusing a group outside the chunk's range or out of
     /// order, a part other than the chunk's, and every form error.
     pub fn decode(buf: &[u8], of: ChunkOf) -> Result<Self> {
-        let mut r = reader(buf, KIND_STORAGE_SLICE)?;
+        Self::decode_body(reader(buf, KIND_STORAGE_SLICE)?, of, |_| Ok(vec![])).map(|(c, _)| c)
+    }
+
+    /// The group keys, in order.
+    fn keys(&self) -> Vec<u32> {
+        match self {
+            Self::Section7(g) => g.iter().map(|g| g.prefix).collect(),
+            Self::Buckets(g) => g.iter().map(|g| g.prefix).collect(),
+            Self::Hashes(g) => g.iter().map(|g| g.parent).collect(),
+        }
+    }
+
+    /// The part byte, what `index` reads after it (a kind-47 record's index), then the
+    /// groups.
+    fn decode_body(
+        mut r: Reader,
+        of: ChunkOf,
+        index: impl FnOnce(&mut Reader) -> Result<Vec<u32>>,
+    ) -> Result<(Self, Vec<u32>)> {
         let part = r.u8()?;
         let (want, bits, i, m) = match of {
             ChunkOf::Section7 { cut, i, m } => (0, section7_bits(cut), i, m),
@@ -1128,6 +1189,13 @@ impl StorageChunk {
         ensure!(
             m >= 1 && m as u64 <= 1u64 << bits && i < m,
             "state1: chunk {i} of {m} over {bits} bits"
+        );
+        let index = index(&mut r)?;
+        ensure!(
+            index
+                .iter()
+                .all(|g| (*g as u64) < 1u64 << bits && chunk_of(*g, m, bits) == i),
+            "state1: a storage chunk's index names a group outside chunk {i} of {m}"
         );
         let mut last: Option<u32> = None;
         let mut key = |r: &mut Reader| -> Result<u32> {
@@ -1213,8 +1281,113 @@ impl StorageChunk {
             }
         };
         end(&r)?;
-        Ok(chunk)
+        Ok((chunk, index))
     }
+}
+
+/// The records of the chunk `of` names, from its groups' bytes in group order: one kind-44
+/// record when they fit it, else in parts as the account sections' (`versions::chunk_records`):
+/// part 0 of kind 47, with the part byte before the index, then kind-44 records. Each is
+/// decoded back before it is returned.
+pub fn storage_chunk_records(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+    for g in groups {
+        ensure!(
+            g.len() <= STORAGE_CHUNK_ROOM,
+            "state1: a storage slice group of {} bytes",
+            g.len()
+        );
+    }
+    let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+    let split = chunk_split_in(&sizes, STORAGE_CHUNK_ROOM)
+        .ok_or_else(|| anyhow::anyhow!("state1: a storage chunk of more than {MAX_PARTS} parts"))?;
+    if split.len() == 1 {
+        return Ok(vec![storage_chunk_record(of, groups)?]);
+    }
+    let mut parts = Vec::with_capacity(split.len());
+    let mut at = 0;
+    for n in &split {
+        parts.push(&groups[at..at + n]);
+        at += n;
+    }
+    let mut first = header(KIND_SLICE_MORE);
+    first.push(part_byte(of));
+    first.extend(u16::try_from(parts.len())?.to_be_bytes());
+    for p in &parts[1..] {
+        first.extend(&p[0][..4]);
+    }
+    for g in parts[0] {
+        first.extend(g);
+    }
+    let first = finish(first)?;
+    decode_more(&first, of)?;
+    let mut out = vec![first];
+    for p in &parts[1..] {
+        out.push(storage_chunk_record(of, p)?);
+    }
+    Ok(out)
+}
+
+fn part_byte(of: ChunkOf) -> u8 {
+    match of {
+        ChunkOf::Section7 { .. } => 0,
+        ChunkOf::Contract { .. } => 1,
+    }
+}
+
+/// Part 0 of a chunk in parts: its groups, and the first group key of each later part.
+fn decode_more(buf: &[u8], of: ChunkOf) -> Result<(StorageChunk, Vec<u32>)> {
+    let (head, index) = StorageChunk::decode_body(reader(buf, KIND_SLICE_MORE)?, of, |r| {
+        let count = r.u16()? as usize;
+        ensure!(
+            (2..=MAX_PARTS).contains(&count),
+            "state1: a storage chunk of {count} parts"
+        );
+        let index = (1..count).map(|_| r.u32()).collect::<Result<Vec<_>>>()?;
+        ensure!(
+            index.windows(2).all(|w| w[0] < w[1]),
+            "state1: a storage chunk's parts out of order"
+        );
+        Ok(index)
+    })?;
+    ensure!(
+        head.keys().last().is_none_or(|l| *l < index[0]),
+        "state1: part 0 of a storage chunk reaches past part 1"
+    );
+    Ok((head, index))
+}
+
+/// Reads, of the chunk `of` names, the part that holds group key `want` if the chunk has it:
+/// the whole chunk when it is one record, else part 0 and at most the one part its index
+/// names, checked as `versions::read_chunk` does. `part` names the record of each part.
+pub fn read_storage_chunk(
+    fetch: &mut dyn FnMut(B256) -> Result<Vec<u8>>,
+    part: impl Fn(u32) -> B256,
+    of: ChunkOf,
+    want: u32,
+) -> Result<StorageChunk> {
+    let buf = fetch(part(0))?;
+    if buf.get(crate::format::HEADER_LEN - 1) != Some(&KIND_SLICE_MORE) {
+        return StorageChunk::decode(&buf, of);
+    }
+    let (head, index) = decode_more(&buf, of)?;
+    let j = index.partition_point(|f| *f <= want);
+    if j == 0 {
+        return Ok(head);
+    }
+    let chunk = StorageChunk::decode(&fetch(part(j as u32))?, of)?;
+    let keys = chunk.keys();
+    ensure!(
+        keys.first() == Some(&index[j - 1]),
+        "state1: part {j} of a storage chunk does not start where its index says"
+    );
+    ensure!(
+        index
+            .get(j)
+            .is_none_or(|next| keys.last().is_some_and(|l| l < next)),
+        "state1: part {j} of a storage chunk reaches past part {}",
+        j + 1
+    );
+    Ok(chunk)
 }
 
 /// A kind-44 record below a split section-7 group (`id::section7_at`), at `place` (a
@@ -1397,6 +1570,22 @@ mod tests {
             id::section7(1, 4, &h, 2),
             named(&format!("eth:1:state1:slice:4:{hh}:7:2"))
         );
+        // Part 0 of a chunk is at the chunk's own identifier.
+        assert_eq!(id::section7_part(1, 4, &h, 2, 0), id::section7(1, 4, &h, 2));
+        assert_eq!(
+            id::section7_part(1, 4, &h, 2, 3),
+            named(&format!("eth:1:state1:slice:4:{hh}:7:2:part:3"))
+        );
+        assert_eq!(
+            id::contract_section_part(1, 4, &h, &a, 3, 7, 0),
+            id::contract_section(1, 4, &h, &a, 3, 7)
+        );
+        assert_eq!(
+            id::contract_section_part(1, 4, &h, &a, 3, 7, 5),
+            named(&format!(
+                "eth:1:state1:slice:4:{hh}:storage:{ah}:3:7:part:5"
+            ))
+        );
         assert_eq!(
             id::section7_at(1, 4, &h, 2, &[1, 2, 3, 4, 5, 6]).unwrap(),
             named(&format!("eth:1:state1:slice:4:{hh}:7:2:123456"))
@@ -1412,6 +1601,78 @@ mod tests {
         assert!(id::node(1, 9, &a, &[]).is_err());
         assert!(id::node(1, 9, &a, &[16]).is_err());
         assert!(id::companion_at(1, 9, 5, &[0; 65]).is_err());
+    }
+
+    /// A storage chunk in parts reads by the one part its index names, and an index or a
+    /// part that does not fit the others is refused.
+    #[test]
+    fn a_storage_chunk_in_parts_refuses_what_does_not_fit() {
+        // Section 3 of a contract cut at 12 bits: 8 bits of group keys, here chunk 0 of 2.
+        let of = ChunkOf::Contract {
+            b: 12,
+            t: 3,
+            i: 0,
+            m: 2,
+        };
+        let groups: Vec<Vec<u8>> = (0..24u32)
+            .map(|parent| {
+                let children = (0..16u8)
+                    .map(|n| (n, keccak256([parent as u8, n])))
+                    .collect();
+                hash_group_bytes(&HashGroup { parent, children }).unwrap()
+            })
+            .collect();
+        let recs = storage_chunk_records(of, &groups).unwrap();
+        assert!(recs.len() >= 3, "{} parts", recs.len());
+        let read = |recs: &[Vec<u8>], want: u32| {
+            read_storage_chunk(
+                &mut |id| {
+                    let p = U256::from_be_bytes(id.0).to::<usize>();
+                    recs.get(p)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("no part"))
+                },
+                |p| B256::from(U256::from(p)),
+                of,
+                want,
+            )
+        };
+        for want in 0..24 {
+            assert!(read(&recs, want).unwrap().keys().contains(&want));
+        }
+        let first: Vec<u32> = recs[1..]
+            .iter()
+            .map(|r| StorageChunk::decode(r, of).unwrap().keys()[0])
+            .collect();
+        // Part 0: the header, the part byte, the count, then each later part's first key.
+        let count = crate::format::HEADER_LEN + 1;
+        let with_count = |n: u16| {
+            let mut r = recs.clone();
+            r[0][count..count + 2].copy_from_slice(&n.to_be_bytes());
+            r
+        };
+        let with_index = |j: usize, key: u32| {
+            let mut r = recs.clone();
+            let at = count + 2 + 4 * j;
+            r[0][at..at + 4].copy_from_slice(&key.to_be_bytes());
+            r
+        };
+        for (bad, want, says) in [
+            (with_count(1), 0, "a storage chunk of 1 parts"),
+            (with_count(MAX_PARTS as u16 + 1), 0, "a storage chunk of"),
+            (with_index(1, first[0]), 0, "parts out of order"),
+            (with_index(recs.len() - 2, 200), 0, "outside chunk 0 of 2"),
+            (
+                with_index(0, first[0] - 1),
+                0,
+                "part 0 of a storage chunk reaches",
+            ),
+            (with_index(0, first[0] + 1), first[0] + 1, "does not start"),
+            (with_index(1, first[1] - 1), first[0], "reaches past part 2"),
+        ] {
+            let e = read(&bad, want).unwrap_err().to_string();
+            assert!(e.contains(says), "{e}, not: {says}");
+        }
     }
 
     #[test]
@@ -2052,6 +2313,29 @@ mod tests {
             StorageChunk::decode(&inline.encode(of).unwrap(), of).unwrap(),
             inline
         );
+        // The limit counts the entries and both counts: 4 + 49 · 41 + 35 = 2,048 bytes fit,
+        // one more does not.
+        let sized = |last: u64| {
+            let mut slots: Vec<_> = (0..49).map(|i| slot(i, u64::MAX)).collect();
+            slots.push(slot(49, last));
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(
+                    a,
+                    ContractChange::LargeInline {
+                        b: 6,
+                        slots,
+                        children: vec![],
+                    },
+                )]),
+            }])
+        };
+        let full = sized(0xffff);
+        assert_eq!(
+            StorageChunk::decode(&full.encode(of).unwrap(), of).unwrap(),
+            full
+        );
+        assert!(sized(0x1_0000).encode(of).is_err());
         let child = |depth, position| ChildChange {
             depth,
             position,
@@ -2059,7 +2343,7 @@ mod tests {
         };
         for bad in [
             // Nothing changed; a child at the cut's depth or past its position's bits; out of
-            // order; more than 512 bytes; a cut of 4D - 3 bits.
+            // order; more than 2,048 bytes; a cut of 4D - 3 bits.
             ContractChange::LargeInline {
                 b: 6,
                 slots: vec![],
@@ -2082,7 +2366,7 @@ mod tests {
             },
             ContractChange::LargeInline {
                 b: 6,
-                slots: (0..16).map(|i| slot(i, u64::MAX)).collect(),
+                slots: (0..64).map(|i| slot(i, u64::MAX)).collect(),
                 children: vec![],
             },
             ContractChange::LargeInline {

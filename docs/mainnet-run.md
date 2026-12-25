@@ -11,6 +11,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
 | lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1943, root `0xfeb7a724…bfc6`, since 2026-12-22 (before: 1930, `0x53b26278…2c18`). The light client refuses an anchor more than 13 periods old, so a first visit needs a release with a newer one before period 1957 (2027-01-06, 04:09 Berlin) |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
+| Compression | bodies and receipts with zstd ([blocks1.md](blocks1.md), *Compression*) since 2026-12-24 (issue 233): blocks1 from block 26,698,984, head's tip records from block 26,699,027. Older blocks stay uncompressed, since a record is never rewritten; readers handle both. The codec is kept in `state/follow.json` and `head/head.json`, so a restart needs no flag; a new state directory starts uncompressed. A new `head/` must start with `BLOCKS1_CODEC=zstd` (it puts recent tips again, which are out with zstd), and blocks1 under a new key should: in the unit, for the first start only (`run-head.sh` and `mainnet-week.sh export` pass it on; checkouts from before this line ignore it). **blocks1's state of this window, if it is ever rebuilt, must switch at the same block:** with the unit stopped, run `mainnet-week.sh export` by hand with `TO=26698983` and `BLOCKS1_CODEC` unset until it logs `export finished` and `state/follow.json` ends at that block, then start the unit with `BLOCKS1_CODEC=zstd` and no `TO`. Any other switch writes second versions of published records, and nothing refuses it |
 | lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` was period 3852, root `0x1271b27e…1461`, until the config dropped its funding section (2026-12-21; in a release from the next one the owner tags) (*What runs*, `e2s-gnosis-lc1`) |
 | state1 | since 2026-12-22 (config; live with the next release the owner tags): the whole base at block 26,651,700, all accounts with storage and code (9,502,712 account chunks, 71,258,446 storage and code objects), and account versions from block 26,651,701 on by `state1-follow`, both uploaded and run on devcon1 (user units `e2s-state1-mainnet-upload`, `e2s-state1-mainnet-follow` and `e2s-state1-mainnet-versions`, not in this repository yet) under a third key, `0xd942f11e5f5cb9aca57ac15a298e6d478a1cc457`; scripts, logs and upload state in issue 215 (on 2026-12-22 every chunk was pushed and the accounts fetched back; the fetch-back check of storage and code was still running). ETH balances are read a few blocks behind the head, token balances and ENS names at the base block (the follower publishes no storage changes) |
 | state1, before | nibble 0 of the base at block 26,573,507 (state root `0xe88861ad…6cfd`, 593,463 records) under the owner key; its batch ran out on 2026-12-21. On Wasp only, all 16 nibbles of that base under `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced`, with the nuc follower's versions. The config names neither any more (until 2026-12-22 it listed both, PR 169). Wasp also holds the base of block 26,651,700, without versions: there every balance is as of that block |
@@ -18,7 +19,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 
 Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
 
-How other apps are to find these datasets: [catalog-feed.md](catalog-feed.md) (specification, nothing built).
+How other apps are to find these datasets: [catalog-feed.md](catalog-feed.md) (built, no feed published yet).
 
 ## Departures from the plan
 
@@ -108,7 +109,10 @@ expected to fill in about ten days of following. tx1's and addr1's first batches
 nearly full on 2026-12-12 (fullest bucket 14 of 16 and 29 of 32): their second batches are
 one depth deeper and take the whole history again (the re-upload above) and what follows; the head's second batch is
 one deeper too. The head batch takes each block's body
-and receipts once more, about 0.53 M chunks a day.
+and receipts once more, about 0.53 M chunks a day by
+the estimate from the start of the run. Measured on 768 recent blocks on 2026-12-23 (issue
+233), at about 7,150 blocks a day: about 0.66 M uncompressed (92 chunks a block), about
+0.22 M with zstd (31 a block), which is on since 2026-12-24.
 
 ## What runs (user units, `scripts/mainnet/systemd/`; on the nuc, now on devcon1)
 
@@ -138,6 +142,15 @@ and receipts once more, about 0.53 M chunks a day.
 - `e2s-mainnet-head`: `scripts/mainnet/run-head.sh`, blocks from zbox's geth (the nuc's
   Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
   restarts it after 3 minutes without a published slot.
+  On devcon1 it runs from the follower's checkout `~/e2s-mainnet-lc1` since 2026-12-24
+  (drop-in `e2s-mainnet-head.service.d/build.conf`): the build in `~/e2s-mainnet` is from
+  before zstd and must not run on this state again: it would store tip records uncompressed
+  and drop the codec from `head/head.json`. If it did ([explorer-live.md](explorer-live.md),
+  *Codec*): point the unit at the newer build, without `BLOCKS1_CODEC`, and `daemon-reload`;
+  `systemctl --user kill --kill-whom=main -s SIGINT e2s-mainnet-head` (the old build stops
+  cleanly only on SIGINT; the unit then starts the newer one by itself); once it has
+  published a block, one restart with `BLOCKS1_CODEC=zstd` in the unit (from a checkout whose
+  `run-head.sh` knows it: an older one ignores it silently), which logs `tip records' files change codec`.
 - `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
   remaining days of every batch in `~/eth2swarm-mainnet` (`journalctl --user -u
   e2s-mainnet-batch-watch | grep WARN`), replaced ones (`batch-<index>.1`, *Batches*) included
@@ -175,7 +188,7 @@ and receipts once more, about 0.53 M chunks a day.
   4. `scripts/mainnet/gnosis-lc1/list.json` marks the head batch `rolling`, so a funding
      table, where one is shown, offers no top-up for it.
   The alerts ride on `e2s-mainnet-batch-watch`, which on devcon1 runs from the checkout
-  `~/e2s-mainnet` (like `e2s-mainnet-head`), with `DIR=/data/e2s/eth2swarm-mainnet` set in its
+  `~/e2s-mainnet` (as `e2s-mainnet-head` did until 2026-12-24), with `DIR=/data/e2s/eth2swarm-mainnet` set in its
   installed unit: they reach it only when the owner updates that checkout to a `main` that
   has this change and restarts the unit (the owner's call, as every deployment there).
   A failing run is mailed by the script; one that cannot start at all (a missing copy) shows
@@ -241,7 +254,12 @@ and receipts once more, about 0.53 M chunks a day.
 The units start at boot without a login (`loginctl enable-linger` is on for biafra). Those
 of `scripts/mainnet/systemd/` run the scripts and `target/release/ethswarm` of the checkout
 `/home/biafra/eth2swarm`, so a
-build or branch switch there goes live at their next restart. Restarting a stamping unit is
+build or branch switch there goes live at their next restart. On devcon1 the installed units
+name their own checkouts: `~/e2s-mainnet-lc1` for the follower with the beacon proxy
+it starts (the proxy's own unit is not installed there), the lc1 upload and, since
+2026-12-24, the head; `~/e2s-mainnet` for the other uploads, the batch watch and the head
+watch (`e2s-head-roll` runs its own copy, above). A build in `~/e2s-mainnet-lc1` so goes live
+on the head too, at any restart: the head watch's, head-roll's or systemd's own. Restarting a stamping unit is
 a resume and goes on, without asking, on the batches recorded for it; running
 `publish-webapp.sh` is a new upload and in a later conversation first asks the owner for the
 batches again (`postage.md`, rule 4).
