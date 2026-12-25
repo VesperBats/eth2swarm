@@ -9,16 +9,16 @@ in the verification core, tested on synthetic histories. The follower writes sto
 with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), from the block
 `state1-storage-backfill` brought its slices to. The step API and the browser read slots and
 code at a version too (`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`).
-Small codes are packed into the slices (*Small codes*, issue 229): built, and **waiting for
-the owner's yes on the format** (*Owner decisions*).
+Small codes can be packed into the slices (*Small codes*, issue 229): built, off until the
+follower is started with `--pack-small-codes` (*Owner decisions*).
 state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
 - the **storage tries**: the base's companion and storage records (state-on-swarm.md,
   *Base*) and the slices' storage sections (state1-versions.md, *Slices*);
-- **contract code**: a code of at most 255 bytes in the slices of the blocks that brought
-  it (*Small codes*), any other in one record per code hash.
+- **contract code**: one record per code hash, or, once small codes are packed, a code of at
+  most 255 bytes in the slices of the blocks that brought it (*Small codes*).
 
 It fixes the formats, the rules that decide which form a contract takes, what a reader
 fetches and checks, and how the base builder and the follower write them. *Owner
@@ -212,8 +212,8 @@ storage reader accepts them below the cut and only there.)
 | for form 0: `code` | bytes | the code, up to 4,088 bytes |
 | for form 1: `length`, `chunks` | u32, then 32 bytes each | the code's length and the addresses of the content-addressed chunks holding it, 4,096 bytes each but the last |
 
-The follower and the backfill write one only for a code of more than 255 bytes: a shorter
-one is in the slices (*Small codes*). The base at block 26,651,700 has one for every code.
+Once small codes are packed, the follower and the backfill write one only for a code of more
+than 255 bytes: a shorter one is in the slices (*Small codes*). The base at block 26,651,700 has one for every code.
 
 Found by the code hash, the same identifier for every base. A reader checks `keccak256` of
 the code against the account's `codeHash`. EIP-170 caps code at 24,576 bytes, at most six
@@ -631,9 +631,15 @@ on the text of PR 226 at 9edfaa7 and an explanation of it): a re-cut because a n
 cut is no branch keeps the highest candidate, one for a smaller size starts again at its own
 (*The shape of storage*).
 
-**Open since 2026-12-24** (issue 229): *Small codes* as written: kind 48, the tree and its
-identifiers, the limit of 255 bytes, no code record for a small code of a block from
-`codes_from` on, version kind 49 with that block, and the same tree in the next base.
+**Asked for 2026-12-24 and 2026-12-25** by the owner, in writing, in the project's
+conversation (issue 229, PR 238): a client that reads both formats, the old one written until
+the owner has the switch made ("Make the code read both. deploy that and then start uploading
+in the new format", "not immediately"), and the PR merged into the feature branch ("merge
+them ON YOUR own to feature/state1-storage-versions"). **Open** until the PR into `main`: the
+owner's look at the exact text of *Small codes*, written down after those messages: kind 48,
+the tree and its identifiers, the limit of 255 bytes, no code record for a small code of a
+block from `codes_from` on, version kind 49 with that block, and the same tree in the next
+base. Nothing is written in this format before `--pack-small-codes` is used.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash
