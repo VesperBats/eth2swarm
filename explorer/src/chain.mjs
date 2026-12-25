@@ -1558,13 +1558,6 @@ export class Chain {
     }));
   }
 
-  /**
-   * One account at state1's base block, proved: `{block, blockHash, owner, account}`
-   * (`account` null: proved absent), with `code` (`Uint8Array`) when asked for, or `value`,
-   * the storage at `slot` (`0x` hex, 32 bytes), a bigint. At the version of `stateAt` when
-   * one is set, as calls are, and never at a later one, as `balance` may give.
-   * `{noWholeBase: true}` and null as `tokenBalances`.
-   */
   // The code of a contract that the base has, for a version, or null. Ethereum gives no way to
   // change it: since Cancun (EIP-6780) a contract is removed only in the transaction that
   // creates it. Only an account that delegates (EIP-7702) can change its code. The base's
@@ -1581,6 +1574,13 @@ export class Chain {
     }
   }
 
+  /**
+   * One account at state1's base block, proved: `{block, blockHash, owner, account}`
+   * (`account` null: proved absent), with `code` (`Uint8Array`) when asked for, or `value`,
+   * the storage at `slot` (`0x` hex, 32 bytes), a bigint. At the version of `stateAt` when
+   * one is set, as calls are, and never at a later one, as `balance` may give.
+   * `{noWholeBase: true}` and null as `tokenBalances`.
+   */
   async accountAtBase(address, { code = false, slot = null } = {}) {
     return this.#onWholeBase(async (whole) => {
       const at = await this.#atState();
