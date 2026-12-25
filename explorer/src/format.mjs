@@ -170,11 +170,12 @@ export function indexReach(a, balances) {
   const reach = `This list reaches block ${count(a.indexLast)}`;
   // Short of its end, it is read as an open index is: still growing, or late.
   if (a.indexEnd !== null && a.indexLast >= a.indexEnd) return { text: `${reach}, where this address index ends.`, late: false };
-  const behind = a.finalNumber - a.indexLast;
+  const to = Math.min(a.finalNumber, a.indexEnd ?? Infinity);
+  const behind = to - a.indexLast;
   if (behind > INDEX_LATE) {
-    return { text: `${reach}, ${count(behind)} blocks behind the finalized block. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
+    return { text: `${reach}, ${count(behind)} blocks short of block ${count(to)}, which is final. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
   }
-  if (a.lcBehind) return { text: `${reach}. The light client has not verified a recent finalized block, so newer transactions can be missing here.`, late: true };
+  if (a.lcBehind) return { text: `${reach}. The light client could not verify a newer finalized block, so newer transactions can be missing here.`, late: true };
   return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balances ? ' The balances above can already include it.' : ''}`, late: false };
 }
 

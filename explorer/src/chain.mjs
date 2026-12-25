@@ -958,8 +958,9 @@ export class Chain {
    * history goes on there, but not in this answer, and another try or node may have it.
    * `finalNumber`: the light client's finalized block, which blocks1 can lag behind
    * (`trustedNumber` where its header names no number). `indexEnd`: the block the index
-   * ends at for good, as the release names it or the window ended there, else null.
-   * `lcBehind`: that finalized block is itself old (no finality record of late verified).
+   * ends at for good: the one its segment names, or an ended window's last whole unit of 64
+   * blocks (its rest is in no index), else null. `lcBehind`: a newer finalized block could
+   * not be verified.
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -1043,8 +1044,8 @@ export class Chain {
         blocksFirst: firstBlock,
         trustedNumber: top,
         finalNumber: lc.state.blockNumber ?? top,
-        indexEnd: segs[0].last ?? (b.ended ? top : null),
-        lcBehind: Boolean(lc.behind),
+        indexEnd: segs[0].last ?? (b.ended ? top - ((top + 1) % 64) : null),
+        lcBehind: Boolean(lc.behind || lc.refreshError),
       };
     });
   }
@@ -1461,7 +1462,7 @@ export class Chain {
    */
   async newestLogBlock() {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so logs cannot be looked up');
-    const n = await this.#use(async ({ lc, head }) => Math.min((await this.#indexHead(this.segs.addr1.at(-1), lc, head)).lastBlock, head.trusted.number));
+    const n = await this.#use(async ({ lc, head }) => Math.min((await this.#indexHead(this.segs.addr1.at(-1), lc, head)).lastBlock, head.trusted.number, this.segs.addr1.at(-1).last ?? Infinity));
     const header = await this.#header(n);
     return { block: n, blockHash: header.hash, timestamp: header.timestamp };
   }
