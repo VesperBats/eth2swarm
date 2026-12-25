@@ -466,7 +466,8 @@ pub struct CodeRead {
     account: Account,
     version: Option<OpenVersion>,
     /// The slices of the cover searched to their end without the code: not searched again,
-    /// since every run hashes each code of the leaves it reads.
+    /// since every run hashes each code of the leaves it reads. And those given up
+    /// ([`Self::skip`]).
     without: BTreeSet<usize>,
     fed: Fed,
 }
@@ -575,6 +576,31 @@ impl CodeRead {
     /// starts again with a new `CodeRead` from another source.
     pub fn next(&self) -> Result<Need<Code>> {
         self.run(&self.fed)
+    }
+
+    /// Gives up the slices whose search needs record `id`, which `next` asked for and the
+    /// caller cannot get: the code may be in another, or have a record of its own, as every
+    /// code of more than 255 bytes has. Whatever is found is checked by its hash. `false`,
+    /// with nothing given up, for the code record, after which there is nowhere to look. If
+    /// that one is not to be had either, the code may have been in a slice given up.
+    pub fn skip(&mut self, id: B256) -> Result<bool> {
+        let next = self.next()?;
+        ensure!(
+            matches!(next, Need::Record(want) if want == id),
+            "state1: record {id} given up, the read did not ask for it"
+        );
+        let Some(v) = &self.version else {
+            return Ok(false);
+        };
+        let mut lost = vec![];
+        for i in self.slices() {
+            if matches!(self.slice(v, i, &self.fed)?.0, Need::Record(want) if want == id) {
+                lost.push(i);
+            }
+        }
+        let any = !lost.is_empty();
+        self.without.extend(lost);
+        Ok(any)
     }
 
     /// Hands over the payload of the record `next` asked for. Records of a tree of small codes

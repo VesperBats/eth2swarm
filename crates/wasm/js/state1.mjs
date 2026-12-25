@@ -100,9 +100,10 @@ export class State1 {
    * fetches of records the step will ask for next. Steps that share `fetched` (identifier →
    * the promise of its payload) fetch a record they all ask for once; steps that share
    * `stop` end at their next record once `stop.failed` is set. A refusal throws `VerifyError`, with
-   * `over` true when it ended the step.
+   * `over` true when it ended the step. Where a record is not there or is refused alone, the
+   * step goes on if `without(id, error)` says it can.
    */
-  async #drive(h, ahead, fetched = new Map(), stop = null) {
+  async #drive(h, ahead, fetched = new Map(), stop = null, without = null) {
     const get = (id) => {
       let p = fetched.get(id);
       if (!p) {
@@ -119,12 +120,16 @@ export class State1 {
       const step = this.#json([], () => this.#x().s1_next(h));
       if (step.need === 'done') return step.done;
       ahead?.(step.id, get);
-      const payload = await get(step.id);
       try {
-        this.e2s._call([bytes(step.id, 32), payload], (i, _, p, n) => this.#x().s1_feed(h, i, p, n));
+        const payload = await get(step.id);
+        try {
+          this.e2s._call([bytes(step.id, 32), payload], (i, _, p, n) => this.#x().s1_feed(h, i, p, n));
+        } catch (e) {
+          if (e instanceof VerifyError) e.over = this.e2s._call([], () => this.#x().s1_over(h))[0] === 1;
+          throw e;
+        }
       } catch (e) {
-        if (e instanceof VerifyError) e.over = this.e2s._call([], () => this.#x().s1_over(h))[0] === 1;
-        throw e;
+        if (!(e instanceof Missing || (e instanceof VerifyError && !e.over)) || !without?.(step.id, e)) throw e;
       }
     }
   }
@@ -400,13 +405,24 @@ export class State1 {
         // At a version the slices' small codes are searched side by side, a wave for each
         // height of their trees; at the base every wave is empty.
         const known = new Set();
+        // A slice's small codes that cannot be read are given up: the code may be elsewhere. If
+        // it is not, it may have been there, so that is the error to tell.
+        let lost = null;
+        const without = (id, e) => {
+          if (this.e2s._call([bytes(id, 32)], (i) => this.#x().s1c_skip(h, i))[0] === 0) {
+            if (lost) throw lost;
+            return false;
+          }
+          lost ??= e;
+          return true;
+        };
         const c = await this.#drive(h, (need, get) => {
           if (known.has(need)) return;
           for (const id of this.#json([], () => this.#x().s1v_wave(h))) {
             known.add(id);
             get(id);
           }
-        }, fetched);
+        }, fetched, null, without);
         if (c.kind === 'empty') return { code: new Uint8Array(0) };
         if (c.kind === 'inline') return { code: bytes(c.code) };
         const parts = await Promise.all(

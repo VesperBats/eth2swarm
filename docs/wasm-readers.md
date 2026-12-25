@@ -333,7 +333,9 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   once those are fed, the ones a large contract's name) and `s1c_read` (a code read, the
   same; at a version `s1v_wave` names the records its search of the small codes asks for next and, below the roots, the code record, which need not exist and may never be asked for: do not wait for a record `s1_next` has not named), driven by `s1_next` (a slot's value as `0x` hex; code `{kind: "empty"}`,
   `{kind: "inline", code}` or `{kind: "chunks", length, chunks}`), `s1_feed`, `s1_over`
-  and `s1_drop`; `s1c_chunks` (a code read done in chunks, and the chunks' data joined:
+  and `s1_drop`; `s1c_skip` (gives up the slices' small codes that need a record `s1_next`
+  asked for and the caller cannot get: the code may be elsewhere; it answers 0 for the code
+  record itself); `s1c_chunks` (a code read done in chunks, and the chunks' data joined:
   checked against their addresses and the code hash, the code returned).
 - lc1: `lc_check_optimistic`, behind `lc1.mjs`'s `head(e2s, src, client, { chainId,
   owner, now })`: the newest optimistic record that verifies within 8 slots of the clock,

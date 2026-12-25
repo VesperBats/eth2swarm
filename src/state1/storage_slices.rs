@@ -48,6 +48,46 @@ pub struct Built {
     pub m7: u32,
 }
 
+/// From which blocks on a writer of slices uses the switches: the inputs of [`Rules::at`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Switches {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cheapest_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_from: Option<u64>,
+}
+
+/// The rules all storage slices of a follower went by (issue 252): those of the backfill it
+/// took over from up to block `handed`, its own after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Past {
+    pub handed: u64,
+    pub backfill: Switches,
+    pub own: Switches,
+}
+
+impl Past {
+    /// The rules of the storage slices that end at block `last`.
+    pub fn rules(&self, last: u64) -> Rules {
+        let s = if last <= self.handed {
+            self.backfill
+        } else {
+            self.own
+        };
+        Rules::at(last, s.cheapest_from, s.reuse_from)
+    }
+
+    /// The blocks at which the rules may change.
+    fn turns(&self) -> impl Iterator<Item = u64> {
+        let (a, b) = (self.backfill, self.own);
+        let from = [a.cheapest_from, a.reuse_from, b.cheapest_from, b.reuse_from];
+        let after = self.handed.saturating_add(1);
+        from.into_iter().flatten().chain([after])
+    }
+}
+
 /// `slices.json`. A field this build does not know is refused, here and in [`Built`]: it may
 /// name a switch the slices sent from here went by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +118,13 @@ struct State {
     /// from here ([`StorageSlices::hand_over`]). No backfill goes on after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handed: Option<u64>,
+    /// The follower's past these slices are made again by ([`StorageSlices::make_like`]), in
+    /// place of the two switches above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    like: Option<Past>,
+    /// Whether every build that wrote here notes `handed`: one that does not drops this too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notes_handed: bool,
 }
 
 pub struct StorageSlices {
@@ -123,6 +170,8 @@ impl StorageSlices {
                 cheapest_from: None,
                 reuse_from: None,
                 handed: None,
+                like: None,
+                notes_handed: true,
             },
             Err(e) => return Err(e.into()),
         };
@@ -197,6 +246,7 @@ impl StorageSlices {
     /// already it changes nothing.
     pub fn take_cheapest_counts(&mut self) -> Result<()> {
         if self.state.cheapest_from.is_none() {
+            self.check_switchable()?;
             self.state.cheapest_from = Some(self.state.merged + 2);
             self.save()?;
         }
@@ -207,16 +257,88 @@ impl StorageSlices {
     /// as [`Self::take_cheapest_counts`].
     pub fn reuse_held_nodes(&mut self) -> Result<()> {
         if self.state.reuse_from.is_none() {
+            self.check_switchable()?;
             self.state.reuse_from = Some(self.state.merged + 2);
             self.save()?;
         }
         Ok(())
     }
 
+    /// Refuses a switch where it could change slices already sent: in a directory a follower of
+    /// a build that did not note it may have written from, and one made like a follower's.
+    fn check_switchable(&self) -> Result<()> {
+        ensure!(
+            self.state.notes_handed || self.state.merged == self.state.base,
+            "{} is from an older build, and a state1-follow may have published from it: go on \
+             there without the switch, or start over in a new directory",
+            self.dir.display()
+        );
+        ensure!(
+            self.state.like.is_none(),
+            "{} is made by a follower's switches: it takes no other",
+            self.dir.display()
+        );
+        Ok(())
+    }
+
+    /// Makes the slices by the rules a follower's went by, whose directory was lost: the same
+    /// bytes again. In a new directory, or one made so before.
+    pub fn make_like(&mut self, past: Past) -> Result<()> {
+        if self.state.like == Some(past) {
+            return Ok(());
+        }
+        ensure!(
+            self.state.merged == self.state.base || self.state.like.is_some(),
+            "{} was begun by other switches: start over in a new directory",
+            self.dir.display()
+        );
+        ensure!(
+            self.agrees(&past),
+            "the follower's switches are not those {} was begun by: start over in a new directory",
+            self.dir.display()
+        );
+        self.state.like = Some(past);
+        self.save()
+    }
+
+    /// Whether the slices up to the block after the last finished one, which may have been
+    /// begun, went by the rules of `past`.
+    pub fn agrees(&self, past: &Past) -> bool {
+        let to = self.state.merged + 1;
+        let mine = [self.state.cheapest_from, self.state.reuse_from];
+        let like = self.state.like.iter().flat_map(Past::turns);
+        let turns = past.turns().chain(like).chain(mine.into_iter().flatten());
+        turns
+            .chain([self.state.base + 1])
+            .filter(|n| (self.state.base + 1..=to).contains(n))
+            .all(|n| self.rules(n) == past.rules(n))
+    }
+
+    /// The last block whose slices go by a backfill's rules, and those, as a follower that
+    /// takes the slices over now, or took them over, notes them.
+    pub fn handover(&self) -> Result<(u64, Switches)> {
+        ensure!(
+            self.state.like.is_none(),
+            "{} was made for another follower",
+            self.dir.display()
+        );
+        let switches = Switches {
+            cheapest_from: self.state.cheapest_from,
+            reuse_from: self.state.reuse_from,
+        };
+        let handed = self.state.handed.unwrap_or(self.state.merged + 1);
+        Ok((handed, switches))
+    }
+
+    /// Whether a follower has written slices from here.
+    pub fn is_handed(&self) -> bool {
+        self.state.handed.is_some()
+    }
+
     /// Called before a follower writes the slices of block `n` from here. The first time, the
     /// block after the last whose slices are all stored may have been begun by a backfill, so
-    /// its slices stay with the backfill's rules ([`Self::rules_of`]). Refused, with nothing
-    /// noted, if the cover of `n` names a slice that is not here.
+    /// its slices stay with the backfill's rules ([`Past`]). Refused, with nothing noted, if
+    /// the cover of `n` names a slice that is not here.
     pub fn hand_over(&mut self, n: u64) -> Result<()> {
         if self.state.handed.is_none() {
             self.check_cover(n)?;
@@ -250,18 +372,12 @@ impl StorageSlices {
         Ok(())
     }
 
-    /// The rules of a slice that ends at block `last`, by a follower whose own are `own`.
-    pub fn rules_of(&self, last: u64, own: Rules) -> Rules {
-        match self.state.handed {
-            Some(handed) if last <= handed => self.rules(last),
-            _ => own,
-        }
-    }
-
-    /// A backfill's rules for a slice that ends at block `last`; a follower's too up to
-    /// `handed` ([`Self::rules_of`]).
+    /// A backfill's rules for a slice that ends at block `last`.
     pub fn rules(&self, last: u64) -> Rules {
-        Rules::at(last, self.state.cheapest_from, self.state.reuse_from)
+        match &self.state.like {
+            Some(past) => past.rules(last),
+            None => Rules::at(last, self.state.cheapest_from, self.state.reuse_from),
+        }
     }
 
     fn save(&self) -> Result<()> {

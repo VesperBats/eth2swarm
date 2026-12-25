@@ -164,8 +164,10 @@ below, this section holds:
     - The block is known to its directory only. A second directory that writes slices of
       blocks already published under the same owner (a backfill started over, or later a
       follower over the next base) takes a block of its own, and so writes other bytes
-      under the same identifiers. So go on in the old directory; once it has the block, a
-      second one needs a way to be given it first, which is not built.
+      under the same identifiers. So go on in the old directory. For a follower's storage
+      slices there is a way back when theirs is lost: `follow.json` keeps the rules they all
+      went by, `state1-storage-backfill --switches-of` makes them again by these, and the
+      follower refuses a directory made by others (state1-storage.md, *Lost slices*).
   - Storage slices (docs/state1-storage.md, section 7 and the contract sections) use section
     0's placement rule, both searches and kind 47 (state1-storage.md, *Chunk parts*).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their

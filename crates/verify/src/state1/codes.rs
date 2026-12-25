@@ -557,6 +557,41 @@ mod tests {
         assert_eq!(step(&since, &all, *h).0, Code::Inline(c.clone()));
     }
 
+    /// A record of the slices' trees that is not to be had costs a code only where it was.
+    #[test]
+    fn a_step_goes_on_without_a_slice_that_cannot_be_read() {
+        let slices = [codes(400, 23), codes(300, 45)];
+        let (v, mut recs) = version(&slices);
+        let long = vec![7u8; 3_000];
+        let h = keccak256(&long);
+        let code = |h: &B256| storage::id::code(1, h);
+        recs.insert(code(&h), CodeRec::Inline(long.clone()).encode().unwrap());
+        let root = v.code_wave()[0];
+        // Reads `want` without `gone`; the record it ends at, if it does.
+        let read = |want: B256, gone: B256| {
+            let mut r = CodeRead::at_version(v.clone(), holder(want));
+            loop {
+                match r.next().unwrap() {
+                    Need::Done(c) => return Ok(c),
+                    Need::Record(id) if id == gone || !recs.contains_key(&id) => {
+                        assert!(r.skip(B256::ZERO).is_err(), "not asked for");
+                        if !r.skip(id).unwrap() {
+                            return Err(id);
+                        }
+                    }
+                    Need::Record(id) => r.feed(id, recs[&id].clone()).unwrap(),
+                }
+            }
+        };
+        let (at_new, _) = slices[0].iter().nth(150).unwrap();
+        let (at_old, c) = slices[1].iter().nth(150).unwrap();
+        assert_eq!(read(h, root), Ok(Code::Inline(long.clone())));
+        assert_eq!(read(*at_old, root), Ok(Code::Inline(c.clone())));
+        assert_eq!(read(*at_new, root), Err(code(at_new)));
+        // Nothing stands in for the code record.
+        assert_eq!(read(h, code(&h)), Err(code(&h)));
+    }
+
     #[test]
     fn a_leaf_that_does_not_fit_its_index_ends_the_step() {
         let all = codes(400, 23);

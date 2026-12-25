@@ -346,6 +346,12 @@ enum Command {
         /// which directories, as with --cheapest-chunk-counts. `state1-follow` needs its own. Readers read both.
         #[arg(long)]
         reuse_held_nodes: bool,
+        /// Make the slices again by the switches of the follower whose working directory
+        /// (`state1-follow --work`) this is, after its slices directory was lost: the same
+        /// bytes under the same identifiers. Into a new directory; give it to every run.
+        #[arg(long, value_name = "WORK_DIR",
+              conflicts_with_all = ["cheapest_chunk_counts", "reuse_held_nodes"])]
+        switches_of: Option<std::path::PathBuf>,
     },
     /// Measure the storage tries of a copy of the follower's storage database for
     /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
@@ -1468,6 +1474,7 @@ async fn main() -> Result<()> {
             hours,
             cheapest_chunk_counts,
             reuse_held_nodes,
+            switches_of,
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             let chain = 1;
@@ -1504,6 +1511,9 @@ async fn main() -> Result<()> {
             }
             let mut side = state1::storage_slices::StorageSlices::open(&slices, chain, base)?;
             side.check_not_handed()?;
+            if let Some(work) = switches_of {
+                side.make_like(state1::follow::storage_past(&work)?)?;
+            }
             if cheapest_chunk_counts {
                 side.take_cheapest_counts()?;
             }

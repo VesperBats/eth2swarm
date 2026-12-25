@@ -724,7 +724,7 @@ test('versions: a small code is read from its record (kind 43) or from the slice
   state.close();
 });
 
-test('versions: a changed or missing small-code record fails the read', async () => {
+test('versions: a changed or missing small-code record fails the read of that code alone', async () => {
   const [, many] = meta.delegated;
   const seen = [];
   const whole = await setup('mainnet', { seen });
@@ -746,6 +746,9 @@ test('versions: a changed or missing small-code record fails the read', async ()
       const { state, blocks, trusted } = await setup('mainnet', opts);
       const read = async () => state.codeAt(many.address, await blocks.header(many.block, trusted));
       await assert.rejects(read(), error);
+      // A longer code has a record of its own: the slices are not needed for it.
+      const { code } = await state.codeAt(meta.vault.address, await blocks.header(many.block, trusted));
+      assert.equal(hex(code), meta.vault.code);
       state.close();
     }
   }

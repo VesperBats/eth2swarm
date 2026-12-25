@@ -432,7 +432,8 @@ writes the old one (kind 43, every code a record) until it is told to pack:
    older) refuse a version of kind 49, account reads included, so this comes first.
 2. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
-   for good: a later start goes on so without the option.
+   for good: a later start goes on so without the option. It refuses, and keeps nothing,
+   where the slices are not at the copy's block or lack one its cover names.
 
 Nothing stored before is written again and no backfill runs: the slices that end before
 `codes_from` have no section 8, and the code records of their blocks stay and are read. A version that
@@ -551,9 +552,19 @@ backfill's database as `--storage` and its directory as `--storage-slices`. The 
 given to each of the two commands that is to use them: the follower does not take them from
 the backfill. Only the block after the last one the backfill finished
 stays with the backfill's rules, since it may have begun it. Once the follower has written
-storage slices, a backfill refuses to go on in that directory; one a
-follower of an older build wrote from is not known, so none may be run there. The form listing is one step of about 8 minutes on
+storage slices, a backfill refuses to go on in that directory. One begun by an older build
+does not say whether a follower wrote from it: a backfill still goes on there, but takes no
+switch it did not have. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
+
+**Lost slices** (issue 252). A follower keeps in `follow.json` (`handed`) the last block whose
+storage slices went by the backfill's rules, and those; with its own two switches that says
+how every storage slice it has published was made. If its slices directory is lost, make the
+slices again in a new one, to the block its copy is at, with `state1-storage-backfill
+--switches-of <the follower's --work directory>` in place of the two switches: the same bytes
+under the same identifiers. A directory made by other switches is refused before a slice
+is sent. A follower that published storage by a build before this one, and whose directory
+is lost before it ran this one, counts as one without switches, as those builds had none.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10
 million slots the slice builder stops with the contract's name instead: its sections then

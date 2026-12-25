@@ -4,7 +4,7 @@
 //! slices are the follower's, byte for byte, and a follower of accounts only takes them
 //! over.
 
-use super::follow::{Follower, Header, Out, Source};
+use super::follow::{Follower, Header, Out, Source, storage_past};
 use super::follow_tests::{MemCopy, Records};
 use super::merging::Pace;
 use super::storage::{Changes, ContractChange, Store};
@@ -14,7 +14,7 @@ use super::storage_diff::{
     self as sd, Codes, ContractDiff, DiffFile, Kept, StorageDiff, block_diff, merged, stream, union,
 };
 use super::storage_replay::{Fetched, Hook};
-use super::storage_slices::StorageSlices;
+use super::storage_slices::{Past, StorageSlices, Switches};
 use super::storage_tries::Tries;
 use super::work::Edit;
 use super::work_tests::{MemBuckets, hash, mem_refs, prefix_of, root_of};
@@ -667,10 +667,15 @@ fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
     );
 
     // A follower takes over: the block the backfill may have cut goes by the backfill's rule.
-    let own = Rules::at(0, None, None);
-    side.hand_over(S + 151).unwrap();
-    assert_eq!(side.rules_of(S + 151, own).reuse, Reuse::SamePath);
-    assert_eq!(side.rules_of(S + 152, own).reuse, Reuse::SameParent);
+    let (handed, backfill) = side.handover().unwrap();
+    let own = Switches::default();
+    let past = Past {
+        handed,
+        backfill,
+        own,
+    };
+    assert_eq!(past.rules(S + 151).reuse, Reuse::SamePath);
+    assert_eq!(past.rules(S + 152).reuse, Reuse::SameParent);
 }
 
 fn small(codes: &[(B256, Vec<u8>)]) -> Codes {
@@ -922,25 +927,127 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
     let first_fit = run(&mut t, "first", false);
     let cheapest = run(&mut t, "cheapest", true);
     assert!(cheapest.len() < first_fit.len());
-    // A follower that goes on from a backfill leaves the block it may have begun to its
-    // search, whichever of the two takes the cheapest counts, and the later ones to its own.
-    let (first_fit, cheapest) = (Rules::at(1, None, None), Rules::at(1, Some(0), None));
-    for (name, own, begun) in [
-        ("first", cheapest, first_fit),
-        ("cheapest", first_fit, cheapest),
-    ] {
+    // Not handed over at a block whose cover it does not hold, and nothing is noted then.
+    let mut side = t.side("cheapest");
+    assert!(side.hand_over(to - 1).is_err());
+    assert!(!side.is_handed());
+    side.hand_over(to + 1).unwrap();
+    drop(side);
+    let side = t.side("cheapest");
+    assert!(side.is_handed());
+    let cheapest = Switches {
+        cheapest_from: Some(S + 2),
+        reuse_from: None,
+    };
+    assert_eq!(side.handover().unwrap(), (to + 1, cheapest));
+}
+
+/// Issue 252: the slices directory of a follower that took over from a backfill with one switch
+/// and took another itself is lost. One made again without them is refused, before anything is
+/// sent; one made like the follower's is the same bytes (the sink refuses others), and it goes
+/// on there.
+#[test]
+fn a_lost_slices_directory_is_made_again_by_the_same_switches() {
+    let mut t = Setup::new("lost");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    let (at, handed) = (S + 60, S + 61);
+    t.grow_toggling(S + 20);
+    t.burst();
+    t.grow_toggling(at);
+    // The first block of the head, which stays with the backfill's search.
+    t.burst();
+    t.grow_toggling(at + 70);
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, at);
+    assert!(storage_past(&dir).is_err(), "no storage yet");
+    let make = |t: &mut Setup, name: &str, to: u64, how: &dyn Fn(&mut StorageSlices)| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
         let mut side = t.side(name);
-        assert_eq!(side.rules_of(to + 1, own), own, "not handed over yet");
-        // Not at a block whose cover it does not hold, and nothing is noted then.
-        assert!(side.hand_over(to - 1).is_err());
-        assert_eq!(side.rules_of(to + 1, own), own);
-        side.hand_over(to + 1).unwrap();
-        drop(side);
-        let mut side = t.side(name);
-        side.hand_over(to + 1).unwrap();
-        assert_eq!(side.rules_of(to + 1, own), begun);
-        assert_eq!(side.rules_of(to + 2, own), own);
+        how(&mut side);
+        t.backfill(&db, &mut side, to);
+        (db, side)
+    };
+    let (db, side) = make(&mut t, "slices", at, &|s| s.take_cheapest_counts().unwrap());
+    t.chain.tries = Some(Tries::with_slices(db).unwrap());
+    let mut f = Follower::open(&dir, f.copy, Some(side), &mut t.out).unwrap();
+    f.reuse_held_nodes().unwrap();
+    let own = f.state.reuse_from;
+    t.grow_toggling(at + 150);
+    t.run(&mut f);
+    let n = f.copy.block.0;
+    assert_eq!(n, at + 80);
+    assert!(own.is_some_and(|b| (handed..n + 1).contains(&b)), "{own:?}");
+    drop(f.storage);
+    let past = storage_past(&dir).unwrap();
+    let backfill = Switches {
+        cheapest_from: Some(S + 2),
+        reuse_from: None,
+    };
+    let after = Switches {
+        cheapest_from: None,
+        reuse_from: own,
+    };
+    assert_eq!(
+        (past.handed, past.backfill, past.own),
+        (handed, backfill, after)
+    );
+
+    // Made again without the switches, or with the backfill's alone: other bytes.
+    let mut copy = f.copy;
+    let kept = std::mem::take(&mut t.out);
+    let plain = make(&mut t, "plain", n, &|_| ());
+    t.out = Records(HashMap::new());
+    let one = make(&mut t, "one", n, &|s| s.take_cheapest_counts().unwrap());
+    t.out = kept;
+    for (_, side) in [plain, one] {
+        let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+        let sent = t.out.0.len();
+        let e = loop {
+            if let Err(e) = f.step(&mut t.chain, &mut t.out) {
+                break format!("{e:#}");
+            }
+        };
+        assert!(e.contains("--switches-of"), "{e}");
+        assert_eq!(t.out.0.len(), sent);
+        let side = f.storage.take().unwrap();
+        assert!(!side.is_handed(), "nothing noted");
+        copy = f.copy;
     }
+
+    let (_, mut side) = make(&mut t, "again", n, &|s| s.make_like(past).unwrap());
+    assert!(side.take_cheapest_counts().is_err());
+    side.make_like(past).unwrap();
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    t.grow_toggling(at + 200);
+    t.run(&mut f);
+    assert_eq!(storage_past(&dir).unwrap(), past);
+    // The first head it had published keeps its versions, without storage.
+    for b in [at + 71, n, n + 1, at + 200] {
+        t.check(b);
+    }
+}
+
+/// A directory of a build that did not note a follower's writing from it takes no switch; a new
+/// one does.
+#[test]
+fn an_older_builds_slices_directory_takes_no_switch() {
+    let mut t = Setup::new("older");
+    t.grow(S + 41, "");
+    let db = store(&t.dir.join("b.redb"), &t.chain.base);
+    let mut side = t.side("slices");
+    t.backfill(&db, &mut side, S + 41);
+    drop(side);
+    let path = t.dir.join("slices/slices.json");
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains(",\"notes_handed\":true"));
+    std::fs::write(&path, file.replace(",\"notes_handed\":true", "")).unwrap();
+    let mut side = t.side("slices");
+    assert!(side.take_cheapest_counts().is_err());
+    assert!(side.reuse_held_nodes().is_err());
+    drop(side);
+    std::fs::write(&path, file).unwrap();
+    t.side("slices").take_cheapest_counts().unwrap();
 }
 
 /// While the merge at block 256 (level 7) is held back, the head goes on: its blocks are
@@ -1163,6 +1270,9 @@ fn take_over(name: &str, pack: bool) {
 
     // Without the storage of its blocks it does not start.
     let mut early = Follower::open(&dir, copy, Some(t.side("none")), &mut t.out).unwrap();
+    let e = early.pack_codes().unwrap_err();
+    assert!(format!("{e:#}").contains("are at block 64"), "{e:#}");
+    assert!(!t.dir.join("none/slices.json").exists(), "nothing noted");
     let e = early.step(&mut t.chain, &mut t.out).unwrap_err();
     assert!(
         format!("{e:#}").contains("the storage slices are at block 64"),

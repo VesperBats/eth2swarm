@@ -170,8 +170,7 @@ pub fn choose_m_in(groups: &[(u32, usize)], bits: u32, room: usize, search: Sear
         let whole = search == Search::FirstFit && m < hi;
         if let Some(c) = cost(groups, m, bits, room, whole) {
             match search {
-                Search::FirstFit if c.split == 0 || m >= hi => return m as u32,
-                Search::FirstFit => {}
+                Search::FirstFit => return m as u32,
                 Search::Cheapest => {
                     let c = c.records + SPLIT_COST * c.split;
                     if best.is_none_or(|(least, _)| c < least) {

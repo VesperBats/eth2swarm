@@ -500,6 +500,24 @@ pub extern "C" fn s1c_read(read: u32) -> i32 {
     })())
 }
 
+/// Gives up, in code read `h`, the slices' small codes that need record `id` (32 bytes), which
+/// [`s1_next`] asked for and the caller cannot get (`CodeRead::skip`): the read goes on
+/// without them. One byte: 0 if it is the code record, which nothing stands in for.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn s1c_skip(h: u32, id: *const u8) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's input.
+        let id = unsafe { B256::from(fixed::<32>(id)?) };
+        with_step(h, |s| match s {
+            Step::Code(r) => Ok(vec![r.skip(id)? as u8]),
+            _ => Err(anyhow::anyhow!("state1 step {h} is not a code read")),
+        })
+    })())
+}
+
 /// The code of code read `h`, done with `{kind: "chunks"}`, from the data of its chunks:
 /// the input is their data (each chunk without its 8-byte span), joined in the record's
 /// order, 4,096 bytes each but the last. Checks each chunk's data against its address and
