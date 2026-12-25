@@ -20,11 +20,11 @@ const S: u64 = 64;
 type State = BTreeMap<B256, Account>;
 type Changes = Vec<(B256, Option<Account>)>;
 
-struct MemCopy {
-    buckets: MemBuckets,
-    refs: MemRefs,
-    base: u64,
-    block: (u64, B256),
+pub(super) struct MemCopy {
+    pub(super) buckets: MemBuckets,
+    pub(super) refs: MemRefs,
+    pub(super) base: u64,
+    pub(super) block: (u64, B256),
 }
 
 impl Buckets for MemCopy {
@@ -153,7 +153,7 @@ impl Source for Chain {
 
 /// Every record sent, refusing a second, different content under one identifier.
 #[derive(Default)]
-struct Records(HashMap<B256, Vec<u8>>);
+pub(super) struct Records(pub(super) HashMap<B256, Vec<u8>>);
 
 impl Out for Records {
     fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
@@ -161,6 +161,10 @@ impl Out for Records {
             assert_eq!(*old, record, "record {id} sent twice with different bytes");
         }
         self.0.insert(id, record);
+        Ok(())
+    }
+    fn put_chunk(&mut self, address: B256, wire: Vec<u8>) -> Result<()> {
+        self.0.insert(address, wire);
         Ok(())
     }
 }
@@ -255,7 +259,7 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
         c
     };
     let mut out = Records(synthetic.records.clone().into_iter().collect());
-    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
     for i in 0..150 {
         chain.push(block(i), "");
     }
@@ -288,7 +292,7 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     let needed = dir.join("sidecars").join("6-192");
     std::fs::write(&needed, b"").unwrap();
     let copy = f.copy;
-    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
     assert!(!stale.exists() && !half_written.exists());
     assert!(needed.exists(), "an older half a later merge reads is kept");
     for i in 170..290 {
@@ -435,7 +439,7 @@ pub(super) fn fixture_records(
     let _ = std::fs::remove_dir_all(&dir);
     let copy = fixture_copy(base, accounts, empty);
     let mut out = Records::default();
-    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
     let mut src = Fixed {
         base: base.clone(),
         blocks,
@@ -511,7 +515,7 @@ fn a_block_that_changes_nothing_gets_its_parents_version_even_once_that_is_final
     let synthetic = testkit::mainnet(CHAIN, S, hash(S), &entries, &[], &[]);
     assert_eq!(synthetic.root, base.state_root);
     let mut out = Records(synthetic.records.into_iter().collect());
-    let mut f = Follower::open(&dir, fixture_copy(&base, &accounts, &[]), &mut out).unwrap();
+    let mut f = Follower::open(&dir, fixture_copy(&base, &accounts, &[]), None, &mut out).unwrap();
     // First a block at S + 1 that a reorganization drops, its root sorting before the final
     // one's: the version kept at finality must be the final block's, not the orphan's.
     let fork = (1..)

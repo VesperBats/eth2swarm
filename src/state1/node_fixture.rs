@@ -24,23 +24,38 @@
 //! blocks 24,000,051 to 24,000,054 (`follow_tests::fixture_records`): an account changed,
 //! an absent one created in its empty bucket, a block that changes nothing, and an account
 //! in the split bucket changed while another is removed; their state roots in the headers.
+//! The mainnet-cut base also lists a small contract with real storage and code (in chunks):
+//! its slots change in the second and fourth of these blocks, and the fourth makes it a
+//! large one. A slot read of it at the second is stored once more under an owner of its own,
+//! signed, with another value in the companion. The first version publishes
+//! accounts only (kind 35), the others storage too (kind 43, [`with_storage`]).
 //!
 //! Format: as `src/tx/node_fixture.rs`: `count (u32 LE)`, then per chunk `address ‖ length
 //! (u32 LE) ‖ wire`, then `length (u32 LE) ‖` JSON with the owners, the blocks' hashes and
 //! the accounts the test reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
+use anyhow::Context;
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, under};
+use ethswarm_verify::state1::sslice::{
+    ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change, section7,
+};
+use ethswarm_verify::state1::storage::{
+    self, Companion, Contract, Place, Slot, StorageVersion, slot_entries_len,
+};
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under};
+use ethswarm_verify::state1::versions::{self, decode_any_version};
+use ethswarm_verify::state1::vread::OpenVersion;
 use serde_json::{Value, json};
 
 use super::code_stage::code_objects;
 use super::follow::Header;
 use super::follow_tests::{fixture_records, fixture_roots};
+use super::storage_base::bits_for;
 use crate::blocks1::publish::tests::{SLOT0, block};
 use crate::blocks1::publish::{Planned, Publisher, State};
 use crate::swarm::file::{chunk_wire, file_tree};
@@ -124,6 +139,89 @@ fn account_json(base: &str, a: &Address, acct: &Account) -> Value {
     })
 }
 
+type Slots = BTreeMap<B256, U256>;
+
+/// The form of a contract with these slots.
+fn form(slots: &Slots) -> Form {
+    let bytes = slot_entries_len(&slots.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>());
+    if bytes <= SMALL_BYTES {
+        Form::Small
+    } else {
+        Form::Large(bits_for(bytes as u64) as u8)
+    }
+}
+
+/// One contract's storage at a slice's end, for the builder: only ever asked for whole (a
+/// large one is written complete, or not changed).
+struct WholeEnd<'a>(&'a Slots);
+
+impl EndState for WholeEnd<'_> {
+    fn slots(&self, _: &B256, bits: u32, _: u32) -> anyhow::Result<Vec<Slot>> {
+        anyhow::ensure!(bits == 0, "only whole contracts here");
+        Ok(self.0.iter().map(|(k, v)| (*k, *v)).collect())
+    }
+    fn child(&self, _: &B256, _: u8, _: u32) -> anyhow::Result<B256> {
+        anyhow::bail!("only whole contracts here")
+    }
+}
+
+/// Makes the version record `rec` one that publishes storage: section 7 of every slice of
+/// its cover, for the contract `key` with the slots `states` (by key, from the base's block
+/// on), into `records`; the slices of the other contracts say nothing.
+fn with_storage(
+    records: &mut BTreeMap<B256, Vec<u8>>,
+    rec: &[u8],
+    key: B256,
+    states: &[Slots],
+) -> Vec<u8> {
+    let (version, _) = decode_any_version(rec).unwrap();
+    let mut m7 = Vec::new();
+    for e in &version.cover {
+        let of = SliceOf {
+            chain: 1,
+            cut: version.cut,
+            level: e.level,
+            hash: &e.hash,
+        };
+        let at = |n: u64| &states[(n - MAINNET_AT) as usize];
+        let (start, end) = (at(e.last - (1 << e.level)), at(e.last));
+        let keys: BTreeSet<&B256> = start.keys().chain(end.keys()).collect();
+        let delta = ContractDelta {
+            account: key,
+            start: form(start),
+            end: form(end),
+            gone: false,
+            slots: keys
+                .into_iter()
+                .map(|k| SlotDelta {
+                    key: *k,
+                    start: start.get(k).copied().unwrap_or_default(),
+                    end: end.get(k).copied().unwrap_or_default(),
+                })
+                .collect(),
+        };
+        let mut sink = |id: B256, rec: Vec<u8>| {
+            if let Some(old) = records.insert(id, rec.clone()) {
+                assert_eq!(old, rec, "one identifier, two records");
+            }
+            Ok(())
+        };
+        let change = contract_change(of, &delta, &WholeEnd(end), &mut sink).unwrap();
+        m7.push(
+            section7(
+                of,
+                &mut || {
+                    let change = change.clone();
+                    Ok(Box::new(change.into_iter().map(move |c| Ok((key, c)))))
+                },
+                &mut sink,
+            )
+            .unwrap(),
+        );
+    }
+    StorageVersion { version, m7 }.encode().unwrap()
+}
+
 fn fixture() -> Vec<u8> {
     let b1 = PrivateKeySigner::from_bytes(&B256::repeat_byte(5)).unwrap();
     let s1 = PrivateKeySigner::from_bytes(&B256::repeat_byte(7)).unwrap();
@@ -148,6 +246,39 @@ fn fixture() -> Vec<u8> {
     for (i, k) in keys_under(&key(&deep), 48, 150, 2).into_iter().enumerate() {
         accounts.push((k, account(1_000 + i as u64)));
     }
+    // The contract whose slots change over the versions.
+    let vault = Address::repeat_byte(0x16);
+    let long_code: Vec<u8> = (0..9_000u32).map(|i| (i * 13 + 5) as u8).collect();
+    let position = |p: u64| B256::from(U256::from(p));
+    let vault_states: Vec<Vec<(u64, U256)>> = {
+        let s0 = vec![(1, U256::from(5u64)), (2, U256::MAX)];
+        let s2 = vec![
+            (1, U256::from(9u64)),
+            (2, U256::MAX),
+            (4, U256::from(1u128 << 90)),
+        ];
+        // Large from here on: written complete in the last version's slice.
+        let mut s4 = vec![(1, U256::from(9u64)), (4, U256::from(3u64))];
+        s4.extend((100..160).map(|p| (p, U256::MAX - U256::from(p))));
+        vec![s0.clone(), s0, s2.clone(), s2, s4]
+    };
+    let vault_storage: Vec<_> = vault_states
+        .iter()
+        .map(|s| {
+            testkit::small_storage(
+                &s.iter()
+                    .map(|(p, v)| (position(*p), *v))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let vault_account = |i: usize| Account {
+        nonce: 1,
+        balance: U256::from(1u128 << 70),
+        storage_root: vault_storage[i].1,
+        code_hash: keccak256(&long_code),
+    };
+    accounts.push((key(&vault), vault_account(0)));
     let empty = [bucket_of(&key(&absent))];
     // The Node test reads the first small account in one round trip: alone in its bucket.
     let first = bucket_of(&key(&small[0]));
@@ -164,9 +295,16 @@ fn fixture() -> Vec<u8> {
     let base_state: BTreeMap<B256, Account> = accounts.iter().cloned().collect();
     let version_changes: Vec<Vec<(B256, Option<Account>)>> = vec![
         vec![(key(&small[0]), Some(account(500)))],
-        vec![(key(&absent), Some(account(501)))],
+        vec![
+            (key(&absent), Some(account(501))),
+            (key(&vault), Some(vault_account(2))),
+        ],
         vec![],
-        vec![(key(&split), Some(account(502))), (key(&small[1]), None)],
+        vec![
+            (key(&split), Some(account(502))),
+            (key(&small[1]), None),
+            (key(&vault), Some(vault_account(4))),
+        ],
     ];
     let version_roots = fixture_roots(&base_state, &empty, &version_changes);
     let mut versions = Vec::new();
@@ -178,7 +316,7 @@ fn fixture() -> Vec<u8> {
                 None => st.remove(k),
             };
         }
-        for a in [small[0], small[1], absent, split, deep] {
+        for a in [small[0], small[1], absent, split, deep, vault] {
             versions.push(json!({
                 "block": MAINNET_AT + 1 + i as u64,
                 "address": a.to_string().to_lowercase(),
@@ -218,7 +356,6 @@ fn fixture() -> Vec<u8> {
         "60205260405f20545f5260205ff35b6003545f5260205ff3",
     ))
     .unwrap();
-    let long_code: Vec<u8> = (0..9_000u32).map(|i| (i * 13 + 5) as u8).collect();
     let mut contracts = Vec::new();
     for (a, root, code, slots) in [
         (token, token_root, &token_code, &positions[..]),
@@ -291,8 +428,62 @@ fn fixture() -> Vec<u8> {
             .map(|(i, c)| (header(MAINNET_AT + 1 + i as u64), c.clone()))
             .collect(),
     );
-    let mut follow: Vec<_> = follow.into_iter().collect();
-    follow.sort();
+    let mut follow: BTreeMap<B256, Vec<u8>> = follow.into_iter().collect();
+    let states: Vec<Slots> = vault_storage
+        .iter()
+        .map(|(s, _)| s.iter().copied().collect())
+        .collect();
+    for n in MAINNET_AT + 2..=MAINNET_AT + 4 {
+        let id = versions::id::version(1, &roots[&n]);
+        // A block that changes nothing has the version of the one before it.
+        let rec = follow[&id].clone();
+        if decode_any_version(&rec).unwrap().1.is_none() {
+            let rec = with_storage(&mut follow, &rec, key(&vault), &states);
+            follow.insert(id, rec);
+        }
+    }
+    let prefix = bucket_of(&key(&vault));
+    let place = Place::Bucket {
+        cut: Cut::Mainnet,
+        prefix,
+    };
+    let listed = Companion::List(vec![(
+        key(&vault),
+        Contract::Small(vault_storage[0].0.clone()),
+    )]);
+    follow.insert(
+        storage::id::companion(1, MAINNET_AT, prefix),
+        listed.encode(place).unwrap(),
+    );
+    let ((rid, rec), _) = code_objects(1, &keccak256(&long_code), &long_code).unwrap();
+    follow.insert(rid, rec);
+    // Forged: what a slot read at the second version asks for, signed by an owner of its own,
+    // the companion with another value in a slot.
+    let forge = PrivateKeySigner::from_bytes(&B256::repeat_byte(14)).unwrap();
+    let forged_at = MAINNET_AT + 2;
+    let mut asked = BTreeMap::new();
+    {
+        let mut fetch = |i: B256| {
+            let rec = follow.get(&i).or_else(|| main.records.get(&i));
+            let rec = rec.cloned().context("no such record")?;
+            asked.insert(i, rec.clone());
+            Ok(rec)
+        };
+        let v = OpenVersion::open(1, roots[&forged_at], &mut fetch).unwrap();
+        let a = v.account(&key(&vault), &mut fetch).unwrap().unwrap();
+        let got = v.slot(&key(&vault), &a, &position(1), &mut fetch).unwrap();
+        assert_eq!(got, U256::from(9u64));
+    }
+    let mut slots = vault_storage[0].0.clone();
+    let other = slots.iter_mut().find(|(_, v)| *v == U256::MAX).unwrap();
+    other.1 = U256::from(6u64);
+    let wrong = Companion::List(vec![(key(&vault), Contract::Small(slots))]);
+    let companion_at = storage::id::companion(1, MAINNET_AT, prefix);
+    let old = asked.insert(companion_at, wrong.encode(place).unwrap());
+    assert!(old.is_some());
+    for (i, p) in asked {
+        store.soc(&forge, i, p);
+    }
     for (i, p) in follow {
         store.soc(&s1, i, p);
     }
@@ -361,6 +552,7 @@ fn fixture() -> Vec<u8> {
             "node": node_owner.address().to_string().to_lowercase(),
             "head": head_owner.address().to_string().to_lowercase(),
             "hash": hash_owner.address().to_string().to_lowercase(),
+            "companion": forge.address().to_string().to_lowercase(),
         },
         "first": FIRST,
         "last": LAST,
@@ -372,6 +564,16 @@ fn fixture() -> Vec<u8> {
         "deep": deep.to_string().to_lowercase(),
         "absent": { "mainnet": absent.to_string().to_lowercase(), "flat": flat_absent.to_string().to_lowercase() },
         "versions": versions,
+        "vault": {
+            "forgedAt": forged_at,
+            "address": vault.to_string().to_lowercase(),
+            // Its slots at the base's block and after each version's.
+            "slots": vault_states
+                .iter()
+                .map(|s| s.iter().map(|(p, v)| json!([position(*p).to_string(), format!("{v:#x}")])).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            "code": format!("0x{}", alloy::hex::encode(&long_code)),
+        },
         "slot0": SLOT0,
         "contracts": contracts,
         "holder": holder.to_string().to_lowercase(),

@@ -66,7 +66,7 @@ pub fn first_non_branch(keys: &[B256], depth: usize) -> Option<usize> {
 
 /// A small contract's slot entries take at most this many bytes (owner's decision,
 /// 2026-12-10: `T` = 1,024 to start).
-pub const SMALL_BYTES: u64 = 1024;
+pub const SMALL_BYTES: u64 = ethswarm_verify::state1::sslice::SMALL_BYTES as u64;
 /// Slot entries a storage bucket record holds, in the base and in slices (the codecs').
 pub const BUCKET_ROOM: u64 = ethswarm_verify::state1::storage::MAX_BUCKET_ENTRIES as u64;
 /// A companion record's room for entries: 4,096 less the header, form and count.

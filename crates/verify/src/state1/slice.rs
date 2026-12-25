@@ -87,16 +87,22 @@ fn under<'a>(accounts: &'a [Entry], path: &[u8]) -> &'a [Entry] {
 /// Not always the smallest such `m`: a step can pass over it (fitting is not monotone in
 /// `m`, as the chunk boundaries move). `2^bits` always fits, each group fitting alone.
 pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
+    choose_m_in(groups, bits, versions::CHUNK_ROOM)
+}
+
+/// [`choose_m`] for chunks whose records hold `room` bytes of groups: the storage sections'
+/// hold one less (`storage::STORAGE_CHUNK_ROOM`).
+pub fn choose_m_in(groups: &[(u32, usize)], bits: u32, room: usize) -> u32 {
     let total: usize = groups.iter().map(|(_, s)| s).sum();
     let max = 1u64 << bits;
-    let lo = (total.div_ceil(MAX_RECORD - crate::format::HEADER_LEN) as u64).clamp(1, max);
+    let lo = (total.div_ceil(room) as u64).clamp(1, max);
     let one_record_up_to = (lo * MAX_FACTOR).min(max);
     let mut m = lo;
     loop {
         let fit = if m < one_record_up_to {
-            fits(groups, m as u32, bits)
+            fits(groups, m as u32, bits, room)
         } else {
-            fits_in_parts(groups, m as u32, bits)
+            fits_in_parts(groups, m as u32, bits, room)
         };
         if fit || m == max {
             return m as u32;
@@ -112,17 +118,17 @@ pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
 }
 
 /// Whether every chunk's groups fit one record.
-fn fits(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
+fn fits(groups: &[(u32, usize)], m: u32, bits: u32, room: usize) -> bool {
     let mut chunk = None;
     let mut size = 0;
     for (g, s) in groups {
         let i = chunk_of(*g, m, bits);
         if chunk != Some(i) {
             chunk = Some(i);
-            size = chunk_size([]);
+            size = 0;
         }
         size += s;
-        if size > MAX_RECORD {
+        if size > room {
             return false;
         }
     }
@@ -130,13 +136,13 @@ fn fits(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
 }
 
 /// Whether every chunk's groups split into at most `MAX_PARTS` parts.
-fn fits_in_parts(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
+fn fits_in_parts(groups: &[(u32, usize)], m: u32, bits: u32, room: usize) -> bool {
     let mut at = 0;
     while at < groups.len() {
         let i = chunk_of(groups[at].0, m, bits);
         let end = at + groups[at..].partition_point(|(g, _)| chunk_of(*g, m, bits) == i);
         let sizes: Vec<usize> = groups[at..end].iter().map(|(_, s)| *s).collect();
-        if versions::chunk_split(&sizes).is_none() {
+        if versions::chunk_split_in(&sizes, room).is_none() {
             return false;
         }
         at = end;
@@ -565,7 +571,7 @@ mod tests {
         }
         let m = choose_m(&groups, 23);
         assert_eq!(m, 2464);
-        assert!(fits(&groups, m, 23));
+        assert!(fits(&groups, m, 23, versions::CHUNK_ROOM));
         // Each group alone fits; the count never passes 2^bits.
         assert_eq!(choose_m(&[(0, 4000), (1, 4000)], 1), 2);
         assert_eq!(choose_m(&[], 23), 1);
@@ -580,7 +586,7 @@ mod tests {
         let groups = [(0u32, 2100usize), (1, 2100)];
         let m = choose_m(&groups, 23);
         assert_eq!(m, 8);
-        assert!(!fits(&groups, m, 23));
+        assert!(!fits(&groups, m, 23, versions::CHUNK_ROOM));
         // The step lands on 4·lo: here 300, where the pair's chunk fits two parts.
         let mut landing = vec![(0u32, 2100usize), (1, 2100)];
         landing.extend((1..=300u32).map(|i| (i * 20_000, 1000)));
@@ -592,7 +598,7 @@ mod tests {
         // These numbers pin the steps past 4·lo.
         let heavy: Vec<(u32, usize)> = (0..1100u32).map(|g| (g, 4000)).collect();
         let m = choose_m(&heavy, 23);
-        assert!(fits_in_parts(&heavy, m, 23));
+        assert!(fits_in_parts(&heavy, m, 23, versions::CHUNK_ROOM));
         assert_eq!(m, HEAVY_M);
     }
 }

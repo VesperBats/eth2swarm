@@ -187,11 +187,6 @@ impl Version {
             KIND_STORAGE_VERSION => true,
             k => bail!("state1: version record kind {k}"),
         };
-        let max_cover = if storage {
-            MAX_STORAGE_COVER
-        } else {
-            MAX_COVER
-        };
         let mut r = reader(buf, kind)?;
         let generation_start = r.u64()?;
         let generation_bits = r.u8()?;
@@ -201,7 +196,10 @@ impl Version {
             "state1: generation bits {generation_bits}"
         );
         let count = r.u8()? as usize;
-        ensure!(count <= max_cover, "state1: a cover of {count} slices");
+        ensure!(
+            count <= max_cover(storage),
+            "state1: a cover of {count} slices"
+        );
         let mut cover = Vec::with_capacity(count);
         let mut m7s = Vec::new();
         for _ in 0..count {
@@ -414,7 +412,15 @@ pub const MAX_PARTS: usize = 1023;
 /// every later part holding at least one. `None`: more than [`MAX_PARTS`] parts, or a group
 /// larger than a record's room (which no writer makes: `chunk_records` refuses it first).
 pub fn chunk_split(sizes: &[usize]) -> Option<Vec<usize>> {
-    let room = MAX_RECORD - crate::format::HEADER_LEN;
+    chunk_split_in(sizes, CHUNK_ROOM)
+}
+
+/// The bytes a kind-36 chunk holds for its groups: a record less the header.
+pub const CHUNK_ROOM: usize = MAX_RECORD - crate::format::HEADER_LEN;
+
+/// [`chunk_split`] for chunks whose records hold `room` bytes of groups (one less in the
+/// storage sections, `storage::STORAGE_CHUNK_ROOM`).
+pub fn chunk_split_in(sizes: &[usize], room: usize) -> Option<Vec<usize>> {
     if sizes.iter().sum::<usize>() <= room {
         return Some(vec![sizes.len()]);
     }
@@ -758,6 +764,16 @@ pub const KIND_STORAGE_VERSION: u8 = 43;
 
 /// The most entries a kind-43 cover has: 65 bytes an entry.
 pub const MAX_STORAGE_COVER: usize = 62;
+
+/// The most entries a version's cover has, with storage (kind 43) or without (kind 35). A
+/// block whose cover is longer gets no version.
+pub fn max_cover(storage: bool) -> usize {
+    if storage {
+        MAX_STORAGE_COVER
+    } else {
+        MAX_COVER
+    }
+}
 
 /// The bits of section 7's group key: the account bucket's prefix (23, or 0 in the flat
 /// cut).

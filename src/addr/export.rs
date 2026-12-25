@@ -92,16 +92,22 @@ const FORMATS: [u32; 3] = [1, 2, 3];
 const SAVE_EVERY: u64 = 2048;
 
 /// An exclusive lock on `dir/name`, held while the value lives.
-struct DirLock(#[allow(dead_code)] File);
+pub(crate) struct DirLock(#[allow(dead_code)] File);
 
 impl DirLock {
-    fn acquire(dir: &Path, name: &str, who: &str) -> Result<Self> {
+    pub(crate) fn acquire(dir: &Path, name: &str, who: &str) -> Result<Self> {
         let path = dir.join(name);
         let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         f.try_lock()
             .map_err(|_| anyhow::anyhow!("another {who} holds {}", path.display()))?;
         Ok(Self(f))
     }
+}
+
+/// Whether `dir` holds an export of which nothing was ever saved: opened, and stopped before
+/// the first [`ExportLog::commit`] of a record. Resumed at 0, it loses nothing that counts.
+pub fn unsaved(dir: &Path) -> bool {
+    ExportMeta::read(dir).is_ok() && matches!(read_committed(dir), Ok(None | Some(0)))
 }
 
 /// What an export is of: one owner's index of one chain, in layout [`FORMAT`].
@@ -1071,6 +1077,27 @@ mod tests {
             out.push(rec);
         }
         out
+    }
+
+    #[test]
+    fn an_export_stopped_before_its_first_save_resumes_at_0() {
+        let dir = tmp("unsaved");
+        let meta = ExportMeta::new(1, PrivateKeySigner::random().address());
+        assert!(!unsaved(&dir));
+        let mut log = ExportLog::open(&dir, &meta, None).unwrap();
+        log.append(FILE, &B256::ZERO, None, &[1; 100]).unwrap();
+        log.checkpoint().unwrap();
+        drop(log);
+        assert!(ExportLog::open(&dir, &meta, None).is_err());
+        assert!(unsaved(&dir));
+        let mut log = ExportLog::open(&dir, &meta, Some(0)).unwrap();
+        log.append(FILE, &B256::ZERO, None, &[2; 100]).unwrap();
+        let end = log.checkpoint().unwrap();
+        log.commit(end).unwrap();
+        drop(log);
+        assert!(!unsaved(&dir));
+        assert_eq!(read_all(&dir, end).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

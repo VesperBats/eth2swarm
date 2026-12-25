@@ -9,7 +9,7 @@
 //!   ([`mark_vanished`]). Outside its transactions a block pays its withdrawals (from its
 //!   body) and writes the system contracts' slots (read at its end,
 //!   [`super::storage_replay::block_changes`]).
-//! - **Storage roots**: the follower's own storage tries ([`super::storage`]): the
+//! - **Storage roots**: the follower's own storage tries ([`super::storage_tries`]): the
 //!   database at the finalized block, and a layer for each block above it, by hash. No
 //!   proof from a node is needed, so the follower catches up from any block Erigon holds.
 //!
@@ -17,8 +17,8 @@
 //! state root of every block and refuses one that differs from the header's.
 
 use super::follow::{Header, Source};
-use super::storage::{Changes, Layer, Store};
 use super::storage_replay::{block_changes, call, nonce_of, word};
+use super::storage_tries::Tries;
 use super::work::{Edit, Fields};
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::providers::DynProvider;
@@ -27,7 +27,7 @@ use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::state1::account::EMPTY_CODE;
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 pub struct RpcSource {
     rt: tokio::runtime::Handle,
@@ -36,10 +36,9 @@ pub struct RpcSource {
     /// Geth, for the headers and finality.
     headers: DynProvider,
     spec: ChainSpec,
-    storage: Store,
-    /// The storage layers of the blocks above the database's, by hash: number, parent,
-    /// layer.
-    layers: HashMap<B256, (u64, B256, Layer)>,
+    tries: Tries,
+    /// The code of the last block's changes ([`Source::codes`]).
+    codes: Vec<(B256, Vec<u8>)>,
 }
 
 fn num(v: &Value, field: &str) -> Result<u64> {
@@ -128,13 +127,51 @@ pub fn mark_vanished(fields: &mut BTreeMap<B256, Fields>, vanished: &[(Address, 
     }
 }
 
+/// The codes a block gave its accounts, by hash, as they stand at its end: read there with
+/// `eth_getCode`. A code replaced later in the block is no account's, nor is one of a
+/// contract gone by its end (`vanished`).
+pub async fn new_codes(
+    erigon: &DynProvider,
+    at: B256,
+    trace: &Value,
+    vanished: &[Address],
+) -> Result<Vec<(B256, Vec<u8>)>> {
+    let mut by_account: BTreeMap<Address, B256> = BTreeMap::new();
+    for tx in trace.as_array().context("a block trace is not a list")? {
+        for (a, after) in tx["result"]["post"]
+            .as_object()
+            .context("a diff without post")?
+        {
+            if let Some(c) = after.get("codeHash") {
+                by_account.insert(a.parse()?, word(c)?);
+            }
+        }
+    }
+    by_account.retain(|a, h| *h != B256::ZERO && *h != EMPTY_CODE && !vanished.contains(a));
+    // One account for each code.
+    let wanted: BTreeMap<B256, Address> = by_account.into_iter().map(|(a, h)| (h, a)).collect();
+    futures::stream::iter(wanted)
+        .map(|(h, a)| async move {
+            let v = call(erigon, "eth_getCode", json!([a, {"blockHash": at}])).await?;
+            let code = alloy::hex::decode(v.as_str().context("a code")?)?;
+            ensure!(
+                keccak256(&code) == h,
+                "the code of {a} at {at} does not hash to {h}"
+            );
+            Ok((h, code))
+        })
+        .buffered(8)
+        .try_collect()
+        .await
+}
+
 impl RpcSource {
     pub fn new(
         rt: tokio::runtime::Handle,
         trace: DynProvider,
         headers: DynProvider,
         chain: u64,
-        storage: Store,
+        tries: Tries,
     ) -> Result<Self> {
         // Withdrawals in ether and the system contracts as on mainnet: Gnosis (100) pays
         // withdrawals otherwise, and would fail at its first root check.
@@ -149,8 +186,8 @@ impl RpcSource {
             trace,
             headers,
             spec,
-            storage,
-            layers: HashMap::new(),
+            tries,
+            codes: vec![],
         })
     }
 
@@ -162,58 +199,6 @@ impl RpcSource {
         ))?;
         ensure!(b.is_object(), "no block {tag}");
         Ok(b)
-    }
-
-    /// The storage layers from the database's block to block `number - 1` (`parent`),
-    /// oldest first.
-    fn layers_below(&self, number: u64, parent: B256) -> Result<Vec<&Layer>> {
-        let (base, base_hash) = self.storage.at()?.context("the storage has no block")?;
-        let mut out = vec![];
-        let (mut n, mut h) = (number - 1, parent);
-        while n > base {
-            let (ln, lp, l) = self
-                .layers
-                .get(&h)
-                .with_context(|| format!("state1 follow: no storage of block {n} ({h})"))?;
-            ensure!(
-                *ln == n,
-                "state1 follow: the storage of {h} is of block {ln}"
-            );
-            out.push(l);
-            (n, h) = (n - 1, *lp);
-        }
-        ensure!(
-            n == base && h == base_hash,
-            "state1 follow: block {number} is not above the storage's block {base}"
-        );
-        out.reverse();
-        Ok(out)
-    }
-
-    /// The storage roots after block `h`: from a new layer over its parent's, or, for the
-    /// database's own block (a stop between finalizing the storage and the copy), from
-    /// the database.
-    fn storage_roots(&mut self, h: &Header, changes: &Changes) -> Result<BTreeMap<B256, B256>> {
-        let (base, base_hash) = self.storage.at()?.context("the storage has no block")?;
-        if h.number == base {
-            ensure!(
-                h.hash == base_hash,
-                "state1 follow: block {} is not the storage's",
-                h.number
-            );
-            let view = self.storage.view(&[]);
-            return changes
-                .keys()
-                .map(|k| Ok((*k, view.contract_root(k)?)))
-                .collect();
-        }
-        let layer = {
-            let below = self.layers_below(h.number, h.parent)?;
-            self.storage.view(&below).apply(changes)?
-        };
-        let roots = layer.roots.clone();
-        self.layers.insert(h.hash, (h.number, h.parent, layer));
-        Ok(roots)
     }
 }
 
@@ -258,7 +243,8 @@ impl Source for RpcSource {
 
     fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
         let (trace, headers, at, n) = (self.trace.clone(), self.headers.clone(), h.hash, h.number);
-        let (b, (t, storage, _), vanished) = self.rt.block_on(async move {
+        let with_codes = self.tries.slices();
+        let (b, (t, storage, _), vanished, codes) = self.rt.block_on(async move {
             let b = call(&headers, "eth_getBlockByHash", json!([at, false])).await?;
             ensure!(hash(&b, "hash")? == at, "geth has no block {at}");
             let ts = num(&b, "timestamp")?;
@@ -275,10 +261,16 @@ impl Source for RpcSource {
                 .buffered(8)
                 .try_collect()
                 .await?;
-            Ok::<_, anyhow::Error>((b, changes, vanished))
+            let codes = if with_codes {
+                new_codes(trace, at, &changes.0, &changes.2).await?
+            } else {
+                vec![]
+            };
+            Ok::<_, anyhow::Error>((b, changes, vanished, codes))
         })?;
+        self.codes = codes;
         let mut fields = trace_fields(&t)?;
-        for (k, root) in self.storage_roots(h, &storage)? {
+        for (k, root) in self.tries.apply(h, &storage)? {
             fields.entry(k).or_default().storage_root = Some(root);
         }
         for w in b["withdrawals"].as_array().into_iter().flatten() {
@@ -298,27 +290,21 @@ impl Source for RpcSource {
     /// Writes the block's storage layer into the database; the layers it leaves behind
     /// (other forks) are dropped.
     fn finalize(&mut self, number: u64, hash: B256) -> Result<()> {
-        match self.layers.remove(&hash) {
-            Some((n, _, layer)) => {
-                ensure!(
-                    n == number,
-                    "state1 follow: the storage of {hash} is of block {n}"
-                );
-                self.storage.commit_block(&layer, number, hash)?;
-            }
-            // Written before a stop.
-            None => ensure!(
-                self.storage.at()? == Some((number, hash)),
-                "state1 follow: no storage of the final block {number}"
-            ),
-        }
-        self.layers.retain(|_, (n, _, _)| *n > number);
-        Ok(())
+        self.tries.finalize(number, hash)
+    }
+
+    fn tries(&self) -> Option<&Tries> {
+        Some(&self.tries)
+    }
+
+    fn codes(&mut self) -> Vec<(B256, Vec<u8>)> {
+        std::mem::take(&mut self.codes)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::storage::{Changes, Store};
     use super::*;
 
     #[test]
@@ -349,7 +335,8 @@ mod tests {
             "hash": hash, "number": "0x7", "timestamp": "0x6553f100",
             "withdrawals": [{"address": gone, "amount": "0x1"}]})]);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut source = RpcSource::new(rt.handle().clone(), erigon, geth, 1, storage).unwrap();
+        let mut source =
+            RpcSource::new(rt.handle().clone(), erigon, geth, 1, Tries::new(storage)).unwrap();
         let h = Header {
             number: 7,
             hash,
