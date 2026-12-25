@@ -27,8 +27,6 @@ mod publish;
 #[cfg(test)]
 mod tests;
 
-// Parsed once a run: the signing key's size does not matter.
-#[allow(clippy::large_enum_variant)]
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Checks a list and prints the catalog.json it makes: every entry's records are read

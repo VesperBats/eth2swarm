@@ -17,11 +17,11 @@ ended() {
   { echo "To: $MAIL_TO"
     [ -z "${MAIL_FROM:-}" ] || echo "From: $MAIL_FROM"
     printf 'Subject: [e2s catalog] the run failed (exit %s)\n\n' "$code"
-    if [ -n "${INVOCATION_ID:-}" ]; then echo "Why: journalctl --user -u e2s-catalog -n 50 on $(uname -n)"
-    else echo "Why: on the terminal it was run from, on $(uname -n)"; fi
+    echo "Why: journalctl --user -u e2s-catalog -n 50 on $(uname -n), or the terminal of a run by hand"
   } | ${MAIL_CMD:-sendmail -t -i} || true
 }
 trap ended EXIT
+trap 'exit 143' TERM
 cd "$DIR"
 ETH2SWARM_KEY="$(tr -d '\n' < key)" "$HERE/target/release/ethswarm" --bee "$BEE" \
   catalog publish list.json --state state --batch "$(tr -d '\n' < batch)" --check-bee "$CHECK_BEE" "$@"

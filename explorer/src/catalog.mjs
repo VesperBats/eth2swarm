@@ -13,7 +13,7 @@ export const HOURLY_S = 3600;
 // this version cannot read, the retiring one it replaces in its place: the one that reaches
 // furthest, past every ended one, while its batch lasts. Without one the dataset has no entry:
 // its ended ones alone would show an ended dataset where the shipped owner may still be read.
-// blocks1 without any live entry the same, but there the ended ones stay.
+// blocks1 without any live entry the same, unless it only has ended ones.
 function readable(catalog, { chain, anchor }, now) {
   const today = new Date(now * 1000).toISOString().slice(0, 10); // as `paidUntil`
   const end = (e) => e.last ?? Infinity;
@@ -25,8 +25,9 @@ function readable(catalog, { chain, anchor }, now) {
     const old = list
       .filter((e) => e.status === 'retiring' && (e.paidUntil ?? today) >= today && ended.every((o) => end(o) <= end(e))
         && (d !== 'lc1' || e.firstPeriod <= anchor.period))
-      .reduce((a, e) => (a && end(a) >= end(e) ? a : e), null);
-    if (!old) return unread ? [] : list;
+      .reduce((a, e) => (a && (end(a) - end(e) || (a.base ?? 0) - (e.base ?? 0)) >= 0 ? a : e), null);
+    if (!old) return unread || list.length > ended.length ? [] : list;
+    if (d === 'tx1' || d === 'addr1') return list; // where both hold a block, the ended one
     return [{ ...old, status: 'live' }, ...list.filter((e) => e !== old)];
   });
   return { ...catalog, datasets };

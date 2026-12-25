@@ -62,6 +62,12 @@ test('a readable retiring entry stands in for a live one this version cannot rea
   assert.deepEqual(at('2027-01-09').segments.tx1, [{ owner: o(5), first: 0, last: 1000 }, { owner: o(6), first: 1001, last: 2000 }]);
   assert.equal(at('2027-01-09').owners.lc1, o(6));
   assert.equal(at('2027-01-10').owners.lc1, o(1), 'its batch has run out');
+  // Of two that reach as far, the newer base; tx1's ended ones stay before it.
+  const tie = withCatalog(config(), catalog(
+    entry('state1', 5, { base: 10, last: null, status: 'retiring' }), entry('state1', 6, { base: 20, last: null, status: 'retiring' }), next('state1', { base: 30, last: null }),
+    range('tx1', 5, 0, 1000, 'ended'), range('tx1', 6, 0, 2000, 'retiring'), next('tx1', { first: 1500, last: null })));
+  assert.deepEqual(tie.state1Sources.map((e) => e.owner), [o(6), o(5)]);
+  assert.deepEqual(tie.segments.tx1, [{ owner: o(5), first: 0, last: 1000 }, { owner: o(6), first: 1001, last: 2000 }]);
   // blocks1 with a live entry of a status not known, which the reader skips.
   assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 500, 2000, 'retiring'))).segments.blocks1,
     [{ owner: o(5), first: 0, last: 499 }, { owner: o(6), first: 500, last: 2000 }]);
