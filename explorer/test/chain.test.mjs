@@ -999,6 +999,27 @@ test('segments: logs over two older indexes that both grew', async () => {
   }
 });
 
+test('segments: a hash lookup waits for how far a partly covered older index goes by now', async () => {
+  const r = segmentReaders([]);
+  let covered = 55;
+  r.Tx1.prototype.head = async function () { return this.owner === addr(0x70) ? { firstBlock: 40, lastBlock: covered } : { firstBlock: 89, lastBlock: 100 }; };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+  assert.equal((await c.tx(txHash(60, 1))).missing, true);
+  [covered, epoch] = [88, 8];
+  assert.equal((await c.tx(txHash(60, 1))).header?.number, 60);
+});
+
+test('segments: a disposed chain hands a read of an older segment on', async () => {
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders([]) });
+  await c.block(60);
+  c.dispose();
+  await assert.rejects(c.block(61), { name: 'Replaced' });
+});
+
 test('segments: a bad head record of a partly covered older index is said by the next read', async () => {
   const r = segmentReaders([]);
   let bad = false;

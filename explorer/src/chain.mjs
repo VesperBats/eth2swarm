@@ -204,6 +204,7 @@ export class Chain {
   // so is taken again once another may be (`#outdated`).
   // The use is counted in the step that gets the head, so no retirement comes in between.
   async #useSegment(seg, fn) {
+    if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
     const held = seg.head ?? this.#findHead(seg);
     let head = await held;
     head.uses++;
@@ -874,7 +875,8 @@ export class Chain {
   // block, once per epoch; for an older segment, its last block, once for the reader's life if
   // its index covers it all, else (one still being uploaded) once per epoch too, or a
   // minute after a read that failed, but off the reads' path: that search is long while
-  // nothing new is there, and the head held meanwhile still holds.
+  // nothing new is there, and the head held meanwhile still holds. A hash lookup waits for it:
+  // it comes here only when no newer index has the hash, and cannot say what is not covered.
   async #indexHead(seg, lc, b) {
     const list = this.segs.tx1.includes(seg) ? this.segs.tx1 : this.segs.addr1;
     const newest = seg === list.at(-1);
@@ -897,7 +899,9 @@ export class Chain {
           },
         );
       }
-      return held.head;
+      if (list === this.segs.addr1) return held.head;
+      await held.reading;
+      if (seg.index) return seg.index.head;
     }
     const head = await reader.head(n);
     if (newest) seg.index = { epoch, head };
