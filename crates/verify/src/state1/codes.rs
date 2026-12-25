@@ -255,8 +255,8 @@ impl Tree<'_> {
 }
 
 /// Writes section 8 of the slice of `level` whose last block has hash `hash`, from its small
-/// codes in ascending order of their hash, each once. Every slice has a root, an empty leaf
-/// where no block brought a small code.
+/// codes in ascending order of their hash, each once. A slice that has the section has a
+/// root, an empty leaf where no block brought a small code.
 pub fn section8(
     chain: u64,
     level: u8,

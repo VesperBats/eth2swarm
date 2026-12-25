@@ -37,7 +37,7 @@ the writers upload to.
 | Read | Proven by | Round trips after the header |
 |---|---|---|
 | A slot, or that it is zero | the storage trie rebuilt from the records equals the account's `storageRoot`, the account proven as today | 2 for a small contract, 3 for a large one |
-| Code of at most 255 bytes that a block after the base brought | `keccak256(code)` equals the account's `codeHash` | 2, one more for each height of a slice's tree of small codes above its leaves |
+| Code of at most 255 bytes that a block from `codes_from` on brought (*Small codes*) | `keccak256(code)` equals the account's `codeHash` | 2, one more for each height of a slice's tree of small codes above its leaves |
 | Any other code | as above | 3 for code up to 4,088 bytes, 4 for longer code (the record names its data chunks); at a version, one more for each height above the leaves after the first |
 
 The counts assume nothing is split. Every split level (a ground companion, a storage
@@ -415,10 +415,10 @@ instead of 770,000. The kinds of that base's head and versions say so to a reade
 with the bytes of today's. The base at block 26,651,700 stays as it is.
 
 **Versions of accounts only.** The versions published before storage (*The slices written
-before storage*) name no small code, so a small code that one of their blocks brought is
-read only at a later version, one with storage, whose cover holds the block's slice. At the
-versions before, it is missing. Writing a record for each of these codes would keep them
-readable there, at the cost this section removes.
+before storage*) name no code. A code that one of their blocks brought has a code record from the backfill,
+which writes one for each until the codes are packed, and is read there too. If a backfill
+packs the codes of such blocks, a small one is read only at a later version, one of kind 49
+whose cover holds the block's slice, and is missing at the versions before.
 
 **Both formats, and the switch** (asked for by the owner, 2026-12-24). The kind of the version
 record tells a reader which format a block has, so one reader serves both. The follower

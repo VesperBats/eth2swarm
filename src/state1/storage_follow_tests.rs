@@ -411,7 +411,6 @@ impl Setup {
                 .ok_or_else(|| anyhow!("no record {id}"))
         };
         let v = OpenVersion::open(CHAIN, b.header.state_root, &mut fetch).unwrap();
-        let packed = v.codes_from.is_some();
         for i in 0..8 {
             let got = v.account(&key(i), &mut fetch).unwrap();
             let want = b.state.get(&i).map(|s| account(i, s, n));
@@ -433,9 +432,12 @@ impl Setup {
             if !self.chain.base.contains_key(&i) {
                 let id = ethswarm_verify::state1::storage::id::code(CHAIN, &a.code_hash);
                 let got = v.code(&a, &mut fetch).unwrap();
-                // Packed, only the one of 9,000 bytes has a record.
-                if !packed {
-                    assert!(self.out.0.contains_key(&id), "contract {i}");
+                // Packed from the start, only the one of 9,000 bytes has a record.
+                let has = self.out.0.contains_key(&id);
+                match v.codes_from {
+                    None => assert!(has, "contract {i}"),
+                    Some(from) if from == S + 1 => assert_eq!(has, i == 3, "contract {i}"),
+                    Some(_) => {}
                 }
                 match got {
                     Code::Inline(c) => assert_eq!(c, code(i), "contract {i} at {n}"),
@@ -748,7 +750,17 @@ fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff 
 /// goes on with storage: every new version can be read, slots and all.
 #[test]
 fn an_account_follower_takes_storage_over_from_a_backfill() {
-    let mut t = Setup::new("takeover");
+    take_over("takeover", false);
+}
+
+/// The same with the small codes packed from the first block on, by the backfill too.
+#[test]
+fn a_backfill_packs_small_codes_too() {
+    take_over("takeover-packed", true);
+}
+
+fn take_over(name: &str, pack: bool) {
+    let mut t = Setup::new(name);
     let dir = t.dir.join("work");
     let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
     t.grow(S + 170, "");
@@ -782,6 +794,9 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     let copy = early.copy;
 
     let mut side = t.side("slices");
+    if pack {
+        side.pack_from(S + 1).unwrap();
+    }
     let other = store(&t.dir.join("b.redb"), &t.chain.base);
     // In two runs, the second to a later block.
     t.backfill(&other, &mut side, S + 63);
@@ -802,6 +817,18 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     for n in [171, 180, 200] {
         t.check(S + n);
     }
+    let state = std::fs::read_to_string(t.dir.join("slices/slices.json")).unwrap();
+    assert_eq!(state.contains("codes_from"), pack);
+    // Slices with a mark this build does not know are not gone on from.
+    let path = t.dir.join("other");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("slices.json"),
+        state.replacen('{', "{\"format\":1,", 1),
+    )
+    .unwrap();
+    let e = StorageSlices::open(&path, CHAIN, S).err().expect("refused");
+    assert!(format!("{e:#}").contains("format"), "{e:#}");
 }
 
 /// The re-cut rule against the trie: after every block a listed contract's cut has only

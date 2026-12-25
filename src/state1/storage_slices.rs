@@ -44,7 +44,9 @@ pub struct Built {
     pub m7: u32,
 }
 
+/// A field this build does not know is refused: it changes what the slices hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     chain: u64,
     /// The base block, `S`.

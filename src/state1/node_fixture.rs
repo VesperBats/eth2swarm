@@ -627,7 +627,8 @@ fn fixture() -> Vec<u8> {
                 .collect::<Vec<_>>(),
             "code": format!("0x{}", alloy::hex::encode(&long_code)),
         },
-        // Accounts a block gave a small code, which no code record holds.
+        // Accounts a block gave a small code: a code record holds it before `PACKED_FROM`, the
+        // slices alone from there on.
         "delegated": delegated
             .iter()
             .map(|(a, (n, code))| json!({

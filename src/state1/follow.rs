@@ -221,7 +221,7 @@ pub struct Follower<C: WorkCopy> {
     /// diffs and small codes of the blocks in `head`.
     pub(super) storage: Option<StorageSlices>,
     storage_head: Vec<Kept>,
-    /// The longer codes stored in this run: many contracts share one.
+    /// The codes given a record in this run: many contracts share one.
     codes: std::collections::HashSet<B256>,
 }
 
