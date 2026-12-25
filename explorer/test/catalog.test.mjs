@@ -73,16 +73,28 @@ test('a readable retiring entry stands in for a live one this version cannot rea
     { ...range('tx1', 5, 0, 2000, 'retiring'), paidUntil: '2027-01-01' }, { ...range('tx1', 6, 0, 3000, 'retiring'), paidUntil: '2027-02-01' },
     next('tx1', { first: 1500, last: null })), Date.parse('2027-01-10') / 1000);
   assert.deepEqual(late.segments.tx1, [{ owner: o(6), first: 0, last: 3000 }]);
+  // The same beside a readable live one; alone it is no entry: the shipped owner stays.
+  const tx10 = (...list) => withCatalog(config(), catalog(...list), Date.parse('2027-01-10') / 1000).segments.tx1;
+  const live = range('tx1', 4, 1500, null, 'live');
+  const out = { ...range('tx1', 5, 0, 2000, 'retiring'), paidUntil: '2027-01-01' };
+  assert.deepEqual(tx10(live, out, range('tx1', 6, 0, 3000, 'retiring')), [{ owner: o(6), first: 0, last: 1499 }, { owner: o(4), first: 1500, last: null }]);
+  assert.deepEqual(tx10(out), config().segments.tx1);
+  // lc1: the entry that reaches back to the release's anchor (period 1943), not the live one.
+  assert.equal(withCatalog(config(), catalog(entry('lc1', 5, { firstPeriod: 1950 }), entry('lc1', 6, { firstPeriod: 1053, status: 'ended' }))).owners.lc1, o(6));
+  // blocks1: a live entry past its day stays the newest, an ended one an older segment.
+  const b10 = (...list) => withCatalog(config(), catalog(...list), Date.parse('2027-01-10') / 1000).segments.blocks1;
+  const gone = (e) => ({ ...e, paidUntil: '2027-01-01' });
+  const two10 = [{ owner: o(5), first: 0, last: 1000 }, { owner: o(6), first: 1001, last: null }];
+  assert.deepEqual(b10(gone(range('blocks1', 6, 1001, null, 'live')), range('blocks1', 5, 0, 1000, 'ended')), two10);
+  assert.deepEqual(b10(gone(range('blocks1', 5, 0, 1000, 'ended')), range('blocks1', 7, 0, 500, 'retiring')), [{ owner: o(5), first: 0, last: 1000 }]);
+  const parts = [range('blocks1', 5, 0, 500, 'ended'), range('blocks1', 6, 501, 1000, 'ended')];
+  assert.deepEqual(b10(...parts, range('blocks1', 7, 0, 1000, 'retiring')), [{ owner: o(5), first: 0, last: 500 }, { owner: o(6), first: 501, last: 1000 }]);
   // A finished blocks1 stays, whatever else retires.
   assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 0, 500, 'retiring'))).segments.blocks1,
     [{ owner: o(5), first: 0, last: 1000 }]);
-  // Nor beside a readable live one.
-  assert.deepEqual(withCatalog(config(), catalog(
-    range('tx1', 4, 1500, null, 'live'), { ...range('tx1', 5, 0, 2000, 'retiring'), paidUntil: '2027-01-01' }, range('tx1', 6, 0, 3000, 'retiring'),
-  ), Date.parse('2027-01-10') / 1000).segments.tx1, [{ owner: o(6), first: 0, last: 1499 }, { owner: o(4), first: 1500, last: null }]);
   // A finished blocks1 stays beside its old copy.
   for (const paidUntil of ['2027-01-01', '2028-01-01']) {
-    assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), { ...range('blocks1', 6, 0, 1000, 'retiring'), paidUntil }),
+    assert.deepEqual(withCatalog(config(), catalog({ ...range('blocks1', 6, 0, 1000, 'retiring'), paidUntil }, range('blocks1', 5, 0, 1000, 'ended')),
       Date.parse('2027-01-10') / 1000).segments.blocks1, [{ owner: o(5), first: 0, last: 1000 }]);
   }
   // blocks1 with a live entry of a status not known, which the reader skips.

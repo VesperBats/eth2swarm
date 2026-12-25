@@ -171,7 +171,8 @@ where several fit, and the first listed among equals:
 
 A reader that cannot read a dataset's `live` entry (it lists a kind the reader does not know)
 may take the `retiring` entry it replaces in its place, the head's included, for as long as
-that one's batch lasts. The explorer does so if it reaches past every `ended` entry.
+that one's batch lasts. The explorer does so if it reaches at least as far as every `ended`
+entry. It takes no `retiring` entry past its `paidUntil`.
 
 Where an entry and the dataset's own origin record disagree, the origin record counts.
 

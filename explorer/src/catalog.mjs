@@ -9,32 +9,33 @@ import { DATASETS, SEGMENTED } from './config.mjs';
 export const DAILY_S = 24 * 3600;
 export const HOURLY_S = 3600;
 
-// The catalog's entries of the shipped config's chain with, for each dataset whose live entry
-// this version cannot read, the retiring one it replaces in its place: the one that reaches
-// furthest, past every ended one, while its batch lasts. Without one the dataset has no entry:
-// its ended ones alone would show an ended dataset where the shipped owner may still be read.
-// blocks1 without any live entry the same, unless its ended ones reach furthest.
+// The catalog's entries of the shipped config's chain, in order of preference, without the
+// retiring ones whose batch has run out (`paidUntil`: the publisher's overlap is over). Where this
+// version cannot read a dataset's live entry, the retiring one it replaces takes its place: the
+// one that reaches furthest, at least as far as every ended one, while its batch lasts. Without
+// one the dataset has no entry: its ended ones alone would show an ended dataset where the
+// shipped owner may still be read. blocks1 without any live entry the same, where a retiring
+// one reaches further than the ended ones.
 function readable(catalog, { chain, anchor }, now) {
   const today = new Date(now * 1000).toISOString().slice(0, 10); // as `paidUntil`
+  const paid = (e) => (e.paidUntil ?? today) >= today;
   const end = (e) => e.last ?? Infinity;
   const datasets = [...new Set(catalog.datasets.map((e) => e.dataset))].flatMap((d) => {
-    const list = entriesOf(catalog, chain, d);
+    const all = entriesOf(catalog, chain, d);
+    const list = all.filter((e) => e.status !== 'retiring' || paid(e));
     const unread = catalog.datasets.some((e) => e.chain === chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length);
-    const paid = (e) => (e.paidUntil ?? today) >= today;
-    // A retiring entry whose batch has run out takes no block from another.
-    const lasting = list.filter((e) => e.status !== 'retiring' || paid(e));
-    if (list.some((e) => e.status === 'live') || (!unread && d !== 'blocks1')) return lasting;
+    if (list.some((e) => e.status === 'live') || (!unread && d !== 'blocks1')) return list;
     const ended = list.filter((e) => e.status === 'ended');
-    const past = list.filter((e) => e.status === 'retiring' && ended.every((o) => end(o) < end(e) || (unread && end(o) === end(e))));
+    const past = all.filter((e) => e.status === 'retiring' && ended.every((o) => end(o) < end(e) || (unread && end(o) === end(e))));
     const old = past
       .filter((e) => paid(e) && (d !== 'lc1' || e.firstPeriod <= anchor.period))
       .reduce((a, e) => (a && (end(a) - end(e) || (a.base ?? 0) - (e.base ?? 0)) >= 0 ? a : e), null);
-    if (!old) return unread || past.length ? [] : lasting;
-    if (d === 'tx1' || d === 'addr1') {
-      // Where both hold a block, the ended one.
-      return [...ended, old, ...lasting.filter((e) => e !== old && e.status === 'retiring')];
-    }
-    return [{ ...old, status: 'live' }, ...lasting.filter((e) => e !== old)];
+    if (!old) return unread || past.length ? [] : ended;
+    const rest = list.filter((e) => e !== old);
+    // An index's ended entries stay before it, blocks1's are older segments below it.
+    return d === 'tx1' || d === 'addr1'
+      ? [...ended, old, ...rest.filter((e) => e.status !== 'ended')]
+      : [{ ...old, status: 'live' }, ...rest];
   });
   return { ...catalog, datasets };
 }
@@ -42,10 +43,10 @@ function readable(catalog, { chain, anchor }, now) {
 // The segments of a dataset (config.mjs, `segments`) from its entries: every block is the
 // first entry's that covers it, in their order of preference, so no two overlap.
 function segmentsOf(dataset, entries) {
-  // An older blocks1 segment is read from its end record, which only an ended one has: of the
-  // others only the first is taken, and a retiring one only where nothing else is there.
-  const lasting = entries.filter((e, i) => i === 0 || e.status === 'ended');
-  const list = dataset === 'blocks1' ? lasting : entries;
+  // An older blocks1 segment is read from its end record, which only an ended one has: the
+  // others can only be the newest, the live one (`readable`).
+  const live = entries.find((e) => e.status === 'live');
+  const list = dataset === 'blocks1' ? [live, ...entries.filter((e) => e.status === 'ended')].filter(Boolean) : entries;
   const out = [];
   for (const e of list) {
     let from = e.first;
@@ -73,7 +74,7 @@ export function withCatalog(shipped, catalog, now = Date.now() / 1000) {
   if (!catalog) return shipped;
   const { chain } = shipped;
   const usable = readable(catalog, shipped, now);
-  const entries = (d) => entriesOf(usable, chain, d);
+  const entries = (d) => usable.datasets.filter((e) => e.dataset === d);
   const owners = { ...shipped.owners };
   const segments = { ...shipped.segments };
   let { state1Sources } = shipped;
