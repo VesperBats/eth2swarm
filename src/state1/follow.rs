@@ -248,7 +248,7 @@ pub struct Follower<C: WorkCopy> {
     pub(super) turn: Duration,
     /// [`MAX_ABOVE`], but in the tests.
     pub(super) max_above: u64,
-    /// The chain's head when it was last asked for beside a merge.
+    /// The chain's head when it was last asked for.
     chain: u64,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
@@ -410,7 +410,7 @@ impl<C: WorkCopy> Follower<C> {
         Some((m.last, m.sent, m.started.elapsed()))
     }
 
-    /// Whether the head waits for the merge under way: where the chain's is more than
+    /// Whether the head waits for the merge under way: where the chain's, as last seen, is more than
     /// [`MAX_ABOVE`] blocks above the copy, or where a new version could not name its slices.
     /// That is so when its cover is full, when the merge's account side was stored without
     /// the storage side (a stop between the two, by a build before issue 144), and when this
@@ -439,11 +439,10 @@ impl<C: WorkCopy> Follower<C> {
         if self.merging.is_none() {
             self.merge(src, out)?;
         }
-        // A node that does not answer ends no merge the head waits for: the last answer stands.
-        if self.merging.is_some()
-            && let Ok(head) = src.head()
-        {
-            self.chain = head;
+        // Once the head waits it does so until the merge is done (the chain only gets further
+        // ahead), so the node is not asked, and one that is down does not end the merge.
+        if self.merging.is_some() && !self.waits_for_merge() {
+            self.chain = src.head()?;
         }
         let waits = self.waits_for_merge();
         if let Some(m) = &mut self.merging {
@@ -478,6 +477,7 @@ impl<C: WorkCopy> Follower<C> {
             }
         }
         let head = src.head()?;
+        self.chain = head;
         let (tip, tip_hash) = self.tip();
         if tip > copy_n {
             // A reorganization shows in the hashes: at the tip, or, when the source's head

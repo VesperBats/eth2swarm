@@ -728,7 +728,6 @@ fn far_behind_the_chain_the_head_waits_for_a_merge() {
     }
     let tip = f.tip().0;
     assert!(tip < merge + 5, "{tip}");
-    f.step(&mut t.chain, &mut t.out).unwrap();
     t.chain.down = true;
     while f.merging().is_some() {
         assert_eq!(f.tip().0, tip);
