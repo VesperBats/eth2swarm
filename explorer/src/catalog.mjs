@@ -14,7 +14,7 @@ export const HOURLY_S = 3600;
 // furthest, past every ended one, while its batch lasts. Without one the dataset has no entry:
 // its ended ones alone would show an ended dataset where the shipped owner may still be read.
 // blocks1 without any live entry the same, unless its ended ones reach furthest.
-function readable(catalog, { chain, anchor }, now) {
+function readable(catalog, chain, now, period) {
   const today = new Date(now * 1000).toISOString().slice(0, 10); // as `paidUntil`
   const end = (e) => e.last ?? Infinity;
   const datasets = [...new Set(catalog.datasets.map((e) => e.dataset))].flatMap((d) => {
@@ -25,7 +25,7 @@ function readable(catalog, { chain, anchor }, now) {
     const paid = (e) => (e.paidUntil ?? today) >= today;
     const past = list.filter((e) => e.status === 'retiring' && ended.every((o) => end(o) <= end(e)));
     const old = past
-      .filter((e) => paid(e) && (d !== 'lc1' || e.firstPeriod <= anchor.period))
+      .filter((e) => paid(e) && (d !== 'lc1' || e.firstPeriod <= period))
       .reduce((a, e) => (a && (end(a) - end(e) || (a.base ?? 0) - (e.base ?? 0)) >= 0 ? a : e), null);
     if (!old) return unread || past.length ? [] : list;
     if (d === 'tx1' || d === 'addr1') {
@@ -66,11 +66,12 @@ function segmentsOf(dataset, entries) {
  * dataset the catalog has no readable entry for keeps the shipped one: the catalog may be
  * older than the release, or need a newer one. So does one whose live entry is not readable,
  * unless a readable retiring one still stands in for it. No catalog: `shipped` itself.
+ * `period`: of the light client's anchor, which lc1 must reach back to.
  */
-export function withCatalog(shipped, catalog, now = Date.now() / 1000) {
+export function withCatalog(shipped, catalog, now = Date.now() / 1000, period = shipped.anchor.period) {
   if (!catalog) return shipped;
   const { chain } = shipped;
-  const usable = readable(catalog, shipped, now);
+  const usable = readable(catalog, chain, now, period);
   const entries = (d) => entriesOf(usable, chain, d);
   const owners = { ...shipped.owners };
   const segments = { ...shipped.segments };
@@ -81,7 +82,7 @@ export function withCatalog(shipped, catalog, now = Date.now() / 1000) {
     segments[d] = list;
     owners[d] = list.at(-1).owner;
   }
-  const lc1 = lc1Entry(usable, chain, shipped.anchor.period);
+  const lc1 = lc1Entry(usable, chain, period);
   if (lc1) owners.lc1 = lc1.owner;
   const head = headEntry(usable, chain);
   if (head) owners.head = head.owner;

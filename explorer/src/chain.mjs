@@ -811,7 +811,9 @@ export class Chain {
         if (before && seg.first !== null && before.block < seg.first) continue;
         const head = await this.#indexHead(seg, lc, b);
         // `before` in a newer segment: this one from its newest entry.
-        const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
+        // An index may reach above its segment too, where a newer one is preferred: from there.
+        const from = before && (seg.last === null || before.block <= seg.last) ? before
+          : seg.last !== null && head.lastBlock > seg.last ? { block: seg.last + 1, slot: 0 } : null;
         // Below what this segment's index covers: nothing of it on this page.
         if (from && from.block < head.firstBlock) {
           indexFirst = head.firstBlock;

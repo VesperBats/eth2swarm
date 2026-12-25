@@ -302,6 +302,14 @@ async fn the_feed_moves_to_another_batch() {
         let all: Vec<_> = s.updates.iter().collect();
         assert_eq!(p.missing(&[all[1]], &all).unwrap().len(), 0);
     }
+    // No next update while an earlier one is not wholly on the batch, whichever is named.
+    let later = NOW + 16 * 86_400;
+    for b in [batch, next] {
+        let r = publisher(&bee, b)
+            .publish(&state, &key, &l, false, later)
+            .await;
+        assert!(error(r).contains("catalog restamp"));
+    }
     assert_eq!(publisher(&bee, next).restamp(&state).await.unwrap(), 2);
     // Both updates' chunks, those they share once.
     let used: u32 = bee.buckets(&next).await.unwrap().counts.iter().sum();

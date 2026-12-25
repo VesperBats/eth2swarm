@@ -279,6 +279,19 @@ impl Publisher {
                  a test stack has a feed of its own",
                 newest.node_chain
             );
+            // Every update must outlive the next one: a reader walks over all of them. The
+            // newest, if unfinished, is put on this batch below.
+            let elsewhere = (state.updates.iter())
+                .filter(|u| u.batch != self.batch && (u.index != newest.index || u.confirmed))
+                .count();
+            ensure!(
+                elsewhere == 0,
+                "{elsewhere} earlier updates are not wholly on batch {}: run `catalog \
+                 restamp --state {} --batch {}` first",
+                alloy::hex::encode(self.batch),
+                dir.display(),
+                alloy::hex::encode(self.batch)
+            );
             if !newest.confirmed {
                 info!("update {} is unfinished: put again", newest.index);
                 self.put(&mut state, newest).await?;
@@ -519,10 +532,16 @@ pub async fn newest(bee: &Bee, feed: &Feed) -> Result<(u64, Vec<u8>)> {
         .await?
         .with_context(|| format!("no catalog feed of {:#x} on {}", feed.owner, bee.base_url()))?;
     let payload = soc::verify(&raw, &feed.address(index), &feed.owner)?;
-    let (_, reference) = wire::decode_update(&payload)?;
+    let (time, reference) = wire::decode_update(&payload)?;
     let file = lookup_within(bee, reference, FILE.as_bytes(), MAX_FILE)
         .await?
         .and_then(|(node, _)| node.entry)
         .with_context(|| format!("update {index} names no {FILE}"))?;
-    Ok((index, read_file(bee, file, MAX_FILE).await?))
+    let file = read_file(bee, file, MAX_FILE).await?;
+    let updated = format::parse(&file)?.updated;
+    ensure!(
+        time == updated,
+        "update {index} is of {time}, its file says {updated}"
+    );
+    Ok((index, file))
 }

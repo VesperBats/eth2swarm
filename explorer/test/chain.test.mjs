@@ -687,6 +687,28 @@ test('segments: an index that reaches below its segment gives nothing of the nex
   }
 });
 
+test('segments: an older index that reaches above its segment starts at its cut', async () => {
+  // The older index was written in one build: its first head reaches past any block asked for.
+  const r = segmentReaders([]);
+  const blocks = { [addr(0xa0)]: [92, 91, 80, 60, 45], [addr(0xa1)]: [99, 95, 92, 91] };
+  r.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: 100 }; };
+  r.Addr1.prototype.entries = async function (a, head, { before, limit }) {
+    const list = blocks[this.owner].map((block) => ({ block, slot: 1, roles: 0x40 })).filter((e) => !before || e.block < before.block);
+    return { entries: list.slice(0, limit), more: list.length > limit, firstBlock: 40 };
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  for (const limit of [1, 2, 3, 10]) {
+    const seen = [];
+    for (let before = null, more = true; more && seen.length < 12; ) {
+      const p = await c.addressEntries(addr(7), { before, limit });
+      seen.push(...p.entries.map((e) => e.block));
+      more = p.more;
+      before = p.entries.at(-1);
+    }
+    assert.deepEqual(seen, [99, 95, 92, 91, 80, 60, 45], `pages of ${limit}`);
+  }
+});
+
 test('head blocks: the optimistic head, walked down to the newest finalized block', async () => {
   const log = [];
   const r = readers({ log });

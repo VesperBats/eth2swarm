@@ -325,7 +325,8 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   carried on on mainnet). `--check-bee` must be another node, but on a test stack.
 - `feed` prints the feed manifest's reference and the ENS content hash, from the owner's
   address or, without one, the key in `ETH2SWARM_KEY`; `restamp` puts every
-  update again on a new batch, before the old one runs out.
+  update again on a new batch, before the old one runs out. `publish` writes nothing while
+  an earlier update is not on its batch.
 
 `scripts/mainnet/run-catalog.sh` runs `publish` on the files of one directory (`key`,
 `list.json`, `batch`, `state/`), daily from `e2s-catalog.timer` once both are installed. A run that

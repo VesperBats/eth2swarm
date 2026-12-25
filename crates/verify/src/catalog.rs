@@ -299,7 +299,7 @@ fn int(v: &Value, key: &str) -> Result<u64> {
 fn address(v: &Value) -> Result<Address> {
     let s = text(v, "owner")?;
     s.strip_prefix("0x")
-        .filter(|h| h.len() == 40)
+        .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|h| hex::decode(h).ok())
         .map(|b| Address::from_slice(&b))
         .with_context(|| format!("owner: not an address: {s:?}"))
@@ -476,13 +476,22 @@ mod tests {
 
     #[test]
     fn refuses_what_is_no_catalog() {
-        let cases: [(&str, Value); 13] = [
+        let cases: [(&str, Value); 15] = [
             ("/schema", json!(2)),
             ("/schema", json!("1")),
             ("/updated", json!("2026-12-22")),
             ("/updated", json!("2026-12-22T24:00:00Z")),
             ("/datasets", json!({})),
             ("/datasets/0/owner", json!("0xf234")),
+            // 40 characters, of which the decoder would drop two more.
+            (
+                "/datasets/0/owner",
+                json!(format!("0x0x{}", "ab".repeat(19))),
+            ),
+            (
+                "/movedTo",
+                json!({"owner": format!("0x0x{}", "ab".repeat(19)), "topic": "t"}),
+            ),
             ("/datasets/0/chain", json!(-1)),
             ("/datasets/0/kinds", json!([])),
             ("/datasets/0/firstPeriod", json!(1.5)),

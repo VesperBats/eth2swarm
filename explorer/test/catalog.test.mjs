@@ -76,6 +76,9 @@ test('a readable retiring entry stands in for a live one this version cannot rea
   // A finished blocks1 stays, whatever else retires.
   assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 0, 500, 'retiring'))).segments.blocks1,
     [{ owner: o(5), first: 0, last: 1000 }]);
+  // By the anchor in use, not the release's.
+  const old = catalog(entry('lc1', 5, { firstPeriod: 1950 }), entry('lc1', 6, { firstPeriod: 1053, status: 'ended' }));
+  assert.deepEqual([1943, 1950].map((p) => withCatalog(config(), old, 0, p).owners.lc1), [o(6), o(5)]);
   // blocks1 with a live entry of a status not known, which the reader skips.
   assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 500, 2000, 'retiring'))).segments.blocks1,
     [{ owner: o(5), first: 0, last: 499 }, { owner: o(6), first: 500, last: 2000 }]);
