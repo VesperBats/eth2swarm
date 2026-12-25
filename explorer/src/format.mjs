@@ -161,19 +161,20 @@ export const INDEX_LATE = 256;
 
 /**
  * How far the newest page of `a` (`Chain.addressEntries`) reaches: `{text, late}`, or null
- * when no index was read. `balance`: the page shows the address's ETH balance, which is
- * read a few blocks behind the head, so it can already count a transaction that this list
- * does not show yet (the token balances may be older: their section says of which block).
+ * when no index was read. The balances on that page can be of a block newer than the list's
+ * last one, so they can already count a transaction that the list does not show yet. A
+ * closed index promises nothing newer; blocks missing before its end are `indexNote`'s.
  */
-export function indexReach(a, balance) {
+export function indexReach(a) {
   if (a.indexLast === null) return null;
   const reach = `This list reaches block ${count(a.indexLast)}`;
-  if (a.closed) return { text: `${reach}, where this release's address index ends.`, late: false };
+  if (a.closed) return { text: `${reach}.`, late: false };
   const behind = a.finalNumber - a.indexLast;
   if (behind > INDEX_LATE) {
     return { text: `${reach}, ${count(behind)} blocks behind the finalized block. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
   }
-  return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balance ? ' The ETH balance above can already include it.' : ''}`, late: false };
+  if (a.lcBehind) return { text: `${reach}. The light client has not verified a recent finalized block, so newer transactions can be missing here.`, late: true };
+  return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then. A balance on this page can already include it.`, late: false };
 }
 
 /** Why an address page of `a` has no row; `before`: it is a page of older appearances. */

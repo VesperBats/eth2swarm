@@ -1691,7 +1691,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
   out.push(h('p', {},
     all ? 'Every appearance. ' : 'Transactions from or to this address, its authorizations, and transactions with a log naming it (token transfers). ',
     h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
-  const reach = r.before ? null : indexReach(a, Boolean(app.config.owners.state1));
+  const reach = r.before ? null : indexReach(a);
   if (reach) out.push(h('p', { class: reach.late ? 'warn' : 'muted' }, reach.text));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {

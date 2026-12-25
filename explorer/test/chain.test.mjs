@@ -920,18 +920,19 @@ test('the address page says what its indexes leave out', () => {
 });
 
 test('the address page says how far its list reaches, and when the index is late', () => {
-  const page = (a) => ({ indexLast: 26710015, finalNumber: 26710060, closed: false, ...a });
-  const usual = indexReach(page(), true);
+  const page = (a) => ({ indexLast: 26710015, finalNumber: 26710060, closed: false, lcBehind: false, ...a });
+  const usual = indexReach(page());
   assert.equal(usual.late, false);
-  assert.match(usual.text, /^This list reaches block 26,710,015\. A newer transaction appears once its block is final and indexed, .* The ETH balance above can already include it\.$/);
-  assert.doesNotMatch(indexReach(page(), false).text, /balance/, 'a release with no state1 shows none');
-  assert.equal(indexReach(page({ finalNumber: 26710015 + INDEX_LATE }), true).late, false);
-  const late = indexReach(page({ finalNumber: 26710015 + INDEX_LATE + 1 }), true);
+  assert.match(usual.text, /^This list reaches block 26,710,015\. A newer transaction appears once its block is final and indexed, .* A balance on this page can already include it\.$/);
+  assert.equal(indexReach(page({ finalNumber: 26710015 + INDEX_LATE })).late, false);
+  const late = indexReach(page({ finalNumber: 26710015 + INDEX_LATE + 1 }));
   assert.equal(late.late, true);
   assert.match(late.text, /^This list reaches block 26,710,015, 257 blocks behind the finalized block\. .* newer transactions are missing here\.$/);
-  assert.deepEqual(indexReach(page({ closed: true, finalNumber: 26720000 }), true),
-    { text: "This list reaches block 26,710,015, where this release's address index ends.", late: false });
-  assert.equal(indexReach(page({ indexLast: null }), true), null);
+  const stale = indexReach(page({ lcBehind: true }));
+  assert.equal(stale.late, true);
+  assert.doesNotMatch(stale.text, /minutes/, 'no usual delay while the light client is behind');
+  assert.deepEqual(indexReach(page({ closed: true, finalNumber: 26720000 })), { text: 'This list reaches block 26,710,015.', late: false });
+  assert.equal(indexReach(page({ indexLast: null })), null);
 });
 
 test('an address page says how far the index can grow: the finalized block, and whether it ended', async () => {
@@ -949,6 +950,13 @@ test('an address page says how far the index can grow: the finalized block, and 
   const [old, live] = segConfig.segments.addr1;
   const ended = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 100 }] } };
   assert.equal((await read(ended))[3], true, 'the release names the index\'s last block');
+  const short = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 99 }] } };
+  assert.equal((await read(short))[0], 99, 'not past the end the release names, where its entries stop');
+  const t = trust();
+  const { refresh } = t;
+  t.refresh = async () => ({ ...(await refresh()), behind: true });
+  const late = new Chain({ e2s, src: {}, config: segConfig, trust: t, readers: segmentReaders([]) });
+  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcBehind, true);
 });
 
 test('segments: a partly covered older index is read again beside the reads, not in front of them', async () => {

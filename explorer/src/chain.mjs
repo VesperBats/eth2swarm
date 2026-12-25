@@ -950,7 +950,7 @@ export class Chain {
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, unread,
-   * blocksFirst, trustedNumber, finalNumber, closed}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * blocksFirst, trustedNumber, finalNumber, closed, lcBehind}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
    * `{first, last}`, on this page that no index covers: at an end of a segment
    * whose index does not hold all of it, or between two segments. `unread` the blocks,
@@ -958,7 +958,8 @@ export class Chain {
    * history goes on there, but not in this answer, and another try or node may have it.
    * `finalNumber`: the light client's finalized block, which blocks1 can lag behind
    * (`trustedNumber` where its header names no number). `closed`: the index gets no newer
-   * blocks, as the window ended or the release names the index's last block.
+   * blocks than its end, as the window ended or the release names the index's last block.
+   * `lcBehind`: that finalized block is itself old (nothing newer verified).
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -990,7 +991,7 @@ export class Chain {
           indexFirst ??= segs[i - 1].first;
           break;
         }
-        indexLast ??= head.lastBlock;
+        indexLast ??= seg.last === null ? head.lastBlock : Math.min(head.lastBlock, seg.last);
         if (seg.last !== null && head.lastBlock < seg.last) gaps.push({ first: head.lastBlock + 1, last: seg.last });
         if (seg.first !== null && head.firstBlock > seg.first) gaps.push({ first: seg.first, last: head.firstBlock - 1 });
         // `before` in a newer segment: this one from its newest entry.
@@ -1043,6 +1044,7 @@ export class Chain {
         trustedNumber: top,
         finalNumber: lc.state.blockNumber ?? top,
         closed: Boolean(b.ended) || segs[0].last !== null,
+        lcBehind: Boolean(lc.behind || lc.refreshError),
       };
     });
   }
