@@ -4,6 +4,7 @@
 
 pub mod account;
 pub mod build;
+pub mod codes;
 pub mod records;
 pub mod rlp;
 pub mod slice;

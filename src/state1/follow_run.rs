@@ -116,9 +116,19 @@ impl Out for SinkOut {
     }
 }
 
+/// The format changes a start asks for. Each is kept in the directories, for good.
+pub struct Switches {
+    /// [`Follower::pack_codes`]
+    pub pack_codes: bool,
+    /// [`Follower::take_cheapest_counts`]
+    pub cheapest_counts: bool,
+    /// [`Follower::reuse_held_nodes`]
+    pub reuse_held_nodes: bool,
+}
+
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new. A merge's records are sent at `merge_rate` a second beside the head (0: as fast as
-/// they are made).
+/// new, after the `switches` asked for. A merge's records are sent at `merge_rate` a second
+/// beside the head (0: as fast as they are made).
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     dir: &Path,
@@ -126,11 +136,21 @@ pub fn run(
     storage: Option<StorageSlices>,
     mut src: RpcSource,
     out: &mut SinkOut,
+    switches: Switches,
     merge_rate: u32,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut f = Follower::open(dir, copy, storage, out)?;
     f.pace = Pace::new(merge_rate);
+    if switches.pack_codes {
+        f.pack_codes()?;
+    }
+    if switches.cheapest_counts {
+        f.take_cheapest_counts()?;
+    }
+    if switches.reuse_held_nodes {
+        f.reuse_held_nodes()?;
+    }
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if !f.step(&mut src, out)? {

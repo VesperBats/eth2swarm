@@ -347,7 +347,9 @@ pub unsafe extern "C" fn s1v_read(
 /// The caller may fetch them at once; it still feeds each when [`s1_next`] asks for it.
 /// Of a slot read at a version: the companion and each slice's section-7 chunk, and, once
 /// those are fed and the contract is large, the records of it they name; of one at the
-/// base, an empty list.
+/// base, an empty list. Of a code read at a version: what the search of each slice's small
+/// codes stands at, at first their roots, then the code record too, which need not exist; at
+/// the base, an empty list.
 #[unsafe(no_mangle)]
 pub extern "C" fn s1v_wave(h: u32) -> i32 {
     finish(with_step(h, |s| match s {
@@ -355,6 +357,9 @@ pub extern "C" fn s1v_wave(h: u32) -> i32 {
             v.wave().iter().map(|id| id.to_string()).collect::<Vec<_>>(),
         )),
         Step::Slot(r) => json_out(Value::from(
+            r.wave().iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        )),
+        Step::Code(r) => json_out(Value::from(
             r.wave().iter().map(|id| id.to_string()).collect::<Vec<_>>(),
         )),
         _ => Err(anyhow::anyhow!(
@@ -390,6 +395,26 @@ pub extern "C" fn s1v_storage_wave(h: u32) -> i32 {
         Step::Version(v) => json_out(Value::from(
             v.version()
                 .map(|o| o.storage_wave(&v.key()))
+                .unwrap_or_default()
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>(),
+        )),
+        _ => Err(anyhow::anyhow!(
+            "state1 step {h} is not a read at a version"
+        )),
+    }))
+}
+
+/// The records a code read of the account that version read `h` is of starts with
+/// (`OpenVersion::code_wave`), as [`s1v_storage_wave`] lists a slot read's: they hang on the
+/// version alone.
+#[unsafe(no_mangle)]
+pub extern "C" fn s1v_code_wave(h: u32) -> i32 {
+    finish(with_step(h, |s| match s {
+        Step::Version(v) => json_out(Value::from(
+            v.version()
+                .map(|o| o.code_wave())
                 .unwrap_or_default()
                 .iter()
                 .map(|id| id.to_string())
@@ -470,8 +495,26 @@ pub extern "C" fn s1c_read(read: u32) -> i32 {
         let (at, _, account) = proved(read)?;
         Ok(keep(Step::Code(match at {
             At::Base(b) => CodeRead::new(b, account),
-            At::Version(v) => CodeRead::on(v.chain, account),
+            At::Version(v) => CodeRead::at_version(v, account),
         })))
+    })())
+}
+
+/// Gives up, in code read `h`, the slices' small codes that need record `id` (32 bytes), which
+/// [`s1_next`] asked for and the caller cannot get (`CodeRead::skip`): the read goes on
+/// without them. One byte: 0 if it is the code record, which nothing stands in for.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn s1c_skip(h: u32, id: *const u8) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's input.
+        let id = unsafe { B256::from(fixed::<32>(id)?) };
+        with_step(h, |s| match s {
+            Step::Code(r) => Ok(vec![r.skip(id)? as u8]),
+            _ => Err(anyhow::anyhow!("state1 step {h} is not a code read")),
+        })
     })())
 }
 
