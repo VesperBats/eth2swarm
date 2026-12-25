@@ -20,6 +20,7 @@ use anyhow::{Result, anyhow, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Search;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
 use ethswarm_verify::state1::trie::streamed_root;
@@ -545,6 +546,46 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
             "contract {i}"
         );
     }
+}
+
+/// The storage slices take the cheapest chunk counts with the accounts': from the block a
+/// follower, or a backfill, was told at, the ones before it as they were sent.
+#[test]
+fn the_storage_slices_take_the_cheapest_counts_when_told() {
+    let mut t = Setup::new("counts");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow(S + 100, "");
+    t.run(&mut f);
+    drop(f.storage);
+    let mut f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.take_cheapest_counts().unwrap();
+    assert_eq!(f.state.cheapest_from, Some(S + 102));
+    t.grow(S + 200, "");
+    t.run(&mut f);
+    for n in [1, 64, 99, 100, 101, 102, 128, 150, 192, 200] {
+        t.check(S + n);
+    }
+
+    // A backfill told at the base: from its second block on. Its records are its own.
+    let to = S + 130;
+    let run = |t: &mut Setup, name: &str, cheapest: bool| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        if cheapest {
+            side.take_cheapest_counts().unwrap();
+            side.take_cheapest_counts().unwrap();
+        }
+        assert_eq!(side.search(S + 1), Search::FirstFit);
+        let after = [Search::FirstFit, Search::Cheapest][cheapest as usize];
+        assert_eq!(side.search(S + 2), after);
+        let kept = std::mem::take(&mut t.out);
+        t.backfill(&db, &mut side, to);
+        std::mem::replace(&mut t.out, kept).0
+    };
+    let first_fit = run(&mut t, "first", false);
+    let cheapest = run(&mut t, "cheapest", true);
+    assert!(cheapest.len() < first_fit.len());
 }
 
 /// The diff of a head block, as the follower holds it.

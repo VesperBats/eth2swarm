@@ -88,10 +88,12 @@ impl<'a> Slices<'a> {
     fn finalize(&mut self, store: &Store, n: u64, hash: B256) -> Result<()> {
         let (base, to) = (self.base, self.to);
         let out = std::cell::RefCell::new(&mut *self.out);
+        let search = self.side.search(n);
         self.side.finalize(
             Cut::Mainnet,
             n,
             hash,
+            search,
             None,
             |level| in_cover(level, n, base, to),
             &store.view(&[]),

@@ -116,16 +116,20 @@ impl Out for SinkOut {
 }
 
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new.
+/// new. With `cheapest_counts`, see [`Follower::take_cheapest_counts`].
 pub fn run(
     dir: &Path,
     copy: Disk,
     storage: Option<StorageSlices>,
     mut src: RpcSource,
     out: &mut SinkOut,
+    cheapest_counts: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut f = Follower::open(dir, copy, storage, out)?;
+    if cheapest_counts {
+        f.take_cheapest_counts()?;
+    }
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if !f.step(&mut src, out)? {

@@ -90,9 +90,12 @@ below, this section holds:
   group key, nothing else. A reader computes the chunk from `m` and refuses a group outside
   it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
-  written, empty ones too. `m` is found by a search, which is part of
-  the format, since `m` places every group and names every record below the cut
-  (`slice::choose_m`, pinned by tests; issue 232):
+  written, empty ones too. `m` is found by a search, which is part of the format, since `m`
+  places every group and names every record below the cut (`slice::choose_m`, pinned by
+  tests). There are two, and a reader need not know which: it takes `m` from the version and
+  never repeats the search. A publisher uses the older one (**first fit**, *The rules before
+  it*) until it is started with `--cheapest-chunk-counts` (**cheapest**, issue 232; the owner's
+  order, 2026-12-24: readers of both first, publishing later):
   - The counts tried go from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
     `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it), never past
     `2^bits`.
@@ -104,8 +107,7 @@ below, this section holds:
     up to `4·lo` fits, the steps go on to the first that does; `2^bits` always fits.
 
   The 4 is a weight between postage and reading: a key past part 0 costs its reader one more
-  round trip. A reader takes `m` from the version and never repeats the search, so slices
-  written by another rule read the same.
+  round trip.
   - **Chunk parts.** A chunk whose groups do not fit one record is written in parts, each
     holding as many whole groups as fit, in order. Part 0, at the chunk's identifier, is a
     `SliceMoreRecord` (kind 47): the part count `P` (u16, 2 to 1,023), the first group key of
@@ -119,7 +121,7 @@ below, this section holds:
     before. The writer's split is greedy, part 0's room less its index
     (`versions::chunk_split`), and only it is canonical; the reader does not check that a
     split is the writer's, and another one reads the same groups.
-  - **What a dense spot costs.** Two adjacent groups that do not fit one record together
+  - **What a dense spot costs** by the cheapest count. Two adjacent groups that do not fit one record together
     need a chunk boundary exactly between them, and anyone can make such a spot with a few
     transfers to ground addresses. It costs its own parts: the rest of the section keeps the
     count it would have without it, but for the step of the search (1/64) and a lower bound
@@ -130,13 +132,14 @@ below, this section holds:
     anyway. An attacker pays for some 45,000 account changes in adjacent buckets for it.
   - **The rules before it.** The first search took the first count at which every chunk fits
     one record, which a dense spot drove to `2^bits` (2^23 chunks in section 0; claude-review
-    of PR 174). The second (signed off by the owner on 2026-12-16, PR 180) stopped at `4·lo`
-    and continued in parts there. Ordinary blocks have dense spots too: the level-14 slice
+    of PR 174). The second, first fit (signed off by the owner on 2026-12-16, PR 180), takes the
+    first count tried at which every chunk fits one record, stops at `4·lo` if every chunk
+    fits its parts there, and past it takes the first at which every chunk does. Ordinary blocks have dense spots too: the level-14 slice
     that ends at mainnet block 26,689,536 took `4·lo`, 79,956 chunks and 79,960 records in
     section 0. By the cost its groups take 27,248 chunks and 27,683 records, 1.6 % of the
     chunks in parts (*measured* 2026-12-24 from its records on Wasp):
 
-    | Level | Groups | `lo` | Records before | Records now | Chunks in parts now |
+    | Level | Groups | `lo` | Records, first fit | Records, cheapest | Chunks in parts, cheapest |
     |---|---|---|---|---|---|
     | 3 | 2,858 | 48 | 65 | 65 | 0 |
     | 6 | 15,352 | 255 | 405 | 354 | 7 |
@@ -146,14 +149,15 @@ below, this section holds:
     | 13 | 641,448 | 9,996 | 20,685 | 13,696 | 285 |
     | 14 | 1,211,576 | 19,989 | 79,960 | 27,683 | 433 |
   - **Older work.** A reader built before kind 47 refuses a chunk in parts, so readers
-    update before a writer that writes them. A follower whose work directory is from before
-    the search by cost goes on in it: a slice sent again must be the same bytes, so every
-    slice up to the last block the older build may have begun to send keeps the second
-    search, and later ones are searched by cost (`cheapest_from` in `follow.json`, the first
-    block of the latter, set at the first start). An older build must not run in that directory afterwards. Storage slices
-    (docs/state1-storage.md, section 7 and the contract sections) use section 0's placement
-    rule, this search and kind 47 (state1-storage.md, *Chunk parts*); none was published
-    before it.
+    update before a writer that writes them. Every webapp release reads them.
+  - **Changing the search.** A slice sent again after a restart must be the same bytes. So
+    `--cheapest-chunk-counts` holds from the first block on that no earlier run can have sent
+    a slice for, and every slice that ends before it keeps first fit. The block is kept
+    (`cheapest_from` in the follower's `follow.json`, and in a backfill's `slices.json`), and
+    later runs go by it with or without the flag. Nothing published is written again. An
+    older build must not run in that directory afterwards: it does not know the block.
+  - Storage slices (docs/state1-storage.md, section 7 and the contract sections) use section
+    0's placement rule, both searches and kind 47 (state1-storage.md, *Chunk parts*).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:
@@ -388,7 +392,7 @@ groups: an entry belongs to its **group key** `g`, the bucket's 23-bit prefix in
 0 and the parent's `4(t − 1)`-bit position in section `t`, and chunk `i` holds the groups
 with `⌊g · m / 2^bits⌋ = i`. A reader computes its one chunk from the cover entry's `m`.
 The publisher picks the smallest `m` at which every chunk fits in 4,096 bytes (as built,
-the `m` that costs the fewest records, *As built*); an empty
+by a search with a bound, *As built*); an empty
 chunk is still written, so no reader asks for one that does not exist. A `SliceRecord`
 starts with a `form` byte: 0 for entries.
 

@@ -240,8 +240,8 @@ one record is written in parts, by the rule of state1-versions.md (*As built*, *
 parts*) with 4,090 bytes of room a record instead of 4,091: part 0, at the chunk's own
 identifier, is a `SliceMoreRecord` (kind 47) whose header is followed by the part byte (0 or
 1, as kind 44's), then the part count, the first group key of each later part, and its own
-groups; every later part is a kind-44 record. The `m` search is section 0's, by the
-records a count costs. No storage slice was published before this rule.
+groups; every later part is a kind-44 record. The `m` search is section 0's, first
+fit or cheapest as the publisher is told. No storage slice was published before kind 47.
 
 ### Byte layout
 

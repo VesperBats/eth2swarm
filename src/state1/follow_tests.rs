@@ -576,11 +576,11 @@ fn check_root(out: &Records, root: B256, keys: &[B256], state: &State) {
     }
 }
 
-/// A follower started over the directory of a build from before [`Search::Cheapest`]: the
-/// head slices it sends again, and the one that build was sending when it stopped, are the
-/// same bytes ([`Records`] refuses others); the slices after them take the cheaper counts.
+/// A follower keeps the first-fit counts until it is told to take the cheapest: then the
+/// head slices it sends again, and the one it was sending when it stopped, stay the same
+/// bytes ([`Records`] refuses others), and the slices after them take the cheaper counts.
 #[test]
-fn a_follower_from_before_the_cheapest_search_keeps_its_slices_and_goes_on_cheaper() {
+fn a_follower_takes_the_cheapest_counts_only_when_told_and_never_for_a_sent_slice() {
     let dir = std::env::temp_dir().join(format!("state1-follow-m-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     // Two adjacent buckets, whose changes in one block (contracts, about 110 bytes each) do
@@ -616,8 +616,6 @@ fn a_follower_from_before_the_cheapest_search_keeps_its_slices_and_goes_on_cheap
             .collect()
     };
     let mut f = Follower::open(&dir, copy, None, &mut out).unwrap();
-    // As that build: every slice by the first fit, and no such field in its file.
-    f.state.cheapest_from = Some(u64::MAX);
     for i in 0..20 {
         chain.push(block(i), "");
     }
@@ -626,22 +624,24 @@ fn a_follower_from_before_the_cheapest_search_keeps_its_slices_and_goes_on_cheap
     assert_eq!(old, S + 20);
     let first_fit = f.state.stored[&(0, old - 1)].m[0];
     let path = dir.join("follow.json");
-    let mut file: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    file.as_object_mut().unwrap().remove("cheapest_from");
+    let file = std::fs::read(&path).unwrap();
     // Stopped while it sent the slice of the next block: sent, but not in its file.
     chain.push(block(20), "");
     run(&mut f, &mut chain, &mut out);
-    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    std::fs::write(&path, file).unwrap();
 
     let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+    assert_eq!(f.state.cheapest_from, None);
+    f.take_cheapest_counts().unwrap();
     assert_eq!(f.state.cheapest_from, Some(old + 2));
     for i in 21..90 {
         chain.push(block(i), "");
     }
     run(&mut f, &mut chain, &mut out);
-    // A second start keeps the block.
+    // A second start keeps the block, told again or not.
     let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+    assert_eq!(f.state.cheapest_from, Some(old + 2));
+    f.take_cheapest_counts().unwrap();
     assert_eq!(f.state.cheapest_from, Some(old + 2));
     run(&mut f, &mut chain, &mut out);
     let last = f.tip().0;

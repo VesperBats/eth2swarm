@@ -84,8 +84,19 @@ pub enum Search {
     Cheapest,
     /// The rule before it (PR 180, issue 232): the first count at which every chunk fits one
     /// record, and at four times the lower bound the first at which every chunk fits its
-    /// parts. Only for slices a follower may have begun to store by that rule.
+    /// parts. What a publisher uses until it is told to change.
     FirstFit,
+}
+
+impl Search {
+    /// The search for a slice that ends at block `last`, by a publisher that takes the
+    /// cheapest counts from block `from` on, if it does.
+    pub fn at(last: u64, from: Option<u64>) -> Self {
+        match from {
+            Some(from) if last >= from => Self::Cheapest,
+            _ => Self::FirstFit,
+        }
+    }
 }
 
 /// The number of chunks for groups `(key, size)` (sorted), by [`Search::Cheapest`]. The

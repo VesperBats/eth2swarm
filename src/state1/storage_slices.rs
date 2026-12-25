@@ -19,6 +19,7 @@ use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Search;
 use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
 use ethswarm_verify::state1::storage::{
     Place, Section7Body, decode_section7_below, key_prefix, section7_below_record,
@@ -53,6 +54,11 @@ struct State {
     hash: Option<B256>,
     /// The stored slices up to it that no stored slice above holds.
     slices: Vec<Built>,
+    /// In a backfill, the first block whose slices take their chunk counts by
+    /// [`Search::Cheapest`] ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
+    /// own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cheapest_from: Option<u64>,
 }
 
 pub struct StorageSlices {
@@ -94,6 +100,7 @@ impl StorageSlices {
                 merged: base,
                 hash: None,
                 slices: vec![],
+                cheapest_from: None,
             },
             Err(e) => return Err(e.into()),
         };
@@ -122,6 +129,29 @@ impl StorageSlices {
     /// The final block whose slices are all stored, and its hash (none at the base).
     pub fn merged(&self) -> (u64, Option<B256>) {
         (self.state.merged, self.state.hash)
+    }
+
+    /// Takes the chunk counts of a backfill's slices by [`Search::Cheapest`] from the block
+    /// after the next: a stop may have cut the next one's. On a directory that has the block
+    /// already it changes nothing.
+    pub fn take_cheapest_counts(&mut self) -> Result<()> {
+        if self.state.cheapest_from.is_none() {
+            self.state.cheapest_from = Some(self.state.merged + 2);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// How a backfill searches the chunk counts of a slice that ends at block `last`.
+    pub fn search(&self, last: u64) -> Search {
+        Search::at(last, self.state.cheapest_from)
+    }
+
+    fn save(&self) -> Result<()> {
+        write_atomic(
+            &self.dir.join("slices.json"),
+            &serde_json::to_vec(&self.state)?,
+        )
     }
 
     /// The section-7 chunk count of a stored finalized slice.
@@ -178,6 +208,7 @@ impl StorageSlices {
         level: u8,
         last: u64,
         hash: &B256,
+        search: Search,
         head: &[(u64, &StorageDiff)],
         end: &dyn EndState,
         sink: &mut Sink,
@@ -195,16 +226,18 @@ impl StorageSlices {
             "state1 storage: diffs missing among blocks {first} to {last}"
         );
         let diff = sd::union(range.into_iter().map(|(_, d)| d));
-        self.build(cut, level, hash, sd::stream(&diff), end, sink)
+        self.build(cut, level, hash, search, sd::stream(&diff), end, sink)
     }
 
     /// Writes one slice's contract sections and section 7. The entries of section 7, which
     /// is written last and reads them twice, wait in a file.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &self,
         cut: Cut,
         level: u8,
         hash: &B256,
+        search: Search,
         diffs: Stream,
         end: &dyn EndState,
         sink: &mut Sink,
@@ -214,6 +247,7 @@ impl StorageSlices {
             cut,
             level,
             hash,
+            search,
         };
         let path = self.dir.join("entries.tmp");
         let mut spool = BufWriter::with_capacity(
@@ -248,6 +282,7 @@ impl StorageSlices {
         cut: Cut,
         n: u64,
         hash: B256,
+        search: Search,
         lower: Option<u32>,
         emit: impl Fn(u8) -> bool,
         end: &dyn EndState,
@@ -289,13 +324,13 @@ impl StorageSlices {
                 match lower {
                     Some(m) => Some(m),
                     None if emit(level) => {
-                        Some(self.slice(cut, level, n, &hash, &[], end, sink)?)
+                        Some(self.slice(cut, level, n, &hash, search, &[], end, sink)?)
                     }
                     None => None,
                 }
             } else if emit(level) {
                 let all = DiffFile::open(&self.side_path(level, n))?;
-                Some(self.build(cut, level, &hash, all.contracts(), end, sink)?)
+                Some(self.build(cut, level, &hash, search, all.contracts(), end, sink)?)
             } else {
                 None
             };
@@ -314,10 +349,7 @@ impl StorageSlices {
         flush()?;
         self.state.merged = n;
         self.state.hash = Some(hash);
-        write_atomic(
-            &self.dir.join("slices.json"),
-            &serde_json::to_vec(&self.state)?,
-        )?;
+        self.save()?;
         for b in old.into_iter().filter(|b| *b <= low) {
             let _ = std::fs::remove_file(self.diff_path(b));
         }
