@@ -410,7 +410,8 @@ export class State1 {
         let lost = null;
         const without = (id, e) => {
           if (this.e2s._call([bytes(id, 32)], (i) => this.#x().s1c_skip(h, i))[0] === 0) {
-            if (lost) throw lost;
+            // Unless the code record is a wrong one: then that is.
+            if (lost && !(e instanceof VerifyError)) throw lost;
             return false;
           }
           lost ??= e;

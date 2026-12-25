@@ -667,7 +667,7 @@ fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
     );
 
     // A follower takes over: the block the backfill may have cut goes by the backfill's rule.
-    let (handed, backfill) = side.handover().unwrap();
+    let (handed, backfill) = side.handover();
     let own = Switches::default();
     let past = Past {
         handed,
@@ -939,7 +939,7 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
         cheapest_from: Some(S + 2),
         reuse_from: None,
     };
-    assert_eq!(side.handover().unwrap(), (to + 1, cheapest));
+    assert_eq!(side.handover(), (to + 1, cheapest));
 }
 
 /// Issue 252: the slices directory of a follower that took over from a backfill with one switch
@@ -1024,6 +1024,61 @@ fn a_lost_slices_directory_is_made_again_by_the_same_switches() {
     assert_eq!(storage_past(&dir).unwrap(), past);
     // The first head it had published keeps its versions, without storage.
     for b in [at + 71, n, n + 1, at + 200] {
+        t.check(b);
+    }
+}
+
+/// The state files of a follower of a build that noted no hand-over: it goes on in its own
+/// slices directory, and in one made again by its switches, with the same bytes. A follower
+/// that published no storage takes neither.
+#[test]
+fn a_follower_of_an_older_build_goes_on() {
+    let mut t = Setup::new("unnoted");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    t.grow_toggling(S + 130);
+    t.run(&mut f);
+    let n = f.copy.block.0;
+    drop(f.storage);
+    let strip = |path: std::path::PathBuf| {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for k in ["handed", "notes_handed"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        std::fs::write(&path, v.to_string()).unwrap();
+    };
+    strip(dir.join("follow.json"));
+    strip(t.dir.join("slices/slices.json"));
+    let past = storage_past(&dir).unwrap();
+    assert_eq!((past.handed, past.backfill), (0, Switches::default()));
+    let db = store(&t.dir.join("again.redb"), &t.chain.base);
+    let mut side = t.side("again");
+    side.make_like(past).unwrap();
+    t.backfill(&db, &mut side, n);
+
+    // Not for a follower that has published accounts only.
+    let other = t.dir.join("other");
+    let mut o = Follower::open(&other, t.copy(), None, &mut t.out).unwrap();
+    o.state.stored.clear();
+    let e = super::follow::handover(&o.state, &side, false).unwrap_err();
+    assert!(format!("{e:#}").contains("made for another"), "{e:#}");
+
+    // Its own directory, with a switch it takes now; then the one made again.
+    let mut f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.reuse_held_nodes().unwrap();
+    t.grow_toggling(S + 190);
+    t.run(&mut f);
+    assert!(f.state.handed.is_some());
+    let own = f.storage.take().unwrap();
+    assert!(own.went_on());
+    let e = super::follow::handover(&o.state, &own, false).unwrap_err();
+    assert!(format!("{e:#}").contains("another follower"), "{e:#}");
+    t.backfill(&db, &mut side, f.copy.block.0);
+    let mut f = Follower::open(&dir, f.copy, Some(side), &mut t.out).unwrap();
+    t.grow_toggling(S + 220);
+    t.run(&mut f);
+    for b in [S + 1, n, S + 190, S + 220] {
         t.check(b);
     }
 }

@@ -287,12 +287,29 @@ fn sent_to(state: &FollowState, n: u64) -> u64 {
 /// What [`FollowState::handed`] is to be over the slices of `side`. Refused where they, made
 /// again after they were lost, went by other rules than those already sent: the same
 /// identifiers would get other bytes.
-fn handover(state: &FollowState, side: &StorageSlices, unnoted: bool) -> Result<(u64, Switches)> {
+pub(super) fn handover(
+    state: &FollowState,
+    side: &StorageSlices,
+    unnoted: bool,
+) -> Result<(u64, Switches)> {
     if side.is_handed() {
-        return state.handed.map_or_else(|| side.handover(), Ok);
+        if let Some(noted) = state.handed {
+            return Ok(noted);
+        }
+        // By what switches another follower went on there is not known.
+        ensure!(
+            unnoted || !side.went_on(),
+            "state1 follow: another follower has published from these storage slices, and this \
+             one has published none"
+        );
+        return Ok(side.handover());
     }
     let Some(noted) = state.handed.or(unnoted.then_some(UNNOTED)) else {
-        return side.handover();
+        ensure!(
+            !side.is_like(),
+            "state1 follow: these storage slices were made for another follower"
+        );
+        return Ok(side.handover());
     };
     ensure!(
         side.agrees(&state.past(noted)),
@@ -594,10 +611,11 @@ impl<C: WorkCopy> Follower<C> {
         if !side.is_handed() || self.state.handed.is_none() {
             side.check_cover(n)?;
             let handed = handover(&self.state, side, self.unnoted)?;
-            // Here first: after a stop between the two the same is noted again.
+            // There first: no backfill goes on after a stop between the two, and the same is
+            // noted here then.
+            side.hand_over(n)?;
             self.state.handed = Some(handed);
             write_state(&self.dir, &self.state)?;
-            side.hand_over(n)?;
         }
         let handed = self.state.handed.context("noted above")?;
         Ok(self.state.past(handed).rules(n))

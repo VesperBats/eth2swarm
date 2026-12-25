@@ -268,7 +268,7 @@ impl StorageSlices {
     /// a build that did not note it may have written from, and one made like a follower's.
     fn check_switchable(&self) -> Result<()> {
         ensure!(
-            self.state.notes_handed || self.state.merged == self.state.base,
+            self.state.notes_handed,
             "{} is from an older build, and a state1-follow may have published from it: go on \
              there without the switch, or start over in a new directory",
             self.dir.display()
@@ -316,18 +316,26 @@ impl StorageSlices {
 
     /// The last block whose slices go by a backfill's rules, and those, as a follower that
     /// takes the slices over now, or took them over, notes them.
-    pub fn handover(&self) -> Result<(u64, Switches)> {
-        ensure!(
-            self.state.like.is_none(),
-            "{} was made for another follower",
-            self.dir.display()
-        );
+    pub fn handover(&self) -> (u64, Switches) {
+        if let Some(past) = &self.state.like {
+            return (past.handed, past.backfill);
+        }
         let switches = Switches {
             cheapest_from: self.state.cheapest_from,
             reuse_from: self.state.reuse_from,
         };
         let handed = self.state.handed.unwrap_or(self.state.merged + 1);
-        Ok((handed, switches))
+        (handed, switches)
+    }
+
+    /// Whether these are made again by a follower's past ([`Self::make_like`]).
+    pub fn is_like(&self) -> bool {
+        self.state.like.is_some()
+    }
+
+    /// Whether a follower has finished blocks here since it took the slices over.
+    pub fn went_on(&self) -> bool {
+        self.state.handed.is_some_and(|h| self.state.merged >= h)
     }
 
     /// Whether a follower has written slices from here.
