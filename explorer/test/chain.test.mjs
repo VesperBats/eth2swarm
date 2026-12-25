@@ -742,6 +742,46 @@ test('segments: a head without an end record is taken again once the light clien
   assert.deepEqual([count('ended'), count('under')], [1, 2]);
 });
 
+test('segments: a node change during a read of an older segment drops its head once, after the read', async () => {
+  for (const [when, open] of [['found', false], ['found', true], ['refreshed', true], ['renewed', true]]) {
+    const r = segmentReaders([]);
+    const heads = [];
+    const trusted = (reader) => {
+      const t = { reader, number: 100, hash: hash(100), drops: 0, summaries() {}, drop() { t.drops++; } };
+      heads.push(t);
+      return t;
+    };
+    let gate = null;
+    r.Blocks1.prototype._ended = async function () {
+      if (!open) { await gate; return trusted(this); }
+      throw Object.assign(named('Missing', 'no end'), { noEnd: true });
+    };
+    r.Blocks1.prototype._under = async function () { await gate; return trusted(this); };
+    const { header: read } = r.Blocks1.prototype;
+    r.Blocks1.prototype.header = async function (n, t) {
+      if (t.drops) throw named('VerifyError', 'no blocks1 Trusted');
+      return read.call(this, n, t);
+    };
+    let [epoch, finalizedSlot, refreshGate] = [7, 107, null];
+    const lc = trust();
+    lc.refresh = async () => { await refreshGate; return { epoch, state: { blockNumber: 100, finalizedSlot }, behind: false }; };
+    const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+    let go;
+    const hold = new Promise((ok) => { go = ok; });
+    if (when !== 'found') await c.block(60);
+    if (when === 'refreshed') refreshGate = hold;
+    else gate = hold;
+    if (when !== 'found') [epoch, finalizedSlot] = [300, 8200];
+    const reading = c.block(61);
+    await new Promise((ok) => setTimeout(ok, 0));
+    c.setSource({});
+    go();
+    assert.equal((await reading).header.number, 61, `${when}, ${open}`);
+    await new Promise((ok) => setTimeout(ok, 0));
+    assert.ok(heads.length > 0 && heads.every((t) => t.drops === 1), `${when}, ${open}: ${heads.map((t) => t.drops)}`);
+  }
+});
+
 test('segments: a head made under a block behind the light client is taken again each epoch', async () => {
   const r = segmentReaders([]);
   const { trust: find } = r.Blocks1.prototype;
@@ -775,7 +815,8 @@ test('segments: an older index this node does not have ends the history there, w
   const b = await c.addressEntries(addr(7), { before: { block: 80, slot: 1 }, limit: 3 });
   assert.deepEqual([b.entries, b.more, b.indexFirst], [[], false, 89]);
   // And says so: this is no end of the history.
-  assert.deepEqual([a.unread, b.unread, a.gaps], [{ first: 40, last: 88 }, { first: 40, last: 88 }, []]);
+  assert.deepEqual([a.unread, b.unread, a.gaps], [{ first: 40, last: 88 }, { first: 40, last: 80 }, []], 'as far as the page reaches');
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 95 }), (e) => e.name === 'OutOfWindow' && e.firstBlock === 89 && /did not return .* up to 88/.test(e.message));
   r.Addr1.prototype.head = head;
   const whole = await c.addressEntries(addr(7), { limit: 10 });
   assert.deepEqual([whole.entries.length, whole.unread], [5, null], 'asked again on the next read');
@@ -819,9 +860,11 @@ test('segments: a partly covered older index is read again beside the reads, not
   covered = 88;
   assert.deepEqual(await gaps(), [{ first: 76, last: 88 }], 'answered while the index is asked again');
   await gaps();
+  const logs = c.logs({ address: addr(7), from: 60, to: 95 });
+  await new Promise((ok) => setTimeout(ok, 0));
   assert.equal(asked, 2, 'one search at a time');
   go();
-  await new Promise((ok) => setTimeout(ok, 0));
+  assert.deepEqual(await logs, [], 'a log filter waits for the answer before it refuses');
   assert.deepEqual(await gaps(), []);
   epoch = 9;
   await gaps();

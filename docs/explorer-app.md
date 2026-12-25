@@ -305,16 +305,18 @@ RPC subset alike, while their upload is not finished or the node has only a part
 
 - **An older blocks1 segment without an end record** is read under the newest segment's
   trusted block: a closed period verifies through its period record and the summaries, as
-  always. That block is taken again when the light client enters a new period.
+  always. That block is taken again when the light client enters a new period, or, if the
+  newest segment's trusted block was behind the light client, in the next epoch.
 - **An older addr1 segment that the node did not return** ends the history there:
   `addressEntries` names its blocks in `unread`, and the address page says so. It may be on
   another node, or come with another try.
 - **An older index that covers a part of its segment** is used as far as it goes.
   `addressEntries` names in `gaps` the blocks among the segments that no index covers, and
   the address page names them too. Whether it covers more by now is asked once per
-  light-client epoch, beside the reads and not in front of them.
+  light-client epoch, beside the reads and not in front of them: an address page may show
+  the older state once, while `logs` waits for the answer before it refuses a range.
 - **`historyReach()`** asks the node how far each segment goes, as a hint for the page: an
-  older index's `last` is the newest block it covers. The reads after it go by what it found.
+  older index's `last` is the newest block it covers. The reads after it go at least that far.
 
 ## The RPC subset
 

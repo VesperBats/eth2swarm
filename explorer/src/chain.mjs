@@ -202,47 +202,56 @@ export class Chain {
   // reader's life, as an ended head can never change; or, while it has no end record, the
   // newest segment's trusted block (`_under`), which only says which periods are closed and
   // so is taken again once another may be (`#outdated`).
+  // The use is counted in the step that gets the head, so no retirement comes in between.
   async #useSegment(seg, fn) {
-    const head = await this.#segmentHead(seg);
+    const held = seg.head ?? this.#findHead(seg);
+    let head = await held;
     head.uses++;
     try {
+      if (!head.ended) {
+        const lc = await this.trust.refresh(this.now());
+        // Retired with its segment meanwhile (a new source): this read ends with it.
+        const replaced = seg.head !== held;
+        if (replaced || (!head.retired && this.#outdated(head, lc) && !(head.until > this.now()))) {
+          const next = await (replaced ? seg.head ?? this.#findHead(seg) : this.#findHead(seg, head));
+          next.uses++;
+          this.#release(head);
+          head = next;
+        }
+      }
       return await fn(head);
     } finally {
-      head.uses--;
-      if (head.retired && head.uses === 0) head.trusted.drop();
+      this.#release(head);
     }
   }
 
-  async #segmentHead(seg) {
-    const keep = (p) => {
-      seg.head = p;
-      p.catch(() => {
-        if (seg.head === p) seg.head = null;
-      });
-      return p;
-    };
-    const held = seg.head;
-    if (!held) return keep(this.#endedHead(seg));
-    const head = await held;
-    if (head.ended) return head;
-    const lc = await this.trust.refresh(this.now());
-    if (seg.head !== held) return seg.head ?? this.#segmentHead(seg); // another read was first
-    if (!this.#outdated(head, lc) || head.until > this.now()) return head;
-    return keep(this.#endedHead(seg).then(
+  #release(head) {
+    head.uses--;
+    if (head.retired && head.uses === 0) head.trusted.drop();
+  }
+
+  // Finds an older segment's head and keeps it as `seg.head`, in the place of `old`.
+  #findHead(seg, old = null) {
+    const p = !old ? this.#endedHead(seg) : this.#endedHead(seg).then(
       (next) => {
-        this.#retire(head);
+        this.#retire(old);
         return next;
       },
       (e) => {
         if (e?.name === 'VerifyError') {
-          this.#retire(head);
+          this.#retire(old);
           throw e;
         }
-        // Not to be had now: what the held one verifies still holds. Asked again after that.
-        head.until = this.now() + 60;
-        return head;
+        // Not to be had now: what the old one verifies still holds. Asked again after that.
+        old.until = this.now() + 60;
+        return old;
       },
-    ));
+    );
+    seg.head = p;
+    p.catch(() => {
+      if (seg.head === p) seg.head = null;
+    });
+    return p;
   }
 
   // Whether the light client may have closed a period since `head`, an older segment's with
@@ -295,8 +304,7 @@ export class Chain {
     try {
       return await fn(t);
     } finally {
-      t.head.uses--;
-      if (t.head.retired && t.head.uses === 0) t.head.trusted.drop();
+      this.#release(t.head);
     }
   }
 
@@ -877,11 +885,10 @@ export class Chain {
     if (!newest && seg.index) {
       const held = seg.index;
       if (!held.reading && !(held.until > this.now())) {
-        held.reading = true;
-        reader.head(n).then(
+        held.reading = reader.head(n).then(
           (head) => this.#keepIndex(seg, epoch, head),
           (e) => {
-            held.reading = false;
+            held.reading = null;
             held.until = this.now() + 60; // asked again after that
             // A bad record: the next read asks itself, and says so.
             if (e?.name === 'VerifyError' && seg.index === held) seg.index = null;
@@ -940,7 +947,8 @@ export class Chain {
         } catch (e) {
           // An older segment another node may have: the history ends above it here.
           if (i === 0 || e?.name !== 'Missing') throw e;
-          unread = { first: this.segs.addr1[0].first, last: seg.last };
+          // On this page: none of it newer than the page.
+          unread = { first: this.segs.addr1[0].first, last: before ? Math.min(seg.last, before.block) : seg.last };
           indexFirst ??= segs[i - 1].first;
           break;
         }
@@ -1421,7 +1429,7 @@ export class Chain {
       const out = [];
       for (const seg of [...this.segs.addr1].reverse()) {
         try {
-          // What the node has now is what the reads go by from here on, too.
+          // What the node has now, for the reads too, unless they hold a head that covers more.
           const h = seg.last === null ? await this.#indexHead(seg, lc, head) : await probe(this.readers.Addr1, seg).head(seg.last).then((found) => {
             this.#keepIndex(seg, lc.epoch, found);
             return found;
@@ -1456,7 +1464,7 @@ export class Chain {
    * blocks or has blocks the index does not cover is `OutOfWindow`, and one that needs too many reads `OverBudget`: never a part
    * of the answer.
    */
-  async logs({ address, from, to }) {
+  async logs({ address, from, to }, waited = false) {
     const EMITTER = ROLE.EMITTER;
     const blocks = new Set();
     let before = { block: to + 1, slot: 0 };
@@ -1465,8 +1473,18 @@ export class Chain {
     for (let page = 0; ; page++) {
       const r = await this.addressEntries(address, { before, since: from, limit: 250 });
       const first = Math.max(r.indexFirst ?? r.blocksFirst, r.blocksFirst);
+      // `OutOfWindow` too: this node's logs start above it, but another try may find more.
+      if (r.unread && from <= r.unread.last) throw Object.assign(new Error(`the node did not return the address index of blocks up to ${r.unread.last}, and logs from ${from} on are asked for: try again, or another node`), { name: 'OutOfWindow', firstBlock: first });
       if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
       const gap = r.gaps.find((g) => g.first <= to && g.last >= from);
+      if (gap && !waited) {
+        // An older index is being asked how far it goes by now: its answer first, once.
+        const asked = this.segs.addr1.map((seg) => seg.index?.reading).filter(Boolean);
+        if (asked.length) {
+          await Promise.all(asked);
+          return this.logs({ address, from, to }, true);
+        }
+      }
       if (gap) throw Object.assign(new Error(`the address index does not cover blocks ${gap.first} to ${gap.last}, and logs from ${from} to ${to} are asked for`), { name: 'OutOfWindow', firstBlock: gap.last + 1 });
       // The index may be behind the verified blocks: what it lacks would be missing unsaid.
       if (page === 0 && !(to <= r.indexLast)) throw Object.assign(new Error(`logs are read up to block ${r.indexLast}, the newest the address index covers, and ${to} is after it`), { name: 'OutOfWindow' });
