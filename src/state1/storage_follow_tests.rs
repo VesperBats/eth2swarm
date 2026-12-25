@@ -1245,6 +1245,13 @@ fn a_follower_sends_the_final_block_a_backfill_may_have_begun_as_the_backfill_do
     hand_over_at("committed", S + 56, true);
 }
 
+/// The same at a block that ends a slice above the head levels, where such a stop is likeliest:
+/// the follower makes it on the merge's own thread.
+#[test]
+fn a_follower_sends_the_merge_a_backfill_may_have_begun_as_the_backfill_does() {
+    hand_over_at("committed-merge", 256, true);
+}
+
 fn hand_over_at(name: &str, n: u64, committed: bool) {
     let mut t = Setup::new(name);
     let dir = t.dir.join("work");
