@@ -562,8 +562,9 @@ storage slices went by the backfill's rules, and those; with its own two switche
 how every storage slice it has published was made. If its slices directory is lost, make the
 slices again in a new one, to the block its copy is at, with `state1-storage-backfill
 --switches-of <the follower's --work directory>` in place of the two switches: the same bytes
-under the same identifiers. A directory made by other switches is refused before a slice
-is sent. A follower that published storage by a build before this one, and whose directory
+under the same identifiers. A new directory made by other switches is refused before a slice
+is sent; one that another follower already published from is not told apart, so never give a
+follower another's. A follower that published storage by a build before this one, and whose directory
 is lost before it ran this one, counts as one without switches, as those builds had none.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10

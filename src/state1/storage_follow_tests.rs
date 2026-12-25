@@ -1075,7 +1075,7 @@ fn a_follower_of_an_older_build_goes_on() {
     let e = super::follow::handover(&o.state, &own, false).unwrap_err();
     assert!(format!("{e:#}").contains("another follower"), "{e:#}");
     t.backfill(&db, &mut side, f.copy.block.0);
-    let mut f = Follower::open(&dir, f.copy, Some(side), &mut t.out).unwrap();
+    let mut f = Follower::<MemCopy>::open(&dir, f.copy, Some(side), &mut t.out).unwrap();
     // Handed over, but no block finished there yet.
     let side = f.storage.as_mut().unwrap();
     side.hand_over(f.copy.block.0 + 1).unwrap();
