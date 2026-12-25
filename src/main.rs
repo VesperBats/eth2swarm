@@ -340,6 +340,11 @@ enum Command {
         /// Not on a directory a follower of an older build published storage from.
         #[arg(long)]
         cheapest_chunk_counts: bool,
+        /// Leave records out of the slices that the state before them holds, whatever changed
+        /// above them (docs/state1-versions.md, *Below the cut*); from which block on, and for
+        /// which directories, as with --cheapest-chunk-counts. `state1-follow` needs its own. Readers read both.
+        #[arg(long)]
+        reuse_held_nodes: bool,
     },
     /// Measure the storage tries of a copy of the follower's storage database for
     /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
@@ -565,6 +570,11 @@ enum Command {
         /// are final; see there, *Changing the search*.
         #[arg(long)]
         cheapest_chunk_counts: bool,
+        /// Leave records out of the slices that the state before them holds, whatever changed
+        /// above them (docs/state1-versions.md, *Below the cut*); from which block on, and for
+        /// which directories, as with --cheapest-chunk-counts. Readers read both.
+        #[arg(long)]
+        reuse_held_nodes: bool,
     },
     /// Read an account from a published state1 base, proved against the state root of the
     /// base block's header (from --rpc, verified against the hash the origin names).
@@ -1444,6 +1454,7 @@ async fn main() -> Result<()> {
             ahead,
             hours,
             cheapest_chunk_counts,
+            reuse_held_nodes,
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             let chain = 1;
@@ -1482,6 +1493,9 @@ async fn main() -> Result<()> {
             side.check_not_handed()?;
             if cheapest_chunk_counts {
                 side.take_cheapest_counts()?;
+            }
+            if reuse_held_nodes {
+                side.reuse_held_nodes()?;
             }
             let meta = addr::export::ExportMeta::for_dataset("state1", chain, key.address());
             let resume = std::fs::read_to_string(slices.join("export.len"))
@@ -1761,6 +1775,7 @@ async fn main() -> Result<()> {
             out,
             concurrency,
             cheapest_chunk_counts,
+            reuse_held_nodes,
         } => {
             // One follower per working copy: two would write its files from diverging states.
             // The lock lives to the end of this arm, the whole run.
@@ -1864,6 +1879,7 @@ async fn main() -> Result<()> {
             let switches = state1::follow_run::Switches {
                 pack_codes: pack_small_codes,
                 cheapest_counts: cheapest_chunk_counts,
+                reuse_held_nodes,
             };
             tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);

@@ -22,7 +22,7 @@ use anyhow::{Result, anyhow, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
-use ethswarm_verify::state1::slice::Search;
+use ethswarm_verify::state1::slice::{Reuse, Rules, Search};
 use ethswarm_verify::state1::sread::Code;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
@@ -360,6 +360,24 @@ impl Setup {
         }
     }
 
+    /// [`Self::grow`], with contract 7: slots that share their first two nibbles, and at
+    /// every other block one that shares neither, which splits the extension above them: the
+    /// rules differ in what they write below it.
+    fn grow_toggling(&mut self, to: u64) {
+        let of = |x| (0..).filter(move |p| hashed(*p)[0] == x);
+        let cluster: Slots = of(0x11).take(200).map(|p| (p, p + 1)).collect();
+        while self.chain.tip() < to {
+            let n = self.chain.tip() + 1;
+            let mut s = evolve(self.chain.state(n - 1), n - S);
+            let mut c = cluster.clone();
+            if n.is_multiple_of(2) {
+                c.insert(of(0x22).next().unwrap(), 1);
+            }
+            s.insert(7, c);
+            self.chain.push(s, "");
+        }
+    }
+
     /// One block that fills a contract with so many slots that its section of a slice takes
     /// other chunk counts by the two searches.
     fn burst(&mut self) {
@@ -571,6 +589,80 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
             "contract {i}"
         );
     }
+}
+
+/// Issue 228: the rule for unchanged subtrees is taken only when asked for, from the first
+/// block no earlier run can have sent, and then for good. The test's sink refuses a record sent
+/// twice with different bytes.
+#[test]
+fn held_nodes_are_reused_only_once_asked_for_and_never_in_a_slice_sent_before() {
+    let from = |t: &Setup| {
+        ["work/follow.json", "slices/slices.json"].map(|p| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(t.dir.join(p)).unwrap()).unwrap();
+            v.get("reuse_from").map(|n| n.as_u64().unwrap())
+        })
+    };
+    let run = |name: &str, switch: bool| {
+        let mut t = Setup::new(name);
+        let dir = t.dir.join("work");
+        let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+        t.grow_toggling(S + 80);
+        t.run(&mut f);
+        let tip = f.tip().0;
+        assert!(tip > f.copy.block.0 + 1, "a head that is sent again");
+        assert_eq!(from(&t), [None, None], "not asked for");
+        let mut want = [None, None];
+        for (to, ask) in [(86, switch), (92, false), (98, switch)] {
+            drop(f.storage);
+            f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
+            if ask {
+                f.reuse_held_nodes().unwrap();
+                want = [Some(tip + 2), None];
+            }
+            t.grow_toggling(S + to);
+            t.run(&mut f);
+            assert_eq!(from(&t), want, "later starts move nothing");
+            t.check(S + to);
+        }
+        t.out.0.len()
+    };
+    let (old, new) = (run("reuse-off", false), run("reuse-on", true));
+    assert!(new < old, "{new} records with the switch, {old} without");
+}
+
+/// The same for a backfill, whose stops are after a block's commit, before its slices.
+#[test]
+fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
+    let mut t = Setup::new("reuse-backfill");
+    t.grow_toggling(S + 150);
+    let other = store(&t.dir.join("backfill.redb"), &t.chain.base);
+    let mut side = t.side("backfill");
+    t.backfill_until(&other, &mut side, S + 150, S + 40);
+    assert_eq!(
+        side.rules(u64::MAX).reuse,
+        Reuse::SameParent,
+        "not asked for"
+    );
+    let merged = side.merged().0;
+    side.reuse_held_nodes().unwrap();
+    drop(side);
+    let mut side = t.side("backfill");
+    assert_eq!(side.rules(merged + 1).reuse, Reuse::SameParent);
+    assert_eq!(side.rules(merged + 2).reuse, Reuse::SamePath);
+    t.backfill(&other, &mut side, S + 150);
+    side.reuse_held_nodes().unwrap();
+    assert_eq!(
+        side.rules(merged + 1).reuse,
+        Reuse::SameParent,
+        "never moves"
+    );
+
+    // A follower takes over: the block the backfill may have cut goes by the backfill's rule.
+    let own = Rules::at(0, None, None);
+    side.hand_over(S + 151).unwrap();
+    assert_eq!(side.rules_of(S + 151, own).reuse, Reuse::SamePath);
+    assert_eq!(side.rules_of(S + 152, own).reuse, Reuse::SameParent);
 }
 
 fn small(codes: &[(B256, Vec<u8>)]) -> Codes {
@@ -812,9 +904,9 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
             side.take_cheapest_counts().unwrap();
             side.take_cheapest_counts().unwrap();
         }
-        assert_eq!(side.search(S + 1), Search::FirstFit);
+        assert_eq!(side.rules(S + 1).search, Search::FirstFit);
         let after = [Search::FirstFit, Search::Cheapest][cheapest as usize];
-        assert_eq!(side.search(S + 2), after);
+        assert_eq!(side.rules(S + 2).search, after);
         let kept = std::mem::take(&mut t.out);
         t.backfill(&db, &mut side, to);
         std::mem::replace(&mut t.out, kept).0
@@ -824,22 +916,22 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
     assert!(cheapest.len() < first_fit.len());
     // A follower that goes on from a backfill leaves the block it may have begun to its
     // search, whichever of the two takes the cheapest counts, and the later ones to its own.
-    let (first_fit, cheapest) = (Search::FirstFit, Search::Cheapest);
+    let (first_fit, cheapest) = (Rules::at(1, None, None), Rules::at(1, Some(0), None));
     for (name, own, begun) in [
         ("first", cheapest, first_fit),
         ("cheapest", first_fit, cheapest),
     ] {
         let mut side = t.side(name);
-        assert_eq!(side.search_of(to + 1, own), own, "not handed over yet");
+        assert_eq!(side.rules_of(to + 1, own), own, "not handed over yet");
         // Not at a block whose cover it does not hold, and nothing is noted then.
         assert!(side.hand_over(to - 1).is_err());
-        assert_eq!(side.search_of(to + 1, own), own);
+        assert_eq!(side.rules_of(to + 1, own), own);
         side.hand_over(to + 1).unwrap();
         drop(side);
         let mut side = t.side(name);
         side.hand_over(to + 1).unwrap();
-        assert_eq!(side.search_of(to + 1, own), begun);
-        assert_eq!(side.search_of(to + 2, own), own);
+        assert_eq!(side.rules_of(to + 1, own), begun);
+        assert_eq!(side.rules_of(to + 2, own), own);
     }
 }
 
@@ -856,7 +948,7 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
 }
 
 /// The same with the small codes packed from the first block on, by the backfill too, and a
-/// follower that takes the cheapest chunk counts besides.
+/// follower that takes the cheapest chunk counts and reuses held nodes besides.
 #[test]
 fn a_backfill_packs_small_codes_too() {
     take_over("takeover-packed", true);
@@ -915,8 +1007,9 @@ fn take_over(name: &str, pack: bool) {
     t.chain.tries = Some(Tries::with_slices(other).unwrap());
     let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
     if pack {
-        // Both format changes at once.
+        // All format changes at once.
         f.take_cheapest_counts().unwrap();
+        f.reuse_held_nodes().unwrap();
     }
     t.grow(S + 200, "");
     t.run(&mut f);

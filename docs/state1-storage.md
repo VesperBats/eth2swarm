@@ -311,7 +311,10 @@ bucket, one entry per contract that changed, sorted by account key:
   prefix), section `t` from 1 to `D` its hash groups (group key the parent's
   `4(t − 1)`-bit position). These follow the account sections' forms and rules, with slot
   entries for accounts and no crown, in kind-44 records (`part` 1) and kind-45 records below
-  the cut. `complete` is set in the slice of a re-cut: every bucket complete and every group
+  the cut, where a node that has a record from before the slice, at the same path, is not
+  written again, whatever changed above it, once the publisher is told so
+  (state1-versions.md, *Below the cut*). `complete` is set in the
+  slice of a re-cut: every bucket complete and every group
   of the trie, so no older slice or base record of it is needed. A bucket without a slot
   and a node that is not there have no group: absent from a complete contract means empty.
   A slice is complete when the contract's form or `b` differs between its two ends, whatever
@@ -530,8 +533,9 @@ of the database at the base block it replays storage block by block through ever
 follower has published (the changes from our own Erigon's traces, as the storage job reads
 them), writing section 7, the contracts' sections and the storage sidecars of every slice
 still in a cover, at the follower's own `m` choices. Resumable in steps of at most 8 hours,
-each record a function of the chain and, once the chunk counts are switched, of the
-directory's switch block (state1-versions.md, *Changing the search*). The follower writes kind-43 versions only from
+each record a function of the chain and, once the chunk counts or the reuse of held nodes
+are switched, of the directory's switch blocks (state1-versions.md, *Changing the search*).
+The follower writes kind-43 versions only from
 the first block after the backfill reaches it; the versions before stay kind 35, account
 reads only, since `version:<R>` is written once.
 
@@ -543,10 +547,11 @@ backfill to that `n` (it goes on from an earlier run, so the bulk is done while 
 runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
 stored (a version is sent only after everything it names), then start the follower with the
 backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
-`n` it had published keep their versions. `--cheapest-chunk-counts` (state1-versions.md,
-*Changing the search*) is given to each of the two commands that is to use it: the follower
-does not take it from the backfill. Only the block after the last one the backfill finished
-stays with the backfill's search, since it may have begun it. Once the follower has written
+`n` it had published keep their versions. `--cheapest-chunk-counts` and
+`--reuse-held-nodes` (state1-versions.md, *Changing the search*, *Changing the rule*) are
+given to each of the two commands that is to use them: the follower does not take them from
+the backfill. Only the block after the last one the backfill finished
+stays with the backfill's rules, since it may have begun it. Once the follower has written
 storage slices, a backfill refuses to go on in that directory; one a
 follower of an older build wrote from is not known, so none may be run there. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
@@ -645,14 +650,22 @@ on the text of PR 226 at 9edfaa7 and an explanation of it): a re-cut because a n
 cut is no branch keeps the highest candidate, one for a smaller size starts again at its own
 (*The shape of storage*).
 
+**Directed 2026-12-24** by the owner, in writing ("Do pr239 and pr237 in the same way: client
+reads both and then merge to the feature branch yourself", in the project's conversation,
+after "Make the code read both. deploy that and then start uploading in the new format" and
+"not immediately. when the funds are there to pay for the re-upload"): PR 237's rule for the
+records a slice leaves out goes in beside the one before it, and a publisher keeps the older
+one until the owner has it started with `--reuse-held-nodes` (state1-versions.md, *Below the
+cut*).
+
 **Asked for 2026-12-24 and 2026-12-25** by the owner, in writing, in the project's
 conversation (issue 229, PR 238): a client that reads both formats, the old one written until
 the owner has the switch made ("Make the code read both. deploy that and then start uploading
 in the new format", "not immediately"), and the PR merged into the feature branch ("merge
-them ON YOUR own to feature/state1-storage-versions"). **Open** until the PR into `main`: the
-owner's look at the exact text of *Small codes*, written down after those messages: kind 48,
-the tree and its identifiers, the limit of 255 bytes, no code record for a small code of a
-block from `codes_from` on, version kind 49 with that block, and the same tree in the next
+them ON YOUR own to feature/state1-storage-versions"). **Open, and the merge waits for it**:
+the owner's yes to the exact text of *Small codes*, written down after those messages: kind
+48, the tree and its identifiers, the limit of 255 bytes, no code record for a small code of
+a block from `codes_from` on, version kind 49 with that block, and the same tree in the next
 base. Nothing is written in this format before `--pack-small-codes` is used.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut

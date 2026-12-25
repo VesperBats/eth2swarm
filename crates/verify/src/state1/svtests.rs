@@ -5,19 +5,19 @@
 
 use super::super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::super::records::Cut;
-use super::super::slice::Search;
+use super::super::slice::{Reuse, Rules, Search};
 use super::super::sslice::{
     self, ContractDelta, EndState, Form, SMALL_BYTES, SliceOf, SlotDelta, contract_change,
     node_reference, section7,
 };
 use super::super::step::{Need, SlotRead, read_over};
 use super::super::storage::{
-    Companion, Contract, ContractChange, Place, SBody, Section7Body, Slot, StorageBucket,
-    StorageBucketEntry, StorageChunk, StorageNode, StoragePath, StorageSliceNodeBody,
-    StorageVersion, id, key_prefix, slot_entries_len, storage_bucket_group_bytes,
-    storage_chunk_record, top_depth,
+    Companion, Contract, ContractChange, KIND_STORAGE_NODE, KIND_STORAGE_SLICE_NODE, Place, SBody,
+    Section7Body, Slot, StorageBucket, StorageBucketEntry, StorageChunk, StorageNode, StoragePath,
+    StorageSliceNodeBody, StorageVersion, id, key_prefix, slot_entries_len,
+    storage_bucket_group_bytes, storage_chunk_record, top_depth,
 };
-use super::super::testkit::{keys_under, small_storage};
+use super::super::testkit::{self, keys_under, small_storage};
 use super::super::trie::streamed_root;
 use super::super::versions::{self, CoverEntry, Version};
 use super::super::vread::OpenVersion;
@@ -101,6 +101,7 @@ struct History {
     records: HashMap<B256, Vec<u8>>,
     /// Each built slice's section 7: its `m` and entries.
     slices: BTreeMap<(u8, u64), (u32, Vec<sslice::Entry>)>,
+    reuse: Reuse,
 }
 
 impl History {
@@ -110,6 +111,7 @@ impl History {
             states,
             records: HashMap::new(),
             slices: BTreeMap::new(),
+            reuse: Reuse::SamePath,
         };
         h.base();
         h
@@ -220,7 +222,10 @@ impl History {
             cut: self.cut,
             level,
             hash: &h,
-            search: Search::Cheapest,
+            rules: Rules {
+                search: Search::Cheapest,
+                reuse: self.reuse,
+            },
         };
         let out = RefCell::new(Vec::new());
         let mut sink = |id, rec| {
@@ -643,6 +648,143 @@ fn an_overfull_bucket_is_split_and_joined_again() {
     assert!(said.iter().any(|e| e.contains(what)), "{said:?}");
 }
 
+/// Issue 228, as `vtests` has it for accounts: one slot that comes and goes above a large
+/// subtree splits and joins the extension over it. The contract picks its slots, and with
+/// all of them below two nibbles its trie has no branch near the root, so it is cut at 0
+/// bits whatever its size.
+#[test]
+fn a_split_extension_does_not_rewrite_the_slots_below_it() {
+    let ground = keys_under(&B256::ZERO, 8, 800, 1);
+    let toggled = keys_under(&B256::repeat_byte(0x10), 8, 1, 2)[0];
+    let off: Slots = ground
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, U256::from(i + 1)))
+        .collect();
+    let on = with(off.clone(), |s| {
+        s.insert(toggled, U256::from(1u64));
+    });
+    let edit = |s: &Slots| {
+        with(s.clone(), |s| {
+            s.insert(ground[7], U256::from(77_777u64));
+        })
+    };
+    let states = [
+        off.clone(),
+        on.clone(),
+        off.clone(),
+        on.clone(),
+        edit(&on),
+        edit(&off),
+        off,
+    ];
+    let mut h = History::new(
+        Cut::Mainnet,
+        one(A, states.map(|s| (Form::Large(0), s)).to_vec()),
+    );
+    for (n, levels) in [
+        (1, &[0u8][..]),
+        (2, &[0, 0]),
+        (3, &[0, 1]),
+        (4, &[0, 0, 0, 0]),
+        (4, &[2]),
+        (5, &[0, 1, 1]),
+        (6, &[0, 0, 0, 0, 0, 0]),
+        (6, &[1, 2]),
+    ] {
+        let v = h.version(S + n, levels);
+        let slots = h.states[n as usize][&A].1.clone();
+        let acc = account(&slots);
+        for k in ground.iter().step_by(37).chain([&ground[7], &toggled]) {
+            let got = v
+                .slot_by_key(&A, &acc, k, &mut |id| h.fetch(id))
+                .unwrap_or_else(|e| panic!("block {n}, cover {levels:?}: {e:#}"));
+            assert_eq!(got, slots.get(k).copied().unwrap_or_default());
+        }
+    }
+    let base = h
+        .records
+        .values()
+        .filter(|r| r[4] == KIND_STORAGE_NODE)
+        .count();
+    assert!(base > 16, "{base} records below the root");
+    let counts: Vec<usize> = (1..=6).map(|n| nodes_in_slice(&mut h, n)).collect();
+    assert_eq!(counts, [2, 0, 2, 3, 0, 2], "of {base} in the base");
+    // The rule before wrote the subtree each time.
+    h.reuse = Reuse::SameParent;
+    let counts: Vec<usize> = (1..=6).map(|n| nodes_in_slice(&mut h, n)).collect();
+    assert_eq!(counts, [19, 17, 19, 3, 17, 2]);
+}
+
+/// Random changes to a split bucket of clustered keys, as `vtests` has it for accounts.
+#[test]
+fn a_bucket_of_clustered_slots_reads_at_every_cover() {
+    for seed in 0..4u64 {
+        let pool = testkit::clustered_keys(seed, 500);
+        let mut states: Vec<Slots> = vec![
+            pool[..420]
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, U256::from(i % 200 + 1)))
+                .collect(),
+        ];
+        for n in 0..4u64 {
+            let mut s = states.last().unwrap().clone();
+            for j in 0..1 + n % 3 {
+                let r = keccak256([seed, n, j].map(u64::to_be_bytes).concat());
+                let k = pool[u16::from_be_bytes([r[0], r[1]]) as usize % pool.len()];
+                if r[2] % 4 == 0 || s.remove(&k).is_none() {
+                    s.insert(k, U256::from(1000 + n));
+                }
+            }
+            states.push(s);
+        }
+        let mut h = History::new(
+            Cut::Mainnet,
+            one(
+                A,
+                states.iter().map(|s| (Form::Large(0), s.clone())).collect(),
+            ),
+        );
+        for (n, levels) in [
+            (1, &[0u8][..]),
+            (2, &[0, 0]),
+            (2, &[1]),
+            (3, &[0, 1]),
+            (4, &[0, 0, 0, 0]),
+            (4, &[1, 1]),
+            (4, &[2]),
+        ] {
+            let v = h.version(S + n, levels);
+            let slots = &h.states[n as usize][&A].1;
+            let acc = account(slots);
+            for (i, k) in pool.iter().enumerate() {
+                let changes = states.windows(2).any(|w| w[0].get(k) != w[1].get(k));
+                if i % 16 != 0 && !changes {
+                    continue;
+                }
+                let got = v
+                    .slot_by_key(&A, &acc, k, &mut |id| h.fetch(id))
+                    .unwrap_or_else(|e| {
+                        panic!("seed {seed}, block {n}, cover {levels:?}, {k}: {e:#}")
+                    });
+                assert_eq!(got, slots.get(k).copied().unwrap_or_default());
+            }
+        }
+    }
+}
+
+/// The records below the cut that block `S + n`'s own slice writes.
+fn nodes_in_slice(h: &mut History, n: u64) -> usize {
+    let before = std::mem::take(&mut h.records);
+    h.slices.remove(&(0, S + n));
+    h.slice(0, S + n);
+    let mine = std::mem::replace(&mut h.records, before);
+    mine.values()
+        .filter(|r| r[4] == KIND_STORAGE_SLICE_NODE)
+        .count()
+}
+
 #[test]
 fn a_recut_replaces_what_older_records_hold() {
     let s = slots(0, 900, 5);
@@ -836,7 +978,10 @@ fn section7_splits_like_a_companion() {
         cut: Cut::Mainnet,
         level: 0,
         hash: &h,
-        search: Search::Cheapest,
+        rules: Rules {
+            search: Search::Cheapest,
+            reuse: Reuse::SamePath,
+        },
     };
     let m = section7(
         of,
@@ -950,7 +1095,10 @@ fn a_wrong_chunk_count_is_a_joint_refusal() {
         cut: Cut::Mainnet,
         level: 0,
         hash: &hash(S + 1),
-        search: Search::Cheapest,
+        rules: Rules {
+            search: Search::Cheapest,
+            reuse: Reuse::SamePath,
+        },
     };
     let mut lies = HashMap::new();
     section7(
@@ -1074,7 +1222,10 @@ fn missed_recut(s: &Slots, end: Slots, b: u8) -> String {
         cut: Cut::Mainnet,
         level: 0,
         hash: &hash(S + 1),
-        search: Search::Cheapest,
+        rules: Rules {
+            search: Search::Cheapest,
+            reuse: Reuse::SamePath,
+        },
     };
     let state = State::from([(A, (Form::Large(b), end))]);
     format!(
@@ -1103,7 +1254,10 @@ fn section7_splits_a_list_longer_than_its_count() {
             cut,
             level: 0,
             hash: &h,
-            search: Search::Cheapest,
+            rules: Rules {
+                search: Search::Cheapest,
+                reuse: Reuse::SamePath,
+            },
         };
         let mut n = 0;
         section7(

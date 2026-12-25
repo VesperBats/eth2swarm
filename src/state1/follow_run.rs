@@ -121,6 +121,8 @@ pub struct Switches {
     pub pack_codes: bool,
     /// [`Follower::take_cheapest_counts`]
     pub cheapest_counts: bool,
+    /// [`Follower::reuse_held_nodes`]
+    pub reuse_held_nodes: bool,
 }
 
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
@@ -140,6 +142,9 @@ pub fn run(
     }
     if switches.cheapest_counts {
         f.take_cheapest_counts()?;
+    }
+    if switches.reuse_held_nodes {
+        f.reuse_held_nodes()?;
     }
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {
