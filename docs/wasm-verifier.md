@@ -69,8 +69,8 @@ moves to Myotis, except `ethswarm-format`, which stays here (app plan, *Owner de
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
 - `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
-- `crates/wasm/js/catalog.mjs`: finds and checks the newest catalog of a feed
-  ([catalog-feed.md](catalog-feed.md), *Reading it*).
+- `crates/wasm/js/catalog.mjs`: the newest catalog of a feed, checked, or the kept copy, and
+  which entry to read for what ([wasm-readers.md](wasm-readers.md), *The catalog*).
 
 ## Building and testing
 
