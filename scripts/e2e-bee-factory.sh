@@ -1077,7 +1077,7 @@ rm -rf "$SITE" "$SITE.got" "$SITE.hdr"
 echo "ok: site-publish's manifest read by Bee (index document, types, a nested path) and its feed resolved by Bee; a rerun writes no update"
 
 echo "== catalog: the feed that says where the datasets are, checked, published, read through $READ_BEE"
-# docs/catalog-feed.md, "The software": the address index from block 64 above (ended at block 383) listed.
+# docs/catalog-feed.md, "The software": the address index from block 64 above (ended at block 319) listed.
 CAT=$(mktemp -d)
 CAT_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 cat_list() { # <last block> <first block>
@@ -1090,11 +1090,11 @@ cat_publish() {
   ETH2SWARM_KEY=$CAT_KEY $BIN --bee "$UPLOAD_BEE" catalog publish "$CAT/list.json" --state "$CAT/state" \
     --batch "$PERM" --check-bee "$READ_BEE" --confirm-wait 120 "$@"
 }
-cat_list 383 0
+cat_list 319 0
 expect_fail "a catalog entry with another first block" cat_publish --first
-cat_list 447 64
-expect_fail "a catalog entry with a last block it does not have" cat_publish --first
 cat_list 383 64
+expect_fail "a catalog entry with a last block it does not have" cat_publish --first
+cat_list 319 64
 $BIN --bee "$UPLOAD_BEE" catalog build "$CAT/list.json" --check-bee "$READ_BEE" --out "$CAT/built.json" \
   || { echo "FAIL: catalog build"; exit 1; }
 grep -q '"paidUntil": "20' "$CAT/built.json" || { echo "FAIL: no paidUntil: $(cat "$CAT/built.json")"; exit 1; }
@@ -1116,7 +1116,7 @@ PY
 bzz_ok "$CAT_FEED/" "$CAT/update0.json"
 grep -qi '^content-type: application/json' "$SITE.hdr" || { echo "FAIL: the catalog's type: $(cat "$SITE.hdr")"; exit 1; }
 OUT=$($BIN --bee "$READ_BEE" catalog show "$CAT_OWNER") || { echo "FAIL: catalog show does not read"; exit 1; }
-grep -q '"last": 383' <<<"$OUT" || { echo "FAIL: catalog show"; exit 1; }
+grep -q '"last": 319' <<<"$OUT" || { echo "FAIL: catalog show"; exit 1; }
 # Another list is another update.
 sed -i 's/"ended"/"retiring"/' "$CAT/list.json"
 OUT=$(cat_publish) || { echo "FAIL: the second catalog update"; echo "$OUT"; exit 1; }
