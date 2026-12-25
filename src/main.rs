@@ -337,7 +337,7 @@ enum Command {
         /// (docs/state1-versions.md, *SliceRecord*), from the first block on that no earlier
         /// run can have sent a slice for. Recorded in the directory: later runs keep it, with
         /// or without the flag. Without it, the search before that one. Readers read both.
-        /// Not on a directory an older build published from; see there, *Changing the search*.
+        /// Not on a directory a follower of an older build published storage from.
         #[arg(long)]
         cheapest_chunk_counts: bool,
     },
@@ -556,7 +556,7 @@ enum Command {
         /// (docs/state1-versions.md, *SliceRecord*), from the first block on that no earlier
         /// run can have sent a slice for. Recorded in the directory: later runs keep it, with
         /// or without the flag. Without it, the search before that one. Readers read both.
-        /// Not on a directory an older build published from; see there, *Changing the search*.
+        /// After an older build, run once without it first; see there, *Changing the search*.
         #[arg(long)]
         cheapest_chunk_counts: bool,
     },

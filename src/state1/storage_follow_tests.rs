@@ -724,14 +724,15 @@ fn hand_over_at(name: &str, n: u64, committed: bool) {
     };
     let (_, _, first_fit) = run(&mut t, "first", false, n, n);
     let (_, _, begun) = run(&mut t, "cheapest", true, n, n);
+    let (db, mut side, records) = run(&mut t, "slices", true, at, n - 1);
+    // In the slices of block `n` itself, not only in those the backfill wrote before it.
     assert!(
         begun
             .iter()
-            .any(|(id, rec)| first_fit.get(id).is_some_and(|r| r != rec)),
+            .any(|(id, rec)| !records.contains_key(id)
+                && first_fit.get(id).is_some_and(|r| r != rec)),
         "the searches differ here"
     );
-
-    let (db, mut side, records) = run(&mut t, "slices", true, at, n - 1);
     for (id, rec) in records {
         t.out.put(id, rec).unwrap();
     }
