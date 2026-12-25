@@ -49,9 +49,9 @@ impl Dataset {
         }
     }
 
-    /// The record kinds `ethswarm-verify`'s readers read in the dataset. An entry that lists
-    /// another one needs a newer reader. A kind is added here once those readers read it,
-    /// not with its codec.
+    /// The record kinds this repository's readers read in the dataset: `ethswarm-verify`, the
+    /// wasm module and its JavaScript. An entry that lists another one needs a newer reader.
+    /// A kind is added here once one of them reads it, not with its codec.
     pub fn known_kinds(self) -> &'static [u64] {
         match self {
             // update, finality, optimistic, summaries, bootstrap; a postage publisher's
@@ -128,7 +128,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The kinds it lists that `ethswarm-verify`'s readers do not read.
+    /// The kinds it lists that this repository's readers do not read.
     pub fn unknown_kinds(&self) -> Vec<u64> {
         let known = self.dataset.known_kinds();
         let mut out = self.kinds.clone();
