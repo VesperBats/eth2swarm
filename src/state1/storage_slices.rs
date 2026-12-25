@@ -287,8 +287,9 @@ impl StorageSlices {
         if self.state.like == Some(past) {
             return Ok(());
         }
+        let new = self.state.notes_handed && self.state.merged == self.state.base;
         ensure!(
-            self.state.merged == self.state.base || self.state.like.is_some(),
+            new || self.state.like.is_some(),
             "{} was begun by other switches: start over in a new directory",
             self.dir.display()
         );

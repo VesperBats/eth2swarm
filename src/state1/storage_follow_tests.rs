@@ -1103,6 +1103,19 @@ fn an_older_builds_slices_directory_takes_no_switch() {
     drop(side);
     std::fs::write(&path, file).unwrap();
     t.side("slices").take_cheapest_counts().unwrap();
+    // At the base too: head slices may have been sent from there.
+    t.side("base").take_cheapest_counts().unwrap();
+    let path = t.dir.join("base/slices.json");
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, file.replace(",\"notes_handed\":true", "")).unwrap();
+    let mut side = t.side("base");
+    assert!(side.reuse_held_nodes().is_err());
+    let past = Past {
+        handed: 0,
+        backfill: Switches::default(),
+        own: Switches::default(),
+    };
+    assert!(side.make_like(past).is_err());
 }
 
 /// While the merge at block 256 (level 7) is held back, the head goes on: its blocks are

@@ -754,6 +754,40 @@ test('versions: a changed or missing small-code record fails the read of that co
   }
 });
 
+test('versions: a wrong code record is told, not the small codes missing before it', async () => {
+  const [, many] = meta.delegated;
+  const seen = [];
+  const { state, blocks, trusted } = await setup('mainnet', { seen });
+  const header = await blocks.header(many.block, trusted);
+  /** What a code read of `address` asks for beyond the account's records, as far as it is there. */
+  const asked = async (address) => {
+    await state.accountAt(address, header);
+    seen.length = 0;
+    await state.codeAt(address, header);
+    const all = new Set(seen);
+    seen.length = 0;
+    await state.accountAt(address, header);
+    return [...all].filter((a) => !seen.includes(a) && chunks.has(a));
+  };
+  const drop = await asked(many.address);
+  const own = (await asked(meta.vault.address)).filter((a) => !drop.includes(a));
+  state.close();
+  assert.ok(own.length > 0, 'the code record');
+  // One of them is the code record, which is fetched with the small codes given up.
+  let refused = 0;
+  for (const a of own) {
+    const s = await setup('mainnet', { drop, tamper: [a] });
+    try {
+      await s.state.codeAt(meta.vault.address, await s.blocks.header(many.block, s.trusted));
+    } catch (e) {
+      assert.ok(e instanceof VerifyError, String(e));
+      refused++;
+    }
+    s.state.close();
+  }
+  assert.ok(refused > 0);
+});
+
 test('versions: signed small-code records that do not fit together end the read, with over', async () => {
   const [, many] = meta.delegated;
   const { state, blocks, trusted } = await setup('mainnet', { owner: meta.forged.companion });

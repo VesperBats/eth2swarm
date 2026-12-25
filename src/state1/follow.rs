@@ -298,7 +298,7 @@ pub(super) fn handover(
         }
         // By what switches another follower went on there is not known.
         ensure!(
-            unnoted || !side.went_on(),
+            unnoted || !(side.went_on() || side.is_like()),
             "state1 follow: another follower has published from these storage slices, and this \
              one has published none"
         );
@@ -611,8 +611,8 @@ impl<C: WorkCopy> Follower<C> {
         if !side.is_handed() || self.state.handed.is_none() {
             side.check_cover(n)?;
             let handed = handover(&self.state, side, self.unnoted)?;
-            // There first: no backfill goes on after a stop between the two, and the same is
-            // noted here then.
+            // There first: no backfill goes on after a stop between the two, and what is noted
+            // here then says the same rules.
             side.hand_over(n)?;
             self.state.handed = Some(handed);
             write_state(&self.dir, &self.state)?;
