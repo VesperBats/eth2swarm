@@ -115,20 +115,31 @@ impl Out for SinkOut {
     }
 }
 
+/// The format changes a start asks for. Each is kept in the directories, for good.
+pub struct Switches {
+    /// [`Follower::pack_codes`]
+    pub pack_codes: bool,
+    /// [`Follower::take_cheapest_counts`]
+    pub cheapest_counts: bool,
+}
+
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new. With `pack_codes` it packs the small codes from here on ([`Follower::pack_codes`]).
+/// new, after the `switches` asked for.
 pub fn run(
     dir: &Path,
     copy: Disk,
     storage: Option<StorageSlices>,
-    pack_codes: bool,
     mut src: RpcSource,
     out: &mut SinkOut,
+    switches: Switches,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut f = Follower::open(dir, copy, storage, out)?;
-    if pack_codes {
+    if switches.pack_codes {
         f.pack_codes()?;
+    }
+    if switches.cheapest_counts {
+        f.take_cheapest_counts()?;
     }
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {

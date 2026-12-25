@@ -6,7 +6,7 @@
 use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::build::{Entry, bucket, ref_bytes};
 use super::records::{Crown, Cut, crown_nibbles};
-use super::slice::{self, BucketChange, Built, HashChange};
+use super::slice::{self, BucketChange, Built, HashChange, Search};
 use super::step::{Need, VersionRead};
 use super::testkit::{self, Synthetic, Upper, keys_under, upper};
 use super::versions::{self, CoverEntry, Version};
@@ -179,8 +179,16 @@ impl History {
                     }
                 }
             }
-            let built =
-                slice::build(CHAIN, self.cut, level, &block_hash(last), &changes, &hashes).unwrap();
+            let built = slice::build(
+                CHAIN,
+                self.cut,
+                level,
+                &block_hash(last),
+                Search::Cheapest,
+                &changes,
+                &hashes,
+            )
+            .unwrap();
             for (id, rec) in &built.records {
                 assert!(rec.len() <= 4096);
                 // Slices of one range from one start are the same bytes, whoever built them.

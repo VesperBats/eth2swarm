@@ -20,7 +20,7 @@
 //!   its sections, by the account sections' rules.
 
 use super::records::{Cut, MAX_RECORD};
-use super::slice::choose_m_in;
+use super::slice::{Search, choose_m_in};
 use super::sproof::slot_leaf;
 use super::storage::{
     ChildChange, ChunkOf, ContractChange, MAX_INLINE_CHANGES, Place, STORAGE_CHUNK_ROOM,
@@ -91,6 +91,8 @@ pub struct SliceOf<'a> {
     pub level: u8,
     /// The slice's last block's hash.
     pub hash: &'a B256,
+    /// How its sections' chunk counts are searched.
+    pub search: Search,
 }
 
 fn leaves(slots: &[Slot]) -> Vec<(B256, Vec<u8>)> {
@@ -451,11 +453,12 @@ fn incremental(
 fn pack(
     groups: Vec<(u32, Vec<u8>)>,
     bits: u32,
+    search: Search,
     of: impl Fn(u32, u32) -> ChunkOf,
     sink: &mut dyn FnMut(u32, u32, Vec<u8>) -> Result<()>,
 ) -> Result<u32> {
     let sizes: Vec<(u32, usize)> = groups.iter().map(|(g, b)| (*g, b.len())).collect();
-    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM);
+    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM, search);
     let mut groups = groups.into_iter().peekable();
     for i in 0..m {
         let mut mine = Vec::new();
@@ -563,7 +566,11 @@ pub fn contract_change(
         }
     }
     let SliceOf {
-        chain, level, hash, ..
+        chain,
+        level,
+        hash,
+        search,
+        ..
     } = of;
     let mut m = Vec::with_capacity(sections.hashes.len() + 1);
     let bits = contract_group_bits(b, 0)?;
@@ -578,6 +585,7 @@ pub fn contract_change(
     let m0 = pack(
         groups,
         bits,
+        search,
         |i, m| ChunkOf::Contract { b, t: 0, i, m },
         &mut |i, p, rec| {
             sink(
@@ -605,6 +613,7 @@ pub fn contract_change(
         m.push(pack(
             groups,
             contract_group_bits(b, t)?,
+            search,
             |i, m| ChunkOf::Contract { b, t, i, m },
             &mut |i, p, rec| {
                 sink(
@@ -643,6 +652,7 @@ pub fn section7(of: SliceOf, entries: &mut Entries, sink: &mut Sink) -> Result<u
         cut,
         level,
         hash,
+        search,
     } = of;
     let bits = section7_bits(cut);
     let mut sizes: Vec<(u32, usize)> = Vec::new();
@@ -650,7 +660,7 @@ pub fn section7(of: SliceOf, entries: &mut Entries, sink: &mut Sink) -> Result<u
         sizes.push((prefix, group(cut, prefix, list)?.0.len()));
         Ok(())
     })?;
-    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM);
+    let m = choose_m_in(&sizes, bits, STORAGE_CHUNK_ROOM, search);
     let mut at = 0u32;
     let mut seen = 0usize;
     let mut chunk: Vec<Vec<u8>> = Vec::new();

@@ -20,6 +20,7 @@ use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use ethswarm_verify::state1::codes::section8;
 use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::slice::Search;
 use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
 use ethswarm_verify::state1::storage::{
     Place, Section7Body, decode_section7_below, key_prefix, section7_below_record,
@@ -45,8 +46,8 @@ pub struct Built {
     pub m7: u32,
 }
 
-/// A field this build does not know is refused, here and in [`Built`]: it changes what the
-/// slices hold.
+/// `slices.json`. A field this build does not know is refused, here and in [`Built`]: it may
+/// name a switch the slices sent from here went by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
@@ -62,6 +63,15 @@ struct State {
     /// none before the switch, when every code gets a code record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codes_from: Option<u64>,
+    /// In a backfill, the first block whose slices take their chunk counts by
+    /// [`Search::Cheapest`] ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
+    /// own, but for the blocks up to `handed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cheapest_from: Option<u64>,
+    /// The last block whose slices a backfill may have begun, once a follower wrote slices
+    /// from here ([`StorageSlices::hand_over`]). No backfill goes on after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handed: Option<u64>,
 }
 
 pub struct StorageSlices {
@@ -104,6 +114,8 @@ impl StorageSlices {
                 hash: None,
                 slices: vec![],
                 codes_from: None,
+                cheapest_from: None,
+                handed: None,
             },
             Err(e) => return Err(e.into()),
         };
@@ -157,6 +169,62 @@ impl StorageSlices {
     /// The codes a diff file gets: none at all before the switch.
     fn packed<'a>(&self, codes: CodeStream<'a>) -> Option<CodeStream<'a>> {
         self.state.codes_from.map(|_| codes)
+    }
+
+    /// Takes the chunk counts of a backfill's slices by [`Search::Cheapest`] from the block
+    /// after the next: a stop may have cut the next one's. On a directory that has the block
+    /// already it changes nothing.
+    pub fn take_cheapest_counts(&mut self) -> Result<()> {
+        if self.state.cheapest_from.is_none() {
+            self.state.cheapest_from = Some(self.state.merged + 2);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Called before a follower writes the slices of block `n` from here. The first time, the
+    /// block after the last whose slices are all stored may have been begun by a backfill, so
+    /// its slices stay with the backfill's search ([`Self::search_of`]). Refused, with nothing
+    /// noted, if the cover of `n` names a slice that is not here.
+    pub fn hand_over(&mut self, n: u64) -> Result<()> {
+        if self.state.handed.is_none() {
+            if let Some((level, last)) = self.missing(n) {
+                anyhow::bail!(
+                    "state1 follow: the slice of level {level} that ends at block {last} has no \
+                     storage: the backfill that reached block {} was run to a block after {n}",
+                    self.state.merged
+                );
+            }
+            self.state.handed = Some(self.state.merged + 1);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a backfill once a follower wrote slices from here: it may have sent some of
+    /// the blocks above by its own search, which a backfill does not know.
+    pub fn check_not_handed(&self) -> Result<()> {
+        ensure!(
+            self.state.handed.is_none(),
+            "a state1-follow may have published from {}: a backfill cannot go on there",
+            self.dir.display()
+        );
+        Ok(())
+    }
+
+    /// How a follower that would search by `own` searches the chunk counts of a slice that
+    /// ends at block `last`.
+    pub fn search_of(&self, last: u64, own: Search) -> Search {
+        match self.state.handed {
+            Some(handed) if last <= handed => self.search(last),
+            _ => own,
+        }
+    }
+
+    /// How a backfill searches the chunk counts of a slice that ends at block `last`; a
+    /// follower does too up to `handed` ([`Self::search_of`]).
+    pub fn search(&self, last: u64) -> Search {
+        Search::at(last, self.state.cheapest_from)
     }
 
     fn save(&self) -> Result<()> {
@@ -224,6 +292,7 @@ impl StorageSlices {
         level: u8,
         last: u64,
         hash: &B256,
+        search: Search,
         head: &[(u64, &Kept)],
         end: &dyn EndState,
         sink: &mut Sink,
@@ -243,7 +312,7 @@ impl StorageSlices {
         let diff = sd::union(range.iter().map(|(_, d)| &d.storage));
         let codes = sd::union_codes(range.iter().map(|(_, d)| &d.codes));
         let (diffs, codes) = (sd::stream(&diff), sd::code_stream(&codes));
-        self.build(cut, (level, last), hash, diffs, codes, end, sink)
+        self.build(cut, (level, last), hash, search, diffs, codes, end, sink)
     }
 
     /// Writes one slice's section 8 (once the small codes are packed), contract sections and
@@ -255,6 +324,7 @@ impl StorageSlices {
         cut: Cut,
         (level, last): (u8, u64),
         hash: &B256,
+        search: Search,
         diffs: Stream,
         codes: CodeStream,
         end: &dyn EndState,
@@ -265,6 +335,7 @@ impl StorageSlices {
             cut,
             level,
             hash,
+            search,
         };
         if self.state.codes_from.is_some_and(|n| n <= last) {
             section8(self.state.chain, level, hash, codes, sink)?;
@@ -302,6 +373,7 @@ impl StorageSlices {
         cut: Cut,
         n: u64,
         hash: B256,
+        search: Search,
         lower: Option<u32>,
         emit: impl Fn(u8) -> bool,
         end: &dyn EndState,
@@ -347,7 +419,7 @@ impl StorageSlices {
                 match lower {
                     Some(m) => Some(m),
                     None if emit(level) => {
-                        Some(self.slice(cut, level, n, &hash, &[], end, sink)?)
+                        Some(self.slice(cut, level, n, &hash, search, &[], end, sink)?)
                     }
                     None => None,
                 }
@@ -357,6 +429,7 @@ impl StorageSlices {
                     cut,
                     (level, n),
                     &hash,
+                    search,
                     all.contracts(),
                     all.codes(),
                     end,
