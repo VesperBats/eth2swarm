@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, btree_map};
 use std::time::{Duration, Instant};
 
 use alloy::primitives::B256;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub use ethswarm_verify::addr::tip::*;
@@ -34,6 +34,11 @@ const BACKFILL: usize = 2;
 
 /// How long the node is not asked again after a read failed.
 const QUIET: Duration = Duration::from_secs(60);
+
+/// The same after a block's time for reads was used up, or the node did not have a block: less
+/// than a slot, so that at the head every block goes on with the reads, and a step that
+/// publishes many blocks does not wait for each.
+const PAUSE: Duration = Duration::from_secs(8);
 
 /// Keeps of `all` (one block's appearances) what the tip index holds.
 pub fn tip_appearances(all: Vec<Appearance>) -> Vec<Appearance> {
@@ -199,7 +204,7 @@ enum Stop {
     Put(anyhow::Error),
     /// This block gets no anchor (yet).
     Skip(anyhow::Error),
-    /// The same, for a block that is not to be had now: nothing went wrong, or it was said.
+    /// The same, while the node is left alone: the reason was logged then.
     Wait,
 }
 
@@ -345,7 +350,12 @@ impl Published {
                     self.open = Some((first, last));
                     match io.read(n, h).await {
                         Ok(Some(b)) => e.insert(b),
-                        Ok(None) => return Err(Stop::Wait),
+                        Ok(None) => {
+                            self.quiet = Some(Instant::now() + PAUSE);
+                            return Err(Stop::Skip(anyhow::anyhow!(
+                                "block {n} {h} below it is not read yet"
+                            )));
+                        }
                         Err(why) => {
                             self.quiet = Some(Instant::now() + QUIET);
                             return Err(Stop::Skip(why));
@@ -357,7 +367,6 @@ impl Published {
             hashes.push(h);
             h = parent;
         }
-        self.open = None;
         let all = hashes.iter().flat_map(|h| &self.read[h].appearances);
         let built = build(chain_id, level, last, &hash, all).map_err(Stop::Skip)?;
         io.put(built.objects).await.map_err(Stop::Put)?;
@@ -366,6 +375,9 @@ impl Published {
             below: h,
             buckets: built.buckets,
         };
+        if self.open == Some((first, last)) {
+            self.open = None;
+        }
         if level == BLOCK_LEVEL {
             self.blocks.insert(hash, done);
         } else {
@@ -513,12 +525,34 @@ mod tests {
         // four groups are there, far below what is kept of the head.
         for n in 1000..1060 {
             *io.0.lock().unwrap() = 3;
+            p.quiet = None;
             let (hash, b) = numbered(n);
             assert!(!p.block(&io, 1, hash, b).await.unwrap());
         }
         // The groups that end at 1007 to 1055, and 60 x 3 blocks below in groups of 8.
         assert_eq!(p.groups.len(), 7 + 60 * 3 / 8);
-        assert!(p.quiet.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_group_read_in_part_outlives_the_pause() {
+        let io = Slow(std::sync::Mutex::new(6));
+        let mut p = Published::default();
+        let (hash, b) = numbered(1007);
+        // The group that ends at the head, whose other seven blocks are read: six of them.
+        assert!(!p.block(&io, 1, hash, b).await.unwrap());
+        let kept = |p: &Published| (1001..=1006).all(|n| p.read.contains_key(&numbered(n).0));
+        for n in 1008..1100 {
+            let (hash, b) = numbered(n);
+            p.quiet = Some(Instant::now() + QUIET);
+            assert!(!p.block(&io, 1, hash, b).await.unwrap());
+            if n < 1015 {
+                assert!(kept(&p));
+            }
+        }
+        assert!(
+            kept(&p),
+            "far below the head, and other pieces published since"
+        );
     }
 
     /// A node that answers no block.

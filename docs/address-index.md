@@ -956,7 +956,8 @@ it. So:
 
 - **everything an anchor names exists;**
 - for blocks below the head the publisher waits at most five seconds per block it publishes,
-  asks once for each, and after a failure not again for a minute;
+  goes on with a later block where it stopped, and after a failure leaves its node alone for a
+  minute;
 - an anchor may be missing: where the publisher starts, or could not read or build a piece.
   That never holds the head back. Only a put that Bee refuses does, as for a tip record: the
   block is published again, unchanged.

@@ -285,15 +285,14 @@ struct TipIo<'a, B, O> {
 impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
     async fn read(&self, number: u64, hash: B256) -> Result<Option<Indexed>> {
         let left = *self.left.lock().unwrap();
+        // Not a read that would be cut off for what those before it took.
+        if left < READ_TIME / 2 {
+            return Ok(None);
+        }
         let started = Instant::now();
         let b = tokio::time::timeout(left, self.blocks.indexed(number, hash)).await;
         *self.left.lock().unwrap() = left.saturating_sub(started.elapsed());
-        match b {
-            Ok(b) => b,
-            // The reads before it used most of the time: the next block goes on.
-            Err(_) if left < READ_TIME => Ok(None),
-            Err(_) => anyhow::bail!("block {number}: no answer within {READ_TIME:?}"),
-        }
+        b.with_context(|| format!("block {number}: no answer within {left:?}"))?
     }
 
     async fn put(&self, objects: Vec<Object>) -> Result<()> {
