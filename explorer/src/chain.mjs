@@ -906,14 +906,18 @@ export class Chain {
   }
 
   // Before a read that a gap would fail (`logs`): waits for how far the older address indexes
-  // go by now, but only those whose blocks not covered yet are among `from` to `to`.
+  // go by now, but only those whose blocks not covered yet are among `from` to `to`, and none
+  // for a range that starts before addr1. An epoch that turns after this can still refuse
+  // blocks covered since: the next try has them.
   async #askIndexes(from, to) {
-    await this.#use(({ lc, head }) => Promise.all(this.segs.addr1
-      .filter((seg) => seg.last !== null && seg.index && seg.index.head.lastBlock < Math.min(seg.last, to) && seg.last >= from)
-      .map(async (seg) => {
-        await this.#indexHead(seg, lc, head);
-        await seg.index?.reading;
-      })));
+    if (from < (this.segs.addr1[0]?.first ?? 0)) return;
+    const partly = () => this.segs.addr1.filter((seg) => seg.last !== null && seg.index && seg.index.head.lastBlock < Math.min(seg.last, to) && seg.last >= from);
+    if (!partly().length) return;
+    // Picked again once the head is there: the node may have changed meanwhile.
+    await this.#use(({ lc, head }) => Promise.all(partly().map(async (seg) => {
+      await this.#indexHead(seg, lc, head);
+      await seg.index?.reading;
+    })));
   }
 
   // Keeps an older segment's index head, unless one that covers more was kept meanwhile.

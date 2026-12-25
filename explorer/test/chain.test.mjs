@@ -909,7 +909,7 @@ test('segments: a partly covered older index is read again beside the reads, not
   assert.equal(asked, 2, 'whole: not asked any more');
 });
 
-test('segments: logs see an older index that grew while their page was read, and refuse a hole at once', async () => {
+test('segments: logs see an older index that has grown since, and refuse at once what no answer about it changes', async () => {
   const r = segmentReaders([]);
   let covered = 75;
   let answer = null;
@@ -945,12 +945,30 @@ test('segments: logs see an older index that grew while their page was read, and
   await new Promise((ok) => setTimeout(ok, 0));
   covered = 88;
   assert.deepEqual(await waiting, []);
+  // And while the light client is asked, before the older index is: the old node's is left out.
+  covered = 75;
+  const left = make(88);
+  await left.addressEntries(addr(7), { limit: 10 });
+  const { refresh: now } = lc;
+  let ready;
+  const gate = new Promise((ok) => { ready = ok; });
+  lc.refresh = async (...a) => { await gate; return now(...a); };
+  epoch = 82;
+  const early = left.logs({ address: addr(7), from: 60, to: 95 });
+  await new Promise((ok) => setTimeout(ok, 0));
+  const [old] = left.segs.addr1;
+  old.reader.head = () => new Promise(() => {}); // the old node does not answer
+  left.setSource({});
+  covered = 88;
+  ready();
+  assert.deepEqual(await early, []);
   // Blocks 81 to 88 are in no segment: no answer about the older one changes that.
   covered = 75;
   const hole = make(80);
   await hole.addressEntries(addr(7), { limit: 10 });
   [epoch, answer] = [90, new Promise(() => {})];
   await assert.rejects(hole.logs({ address: addr(7), from: 85, to: 100 }), { name: 'OutOfWindow' });
+  await assert.rejects(hole.logs({ address: addr(7), from: 0, to: 100 }), { name: 'OutOfWindow' }, 'from before the history');
 });
 
 test('segments: logs over two older indexes that both grew', async () => {
