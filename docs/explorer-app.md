@@ -309,7 +309,8 @@ then daily, and when a page's records are missing, at most once an hour. If it n
 owners, the readers start over on them (the light client only if lc1's owner changed, from
 the anchor in use) and the page is drawn again. A dataset the catalog has no readable entry for, or
 a `live` one that needs a newer release and no `retiring` one to stand in, keeps its shipped
-owner. Of blocks1, only `ended` entries make older segments: they are read from the end
+owner. lc1's entry is the one
+that reaches back to the release's anchor, whichever checkpoint is in use. Of blocks1, only `ended` entries make older segments: they are read from the end
 record, which the others lack. The settings say which update is in use,
 why the last read failed, and which datasets need a newer release.
 

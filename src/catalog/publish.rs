@@ -286,11 +286,11 @@ impl Publisher {
                 .count();
             ensure!(
                 elsewhere == 0,
-                "{elsewhere} earlier updates are not wholly on batch {}: run `catalog \
-                 restamp --state {} --batch {}` first",
+                "{elsewhere} earlier updates are not wholly on batch {}. If the feed has moved \
+                 to another, pass that one; if it is to move to this one, run `catalog restamp \
+                 --state {}` with it first",
                 alloy::hex::encode(self.batch),
-                dir.display(),
-                alloy::hex::encode(self.batch)
+                dir.display()
             );
             if !newest.confirmed {
                 info!("update {} is unfinished: put again", newest.index);

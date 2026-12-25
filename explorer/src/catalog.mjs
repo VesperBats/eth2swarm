@@ -14,25 +14,27 @@ export const HOURLY_S = 3600;
 // furthest, past every ended one, while its batch lasts. Without one the dataset has no entry:
 // its ended ones alone would show an ended dataset where the shipped owner may still be read.
 // blocks1 without any live entry the same, unless its ended ones reach furthest.
-function readable(catalog, chain, now, period) {
+function readable(catalog, { chain, anchor }, now) {
   const today = new Date(now * 1000).toISOString().slice(0, 10); // as `paidUntil`
   const end = (e) => e.last ?? Infinity;
   const datasets = [...new Set(catalog.datasets.map((e) => e.dataset))].flatMap((d) => {
     const list = entriesOf(catalog, chain, d);
     const unread = catalog.datasets.some((e) => e.chain === chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length);
-    if (list.some((e) => e.status === 'live') || (!unread && d !== 'blocks1')) return list;
-    const ended = list.filter((e) => e.status === 'ended');
     const paid = (e) => (e.paidUntil ?? today) >= today;
-    const past = list.filter((e) => e.status === 'retiring' && ended.every((o) => end(o) <= end(e)));
+    // A retiring entry whose batch has run out takes no block from another.
+    const lasting = list.filter((e) => e.status !== 'retiring' || paid(e));
+    if (list.some((e) => e.status === 'live') || (!unread && d !== 'blocks1')) return lasting;
+    const ended = list.filter((e) => e.status === 'ended');
+    const past = list.filter((e) => e.status === 'retiring' && ended.every((o) => end(o) < end(e) || (unread && end(o) === end(e))));
     const old = past
-      .filter((e) => paid(e) && (d !== 'lc1' || e.firstPeriod <= period))
+      .filter((e) => paid(e) && (d !== 'lc1' || e.firstPeriod <= anchor.period))
       .reduce((a, e) => (a && (end(a) - end(e) || (a.base ?? 0) - (e.base ?? 0)) >= 0 ? a : e), null);
-    if (!old) return unread || past.length ? [] : list;
+    if (!old) return unread || past.length ? [] : lasting;
     if (d === 'tx1' || d === 'addr1') {
       // Where both hold a block, the ended one.
-      return [...ended, old, ...list.filter((e) => e !== old && e.status === 'retiring' && paid(e))];
+      return [...ended, old, ...lasting.filter((e) => e !== old && e.status === 'retiring')];
     }
-    return [{ ...old, status: 'live' }, ...list.filter((e) => e !== old)];
+    return [{ ...old, status: 'live' }, ...lasting.filter((e) => e !== old)];
   });
   return { ...catalog, datasets };
 }
@@ -66,12 +68,11 @@ function segmentsOf(dataset, entries) {
  * dataset the catalog has no readable entry for keeps the shipped one: the catalog may be
  * older than the release, or need a newer one. So does one whose live entry is not readable,
  * unless a readable retiring one still stands in for it. No catalog: `shipped` itself.
- * `period`: of the light client's anchor, which lc1 must reach back to.
  */
-export function withCatalog(shipped, catalog, now = Date.now() / 1000, period = shipped.anchor.period) {
+export function withCatalog(shipped, catalog, now = Date.now() / 1000) {
   if (!catalog) return shipped;
   const { chain } = shipped;
-  const usable = readable(catalog, chain, now, period);
+  const usable = readable(catalog, shipped, now);
   const entries = (d) => entriesOf(usable, chain, d);
   const owners = { ...shipped.owners };
   const segments = { ...shipped.segments };
@@ -82,7 +83,9 @@ export function withCatalog(shipped, catalog, now = Date.now() / 1000, period = 
     segments[d] = list;
     owners[d] = list.at(-1).owner;
   }
-  const lc1 = lc1Entry(usable, chain, period);
+  // By the release's anchor, also with another in use: the settings look for checkpoints
+  // under one lc1 owner (docs/explorer-app.md, *The catalog*).
+  const lc1 = lc1Entry(usable, chain, shipped.anchor.period);
   if (lc1) owners.lc1 = lc1.owner;
   const head = headEntry(usable, chain);
   if (head) owners.head = head.owner;

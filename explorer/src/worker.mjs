@@ -283,7 +283,7 @@ function catalogSoon(missing = false) {
     .then((c) => {
       // A read that found nothing leaves what is in use.
       feed.last = c.catalog ? c : { ...(feed.last ?? c), error: c.error };
-      const config = withCatalog(state.shipped, feed.last.catalog, now, state.anchor.anchor.period);
+      const config = withCatalog(state.shipped, feed.last.catalog);
       const changed = differs(state.config, config);
       if (changed) {
         const lc1 = state.config.owners.lc1;
@@ -353,14 +353,7 @@ const ops = {
    */
   setAnchor({ anchor, remember = false }) {
     ready();
-    const next = anchor ?? state.config.anchor;
-    // The lc1 owner that reaches back to it, where the catalog names several.
-    const { lc1 } = withCatalog(state.shipped, feed.last?.catalog, Date.now() / 1000, next.period).owners;
-    if (lc1 !== state.config.owners.lc1) {
-      state.config = { ...state.config, owners: { ...state.config.owners, lc1 } };
-      setNode(state.node); // the cache keeps its records
-    }
-    newTrust(next, Boolean(anchor) && !remember);
+    newTrust(anchor ?? state.config.anchor, Boolean(anchor) && !remember);
     return true;
   },
 
