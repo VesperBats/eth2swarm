@@ -5,8 +5,8 @@
 //!
 //! Both start from an account the caller has proven at the base's block
 //! ([`Base::account`]): a slot is proven against its `storageRoot`, code against its
-//! `codeHash`. Only the base is read (kinds 38 to 42): the follower writes no storage yet,
-//! so there are no storage slices, and a slot is the value at the base's block.
+//! `codeHash`. Only the base is read (kinds 38 to 42), so a slot is the value at the base's
+//! block; [`super::svread`] reads one at a version.
 //!
 //! - **A slot**: the companion of the account's bucket (split companions followed down the
 //!   account key) lists the contract. A small contract's slots are all there, and rebuild
@@ -113,7 +113,7 @@ pub fn check_code_chunks(
 
 /// The reference a storage-trie node at depth 1 to 7 is held by: its hash. Such a node is
 /// never shorter than 32 bytes (a leaf's path alone takes 29), so a shorter one is refused.
-fn hashed(rlp: Option<&[u8]>) -> Result<B256> {
+pub(super) fn hashed(rlp: Option<&[u8]>) -> Result<B256> {
     match rlp {
         None => Ok(B256::ZERO),
         Some(rlp) => {
@@ -127,7 +127,7 @@ fn hashed(rlp: Option<&[u8]>) -> Result<B256> {
     }
 }
 
-fn leaves(slots: &[Slot]) -> Result<Vec<(B256, Vec<u8>)>> {
+pub(super) fn leaves(slots: &[Slot]) -> Result<Vec<(B256, Vec<u8>)>> {
     slots
         .iter()
         .map(|(k, v)| {
@@ -138,10 +138,173 @@ fn leaves(slots: &[Slot]) -> Result<Vec<(B256, Vec<u8>)>> {
         .collect()
 }
 
-fn lookup(slots: &[Slot], key: &B256) -> U256 {
+pub(super) fn lookup(slots: &[Slot], key: &B256) -> U256 {
     slots
         .binary_search_by(|(k, _)| k.cmp(key))
         .map_or(U256::ZERO, |i| slots[i].1)
+}
+
+/// The entry of the contract `key` in the companions of the base at block `s`: `None` when
+/// none lists it.
+pub(super) fn companion_entry(
+    chain: u64,
+    s: u64,
+    cut: Cut,
+    key: &B256,
+    fetch: &mut Fetch,
+) -> Result<Option<Contract>> {
+    let k = nibbles(key);
+    let prefix = match cut {
+        Cut::Mainnet => key_prefix(key, 23)?,
+        Cut::Flat => 0,
+    };
+    let mut companion = Companion::decode(
+        &fetch(id::companion(chain, s, prefix))?,
+        Place::Bucket { cut, prefix },
+    )?;
+    let mut at = Below::bucket(cut);
+    loop {
+        let mask = match companion {
+            Companion::List(contracts) => {
+                return Ok(contracts
+                    .binary_search_by(|(a, _)| a.cmp(key))
+                    .ok()
+                    .and_then(|i| contracts.into_iter().nth(i))
+                    .map(|(_, c)| c));
+            }
+            Companion::Split(mask) => mask,
+        };
+        let Some(depth) = at.next(&k, mask) else {
+            return Ok(None);
+        };
+        let path = &k[..depth];
+        companion = Companion::decode(
+            &fetch(id::companion_at(chain, s, prefix, path)?)?,
+            Place::Below { cut, prefix, path },
+        )?;
+    }
+}
+
+/// The way down the account key below a split companion or section-7 group. The children of
+/// the bucket's own record are its two 6-nibble paths in the mainnet cut (mask bits 0 and 1
+/// for sixth nibbles 2t and 2t + 1), the 16 first nibbles in the flat cut; below them, the
+/// next nibble. `Place` checks each mask.
+pub(super) struct Below {
+    cut: Cut,
+    /// The depth of the next child.
+    depth: usize,
+    at_bucket: bool,
+}
+
+impl Below {
+    pub(super) fn bucket(cut: Cut) -> Self {
+        Self {
+            cut,
+            depth: match cut {
+                Cut::Mainnet => 6,
+                Cut::Flat => 1,
+            },
+            at_bucket: true,
+        }
+    }
+
+    /// The depth of the child on the key's way, if the split's mask names it.
+    pub(super) fn next(&mut self, k: &[u8; 64], mask: u16) -> Option<usize> {
+        let depth = self.depth;
+        let child = if self.at_bucket && self.cut == Cut::Mainnet {
+            k[5] & 1
+        } else {
+            k[depth - 1]
+        };
+        self.depth += 1;
+        self.at_bucket = false;
+        (mask & (1 << child) != 0).then_some(depth)
+    }
+}
+
+/// The references of a storage bucket's `n` top nodes at depth `d`, the first at nibble
+/// `first` of its parent.
+pub(super) fn top_refs(body: &SBody, d: usize, first: usize, n: usize) -> Result<Vec<B256>> {
+    let mut tops = vec![B256::ZERO; n];
+    match body {
+        SBody::Slots(slots) => {
+            let entries = leaves(slots)?;
+            let mut start = 0;
+            for (i, top) in tops.iter_mut().enumerate() {
+                let nib = (first + i) as u8;
+                let end = start
+                    + entries[start..]
+                        .iter()
+                        .take_while(|(key, _)| nibbles(key)[d - 1] == nib)
+                        .count();
+                *top = hashed(subtree_rlp(&entries[start..end], d)?.as_deref())?;
+                start = end;
+            }
+            ensure!(start == entries.len(), "state1: slots outside their bucket");
+        }
+        SBody::Nodes(nodes) => {
+            ensure!(
+                nodes.len() == n,
+                "state1: a split storage bucket of {} nodes",
+                nodes.len()
+            );
+            for (top, node) in tops.iter_mut().zip(nodes) {
+                *top = hashed((!node.is_empty()).then_some(&node[..]))?;
+            }
+        }
+    }
+    Ok(tops)
+}
+
+/// Checks that the bucket's top references `tops` (from nibble `first` on) and the groups
+/// of the branch nodes at depths 0 to `D - 1` on the key's path `k` rebuild `storage_root`.
+/// A failure cannot say which record is wrong ([`StorageMismatch`]).
+pub(super) fn check_large_root(
+    mut groups: Vec<[B256; 16]>,
+    tops: &[B256],
+    first: usize,
+    k: &[u8; 64],
+    storage_root: B256,
+) -> Result<()> {
+    let d = groups.len();
+    groups[d - 1][first..first + tops.len()].copy_from_slice(tops);
+    let rebuilt = (|| -> Result<B256> {
+        for l in (0..d - 1).rev() {
+            groups[l][k[l] as usize] = group_ref(&groups[l + 1])?;
+        }
+        Ok(match group_ref(&groups[0])? {
+            h if h == B256::ZERO => EMPTY_ROOT,
+            h => h,
+        })
+    })();
+    match rebuilt {
+        Ok(r) if r == storage_root => Ok(()),
+        Ok(r) => Err(StorageMismatch {
+            rebuilt: Some(r),
+            storage_root,
+        }
+        .into()),
+        Err(e) => Err(e.context(StorageMismatch {
+            rebuilt: None,
+            storage_root,
+        })),
+    }
+}
+
+/// The code of `account` on chain `chain`, proven against its code hash when it is inline.
+/// Its record is found by that hash alone, so the block the account was proven at does not
+/// matter.
+pub fn code(chain: u64, account: &Account, fetch: &mut Fetch) -> Result<Code> {
+    let Some(code_hash) = code_needed(account) else {
+        return Ok(Code::Empty);
+    };
+    match CodeRec::decode(&fetch(id::code(chain, &code_hash))?)? {
+        CodeRec::Inline(code) => {
+            check_code(code_hash, &code)?;
+            Ok(Code::Inline(code))
+        }
+        CodeRec::Chunks { length, chunks } => Ok(Code::Chunks { length, chunks }),
+    }
 }
 
 impl Base {
@@ -172,69 +335,17 @@ impl Base {
 
     /// The code of `account`, proven against its code hash when it is inline.
     pub fn code(&self, account: &Account, fetch: &mut Fetch) -> Result<Code> {
-        let Some(code_hash) = code_needed(account) else {
-            return Ok(Code::Empty);
-        };
-        match CodeRec::decode(&fetch(id::code(self.chain, &code_hash))?)? {
-            CodeRec::Inline(code) => {
-                check_code(code_hash, &code)?;
-                Ok(Code::Inline(code))
-            }
-            CodeRec::Chunks { length, chunks } => Ok(Code::Chunks { length, chunks }),
-        }
+        code(self.chain, account, fetch)
     }
 
     /// The companion's entry of the contract `key`, which has storage.
     fn contract(&self, key: &B256, fetch: &mut Fetch) -> Result<Contract> {
-        let (chain, s, cut) = (self.chain, self.origin.block, self.cut);
-        let k = nibbles(key);
-        let prefix = match cut {
-            Cut::Mainnet => key_prefix(key, 23)?,
-            Cut::Flat => 0,
-        };
-        let mut companion = Companion::decode(
-            &fetch(id::companion(chain, s, prefix))?,
-            Place::Bucket { cut, prefix },
-        )?;
-        // The children of the bucket's own record are its two 6-nibble paths in the mainnet
-        // cut (mask bits 0 and 1 for sixth nibbles 2t and 2t + 1), the 16 first nibbles in
-        // the flat cut; below them, the next nibble. `Place` checks each mask.
-        let mut depth = match cut {
-            Cut::Mainnet => 6,
-            Cut::Flat => 1,
-        };
-        let mut at_bucket = true;
-        loop {
-            let mask = match companion {
-                Companion::List(contracts) => {
-                    return match contracts.binary_search_by(|(a, _)| a.cmp(key)) {
-                        Ok(i) => Ok(contracts.into_iter().nth(i).expect("found").1),
-                        Err(_) => bail!(
-                            "state1: the companion does not list contract {key}, whose \
-                             storage root is not empty"
-                        ),
-                    };
-                }
-                Companion::Split(mask) => mask,
-            };
-            let child = if at_bucket && cut == Cut::Mainnet {
-                k[5] & 1
-            } else {
-                k[depth - 1]
-            };
-            ensure!(
-                mask & (1 << child) != 0,
-                "state1: the companion does not list contract {key}, whose storage root is \
-                 not empty"
-            );
-            let path = &k[..depth];
-            companion = Companion::decode(
-                &fetch(id::companion_at(chain, s, prefix, path)?)?,
-                Place::Below { cut, prefix, path },
-            )?;
-            depth += 1;
-            at_bucket = false;
-        }
+        companion_entry(self.chain, self.origin.block, self.cut, key, fetch)?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "state1: the companion does not list contract {key}, whose storage root is not \
+                 empty"
+            )
+        })
     }
 
     /// A slot of a large contract, cut at `b` bits.
@@ -296,38 +407,7 @@ impl Base {
         let spread = 4 * d - b as usize;
         let first = ((q << spread) & 0xf) as usize;
         let n = 1usize << spread;
-        let mut tops = vec![B256::ZERO; n];
-        (|| -> Result<()> {
-            match &bucket.body {
-                SBody::Slots(slots) => {
-                    let entries = leaves(slots)?;
-                    let mut start = 0;
-                    for (i, top) in tops.iter_mut().enumerate() {
-                        let nib = (first + i) as u8;
-                        let end = start
-                            + entries[start..]
-                                .iter()
-                                .take_while(|(key, _)| nibbles(key)[d - 1] == nib)
-                                .count();
-                        *top = hashed(subtree_rlp(&entries[start..end], d)?.as_deref())?;
-                        start = end;
-                    }
-                    ensure!(start == entries.len(), "state1: slots outside their bucket");
-                }
-                SBody::Nodes(nodes) => {
-                    ensure!(
-                        nodes.len() == n,
-                        "state1: a split storage bucket of {} nodes",
-                        nodes.len()
-                    );
-                    for (top, node) in tops.iter_mut().zip(nodes) {
-                        *top = hashed((!node.is_empty()).then_some(&node[..]))?;
-                    }
-                }
-            }
-            Ok(())
-        })()
-        .map_err(joint)?;
+        let tops = top_refs(&bucket.body, d, first, n).map_err(joint)?;
         let qp = key_prefix(&sk, 4 * (d as u32 - 1))?;
         let path =
             StoragePath::decode(&fetch(id::path(chain, s, account, qp))?, d).map_err(joint)?;
@@ -338,33 +418,7 @@ impl Base {
         );
 
         // Path and bucket together: a failure here cannot say which record is wrong.
-        let mut groups = path.groups;
-        groups[d - 1][first..first + n].copy_from_slice(&tops);
-        let rebuilt = (|| -> Result<B256> {
-            for l in (0..d - 1).rev() {
-                groups[l][k[l] as usize] = group_ref(&groups[l + 1])?;
-            }
-            Ok(match group_ref(&groups[0])? {
-                h if h == B256::ZERO => EMPTY_ROOT,
-                h => h,
-            })
-        })();
-        match rebuilt {
-            Ok(r) if r == storage_root => {}
-            Ok(r) => {
-                return Err(StorageMismatch {
-                    rebuilt: Some(r),
-                    storage_root,
-                }
-                .into());
-            }
-            Err(e) => {
-                return Err(e.context(StorageMismatch {
-                    rebuilt: None,
-                    storage_root,
-                }));
-            }
-        }
+        check_large_root(path.groups, &tops, first, &k, storage_root)?;
         match bucket.body {
             SBody::Slots(slots) => Ok(lookup(&slots, &sk)),
             SBody::Nodes(nodes) => {

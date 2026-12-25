@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { TOKENS, balances, calls, decodeDecimals, decodeSymbol, decodeUint, stateReader, tokenAddress, tokensOf } from '../src/tokens.mjs';
+import { TOKENS, balances, calls, decodeDecimals, decodeSymbol, decodeUint, atVersion, stateReader, tokenAddress, tokensOf } from '../src/tokens.mjs';
 import { load, hex } from '../wasm/e2s.mjs';
 import { Blocks1 } from '../wasm/blocks1.mjs';
 import { State1 } from '../wasm/state1.mjs';
@@ -156,6 +156,28 @@ test('an account whose code is not on the node is handed in without it', async (
   const r = await stateReader(state, { stateRoot: '0x' + '11'.repeat(32) })({ accounts: ['0x' + '01'.repeat(20)], slots: [], code: [] });
   assert.deepEqual(r.accounts, [{ address: '0x' + '01'.repeat(20), account: acct }]);
   assert.deepEqual(r.code, []);
+});
+
+test('at a version the reads go to accountAt, codeAt and storageAt', async () => {
+  const [a, b] = ['0x' + '01'.repeat(20), '0x' + '02'.repeat(20)];
+  const acct = { nonce: 1n, balance: 0n, storageRoot: '0x' + '22'.repeat(32), codeHash: '0x' + '33'.repeat(32) };
+  const header = { number: 5, stateRoot: '0x' + '11'.repeat(32) };
+  const slot = '0x' + '00'.repeat(32);
+  // Only the versioned reads: any other name is a TypeError.
+  const state = {
+    codeAt: async (x, h) => {
+      assert.equal(h, header);
+      if (x === b) throw Object.assign(new Error('its code is not there'), { name: 'Missing' });
+      return { account: acct, code: new Uint8Array([1]) };
+    },
+    accountAt: async (x, h) => (assert.equal(h, header), { account: { ...acct, nonce: 2n } }),
+    storageAt: async (x, slots, h) => (assert.equal(h, header), { account: acct, slots: new Map(slots.map((s) => [s, 9n])) }),
+  };
+  const r = await stateReader(atVersion(state), header)({ accounts: [a, b], slots: [{ address: a, slot }], code: [] });
+  assert.deepEqual(r.accounts, [{ address: a, account: acct }, { address: b, account: { ...acct, nonce: 2n } }]);
+  assert.deepEqual(r.slots, [{ address: a, slot, value: 9n }]);
+  assert.deepEqual(r.code, [new Uint8Array([1])]);
+  assert.equal(r.stateRoot, header.stateRoot);
 });
 
 test('a record the node does not have is a missing token, not a wrong balance', async () => {

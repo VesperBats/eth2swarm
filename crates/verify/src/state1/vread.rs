@@ -66,6 +66,9 @@ pub struct OpenVersion {
     pub chain: u64,
     pub state_root: B256,
     pub version: Version,
+    /// Section 7's chunk count of each cover entry, for a version that publishes storage
+    /// (kind 43); `None` for kind 35.
+    pub m7: Option<Vec<u32>>,
 }
 
 impl OpenVersion {
@@ -73,7 +76,7 @@ impl OpenVersion {
     pub fn open(chain: u64, state_root: B256, fetch: &mut Fetch) -> Result<Self> {
         // Kind 35, or kind 43 with storage, whose section-7 counts an account read ignores
         // (docs/state1-storage.md, *`VersionRecord` (kind 43)*).
-        let (version, _) = super::versions::decode_any_version(&fetch(versions::id::version(
+        let (version, m7) = super::versions::decode_any_version(&fetch(versions::id::version(
             chain,
             &state_root,
         ))?)?;
@@ -81,6 +84,7 @@ impl OpenVersion {
             chain,
             state_root,
             version,
+            m7,
         })
     }
 

@@ -23,7 +23,10 @@ import { openStore } from './store.mjs';
 import { openCache, cachedSource } from './cache.mjs';
 import { Trust, Replaced } from './trust.mjs';
 import { Chain } from './chain.mjs';
+import { Rpc } from './rpc.mjs';
 import { Blocks1 } from '../wasm/blocks1.mjs';
+import { currentCatalog, keptCatalog } from '../wasm/catalog.mjs';
+import { withCatalog, differs, due, catalogInfo } from './catalog.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
@@ -97,7 +100,9 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
   return null;
 }
 
-const state = { e2s: null, spec: null, config: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
+// `shipped`: the release's config; `config`: the one in use, with the catalog's owners
+// (catalog.mjs). `anchor`: the light client's, `{anchor, session}`.
+const state = { e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
 function owners(config) {
@@ -114,6 +119,9 @@ function owners(config) {
 // saying this worker's own file is not there tells (release.mjs).
 const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
+
+// The JSON-RPC subset (rpc.mjs), for an app that embeds this worker in an RPC's place.
+const rpc = new Rpc();
 
 // The EVM (docs/wasm-evm.md): one module for the worker, whatever chain reads with it (it
 // holds no state between worlds), looked for and loaded on the first token balance only,
@@ -219,6 +227,7 @@ function freedomBudget(connected) {
 }
 
 function setNode(node) {
+  state.node = node;
   // Freedom's larger budget needs the origin connected (`swarm_requestAccess`): the main
   // thread says whether it is (`node.connected`), and `setFreedomBudget` when that changes.
   // Reads already waiting in the queue keep the source they were made for.
@@ -245,15 +254,60 @@ function ready() {
 
 function newTrust(anchor, sessionAnchor) {
   state.trust?.dispose();
-  state.chain?.dispose();
+  state.anchor = { anchor, session: sessionAnchor };
   const { chain: chainId, owners } = state.config;
   state.trust = new Trust(state.e2s, state.source, {
     chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor,
     onSync: (s) => event('sync', s),
   });
+  newChain();
+}
+
+function newChain() {
+  state.chain?.dispose();
   state.chain = state.readers
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;
+}
+
+// The catalog feed (docs/explorer-app.md, *The catalog*): what was last read of it, when it
+// was last tried, the read in flight, and whether the node changed under it. Read beside the pages, never waited for.
+const feed = { last: null, tried: null, reading: null, again: false };
+
+const publicConfig = ({ owners: o, segments, state1Sources }) => ({ owners: o, segments, state1Sources });
+
+// Reads the feed if it is time (`due`), and goes over to the owners it names if they are
+// others: reads in flight run again on the new chain (`onChain`).
+function catalogSoon(missing = false) {
+  const owner = state.shipped?.catalog;
+  const now = Date.now() / 1000;
+  if (!owner || !state.trust || feed.reading || !due({ at: feed.last?.at, tried: feed.tried }, now, missing)) return;
+  feed.tried = now;
+  feed.reading = currentCatalog(state.e2s, state.source, state.store, { owner, now })
+    .then((c) => {
+      // A read that found nothing leaves what is in use.
+      feed.last = c.catalog ? c : { ...(feed.last ?? c), error: c.error };
+      const config = withCatalog(state.shipped, feed.last.catalog);
+      const changed = differs(state.config, config);
+      if (changed) {
+        const lc1 = state.config.owners.lc1;
+        state.config = config;
+        state.chain?.dispose();
+        state.chain = null;
+        setNode(state.node); // the cache keeps the new owners' records too
+        if (config.owners.lc1 === lc1) newChain();
+        else newTrust(state.anchor.anchor, state.anchor.session);
+      }
+      event('catalog', { info: catalogInfo(feed.last, state.shipped.chain), config: changed ? publicConfig(config) : null });
+    })
+    .catch((e) => console.warn('the catalog:', e))
+    .finally(() => {
+      feed.reading = null;
+      if (!feed.again) return;
+      feed.again = false;
+      if (!feed.last?.catalog || feed.last.error) feed.tried = null;
+      catalogSoon();
+    });
 }
 
 // Gnosis Chain, whose PostageStamp the postage records prove.
@@ -276,13 +330,24 @@ const ops = {
     }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));
     state.spec = state.e2s.chain(config.chain);
-    state.config = config;
+    state.shipped = config;
     state.store = await openStore({ shared });
+    // The owners of the catalog this browser kept, whose signature was checked when it was read.
+    feed.last = config.catalog ? await keptCatalog(state.e2s, state.store, { owner: config.catalog }) : null;
+    state.config = withCatalog(config, feed.last?.catalog);
     state.cache = await openCache({ shared });
     state.readers = await loadReaders();
     const info = setNode(node);
     newTrust(config.anchor, false);
-    return { chain: state.spec, node: info, persistent: state.store.persistent };
+    if (config.catalog) {
+      setTimeout(catalogSoon, 0);
+      setInterval(catalogSoon, 600_000);
+    }
+    return {
+      chain: state.spec, node: info, persistent: state.store.persistent,
+      config: publicConfig(state.config),
+      catalog: feed.last && catalogInfo(feed.last, config.chain),
+    };
   },
 
   /**
@@ -326,9 +391,9 @@ const ops = {
     return onChain((c) => c.balance(address));
   },
 
-  /** The address page's ERC-20 balances at state1's base block (`Chain.tokenBalances`). */
-  tokenBalances({ address, tokens }) {
-    return onChain((c) => c.tokenBalances(address, tokens));
+  /** The address page's ERC-20 balances, at the newest version with storage or the base block (`Chain.tokenBalances`). */
+  tokenBalances({ address, tokens, current }) {
+    return onChain((c) => c.tokenBalances(address, tokens, { current }));
   },
 
   /** An ENS name's address, at state1's base block (`Chain.ens`). */
@@ -344,6 +409,39 @@ const ops = {
   /** An address's primary ENS name, with its forward check, at state1's base block (`Chain.ens`). */
   ensName({ address }) {
     return onChain((c) => c.ens({ address }));
+  },
+
+  /**
+   * One request of the JSON-RPC subset (rpc.mjs): `{result}` or `{error: {code, message,
+   * data}}`, an error of the request being an answer here and not a failed op.
+   */
+  rpc({ method, params }) {
+    return onChain((c) => rpc.request(c, method, params));
+  },
+
+  /** The block the RPC subset's state reads answer at (`Chain.baseBlock`). */
+  baseBlock() {
+    return onChain((c) => c.baseBlock());
+  },
+
+  /** The address's newest account, and whether its storage and code are the base's (`Chain.newestAccount`). */
+  newestAccount({ address }) {
+    return onChain((c) => c.newestAccount(address));
+  },
+
+  /** The newest block the RPC subset's logs reach (`Chain.newestLogBlock`). */
+  newestLogBlock() {
+    return onChain((c) => c.newestLogBlock());
+  },
+
+  /** One transaction by its place, with its receipt (`Chain.txAt`). */
+  txAt({ number, index }) {
+    return onChain((c) => c.txAt({ number, index }));
+  },
+
+  /** How far back this node's blocks and address index go (`Chain.historyReach`). */
+  historyReach({ fresh = false } = {}) {
+    return onChain((c) => c.historyReach({ fresh }));
   },
 
   /** What an address page row's transaction moved for the address (`Chain.movement`). */
@@ -424,11 +522,19 @@ const ops = {
    */
   setFreedomBudget({ connected }) {
     if (state.source?.kind !== 'freedom') return { msLeft: 0 };
+    state.node = { ...state.node, connected };
     queue.setBudget(freedomBudget(connected));
     return { msLeft: queue.waitLeft() };
   },
   setNode({ node }) {
-    return setNode(node);
+    const info = setNode(node);
+    // A read of the catalog that failed says nothing of this node: again, after one in flight.
+    feed.again = Boolean(feed.reading);
+    if (!feed.last?.catalog || feed.last.error) {
+      feed.tried = null;
+      setTimeout(catalogSoon, 0);
+    }
+    return info;
   },
 
   /**
@@ -518,6 +624,8 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
     flushActivity();
+    // Its records may have moved to another owner.
+    if (e?.name === 'Missing') catalogSoon(true);
     self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis ?? null, worded: e?.worded === true } });
   }
 });

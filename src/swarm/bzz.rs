@@ -8,8 +8,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use alloy::primitives::{Address, B256, keccak256};
+use alloy::primitives::{Address, B256};
 use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::feed;
 
 use super::bmt::{CHUNK_SIZE, cac_address};
 use super::file::ChunkSource;
@@ -209,99 +210,10 @@ pub async fn read_file<S: ChunkSource>(src: &S, root: B256, max_span: u64) -> Re
 // ---------------------------------------------------------------------------------------
 // Mantaray 0.2.
 
-const VERSION_02: &str = "mantaray:0.2";
-const TYPE_METADATA: u8 = 0x10;
-const PREFIX_MAX: usize = 30;
+pub use ethswarm_verify::manifest::{Node, PREFIX_MAX, TYPE_METADATA, VERSION_02, parse_node};
 
-/// One manifest node: its entry (a file reference, if it holds one) and its forks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Node {
-    pub entry: Option<B256>,
-    pub forks: Vec<Fork>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Fork {
-    pub node_type: u8,
-    pub prefix: Vec<u8>,
-    pub reference: B256,
-    pub metadata: BTreeMap<String, String>,
-}
-
-/// Parses a Mantaray 0.2 node (Bee 2.x): obfuscation key, version hash, reference size, entry,
-/// fork bitmap, then each fork (type, prefix, reference, metadata). Encrypted references
-/// (64 bytes) are refused.
-pub fn parse_node(data: &[u8]) -> Result<Node> {
-    ensure!(data.len() >= 64, "manifest node of {} bytes", data.len());
-    let key = &data[..32];
-    let mut d = data[32..].to_vec();
-    if key.iter().any(|b| *b != 0) {
-        for (i, b) in d.iter_mut().enumerate() {
-            *b ^= key[i % 32];
-        }
-    }
-    ensure!(
-        d[..31] == keccak256(VERSION_02.as_bytes())[..31],
-        "not a Mantaray 0.2 node"
-    );
-    let ref_size = d[31] as usize;
-    ensure!(
-        ref_size == 0 || ref_size == 32,
-        "manifest references of {ref_size} bytes (encrypted?) are not supported"
-    );
-    let mut at = 32;
-    let take = |at: &mut usize, n: usize| -> Result<&[u8]> {
-        ensure!(*at + n <= d.len(), "manifest node cut short");
-        let s = &d[*at..*at + n];
-        *at += n;
-        Ok(s)
-    };
-    let entry = take(&mut at, ref_size)?;
-    let entry = (ref_size == 32 && entry.iter().any(|b| *b != 0)).then(|| B256::from_slice(entry));
-    let bitmap = take(&mut at, 32)?.to_vec();
-    let count: u32 = bitmap.iter().map(|b| b.count_ones()).sum();
-    ensure!(
-        count == 0 || ref_size == 32,
-        "manifest node with forks but no reference size"
-    );
-    let mut forks = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let node_type = take(&mut at, 1)?[0];
-        let len = take(&mut at, 1)?[0] as usize;
-        ensure!(
-            (1..=PREFIX_MAX).contains(&len),
-            "fork prefix of {len} bytes"
-        );
-        let prefix = take(&mut at, PREFIX_MAX)?[..len].to_vec();
-        let reference = B256::from_slice(take(&mut at, 32)?);
-        let mut metadata = BTreeMap::new();
-        if node_type & TYPE_METADATA != 0 {
-            let n = u16::from_be_bytes(take(&mut at, 2)?.try_into().unwrap()) as usize;
-            let raw = take(&mut at, n)?;
-            let text = std::str::from_utf8(raw)
-                .context("fork metadata is not UTF-8")?
-                .trim_end_matches('\n');
-            if !text.is_empty() {
-                metadata = serde_json::from_str(text).context("fork metadata is not a JSON map")?;
-            }
-        }
-        ensure!(
-            bitmap[prefix[0] as usize / 8] & (1 << (prefix[0] % 8)) != 0,
-            "fork {:?} is not in the node's bitmap",
-            String::from_utf8_lossy(&prefix)
-        );
-        forks.push(Fork {
-            node_type,
-            prefix,
-            reference,
-            metadata,
-        });
-    }
-    Ok(Node { entry, forks })
-}
-
-pub async fn load_node<S: ChunkSource>(src: &S, reference: B256) -> Result<Node> {
-    parse_node(&read_file(src, reference, MAX_NODE).await?)
+async fn load_node<S: ChunkSource>(src: &S, reference: B256, max_node: u64) -> Result<Node> {
+    parse_node(&read_file(src, reference, max_node).await?)
         .with_context(|| format!("manifest node {reference}"))
 }
 
@@ -312,8 +224,18 @@ pub async fn lookup<S: ChunkSource>(
     root: B256,
     path: &[u8],
 ) -> Result<Option<(Node, BTreeMap<String, String>)>> {
+    lookup_within(src, root, path, MAX_NODE).await
+}
+
+/// [`lookup`], refusing a manifest node above `max_node` bytes before it is read.
+pub async fn lookup_within<S: ChunkSource>(
+    src: &S,
+    root: B256,
+    path: &[u8],
+    max_node: u64,
+) -> Result<Option<(Node, BTreeMap<String, String>)>> {
     ensure!(path.len() <= MAX_PATH, "path of {} bytes", path.len());
-    let mut node = load_node(src, root).await?;
+    let mut node = load_node(src, root, max_node).await?;
     let mut metadata = BTreeMap::new();
     let mut rest = path;
     while !rest.is_empty() {
@@ -325,7 +247,7 @@ pub async fn lookup<S: ChunkSource>(
         }
         rest = &rest[fork.prefix.len()..];
         metadata = fork.metadata.clone();
-        node = load_node(src, fork.reference).await?;
+        node = load_node(src, fork.reference, max_node).await?;
     }
     Ok(Some((node, metadata)))
 }
@@ -441,10 +363,7 @@ impl Feed {
 
     /// The SOC identifier of update `index`: `keccak256(topic ‖ index as 8 bytes big-endian)`.
     pub fn identifier(&self, index: u64) -> B256 {
-        let mut buf = [0u8; 40];
-        buf[..32].copy_from_slice(self.topic.as_slice());
-        buf[32..].copy_from_slice(&index.to_be_bytes());
-        keccak256(buf)
+        feed::identifier(&self.topic, index)
     }
 
     /// The address of update `index`.

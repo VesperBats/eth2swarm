@@ -137,9 +137,13 @@ impl WholeStorage {
 
     /// The value of `slot` (not its key): zero when the trie holds no leaf for it.
     pub fn get(&self, slot: &B256) -> U256 {
-        let key = slot_key(slot);
+        self.get_key(&slot_key(slot))
+    }
+
+    /// The value of the slot whose key (the keccak256 of its position) is `key`.
+    pub fn get_key(&self, key: &B256) -> U256 {
         self.slots
-            .binary_search_by(|(k, _)| k.cmp(&key))
+            .binary_search_by(|(k, _)| k.cmp(key))
             .map_or(U256::ZERO, |i| self.slots[i].1)
     }
 

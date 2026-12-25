@@ -91,6 +91,7 @@ and pass what `src` throws on unchanged.
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
 | `FileTooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk before anything else of it is read: a dataset bug, not a forged answer. (An error `src` throws for an answer longer than it asked for is the node's, under "anything else") | an error naming the object; another node gives the same |
 | `NoParts` (new, `state1.mjs`, a `TypeError`) | the page's configuration names a `nibble` for a flat-cut state1 base, which has no parts | drop the `nibble`; neither retry nor reload |
+| `NoStorage` | `storageAt()` at a version that publishes no storage | no other source helps: say so, or read with `storage()` at `S` |
 | anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
 
 ### Values
@@ -130,6 +131,7 @@ the cache, with a header read this session, is as good as one just read, or thro
 | `tip(hash)` | a `Header` with `by: 'tip'` | the tip record of the block of `hash` (`blocks1.md`, *`TipRecord`*), refused unless its header hashes to `hash`. Verified only as far as `hash` is: take it from `lc1.head()` or a verified child's `parentHash` |
 | `tips(top, count, stopAt)` | `{ headers, reaches }` | up to `count` blocks from `top` (`{ blockNumber, blockHash }` of `lc1.head()`) down by parent hash, newest first, stopping above `stopAt` (`{ number, hash }` of `F`); a block with no tip record is taken from its `hdr:<n>` when that is the block of the hash. `reaches`: the walk met `stopAt`'s hash, the only thing that shows the blocks are the head's chain. The reads are a chain (each hash comes from the record above): about 80 to 95 one after the other from the head to `F` |
 | `receipts(header, body)` | `Receipts` | `body.file` checked against the header again, then the receipts file, its blooms rebuilt, checked against `receiptsRoot` and `logsBloom`; `gasUsed`, `effectiveGasPrice` and `contractAddress` derived with the body |
+| `transactionAt(header, index)` | `{ transaction, receipt }` | one transaction of the block by its position, a `Tx` and a `Receipt` as `body()` and `receipts()` give them: both files are read at once and checked whole, but only this transaction's sender is recovered |
 
 `Trusted`: `{ number, hash }` and the headers its walks verified, which a later walk against
 the same `Trusted` starts from; `trusted.summaries(roots)` hands it newer
@@ -230,12 +232,40 @@ can tell from a record not stored yet, so the reader does not ask.
 | `key(address)` | `Uint8Array` | keccak256 of the address's 20 bytes |
 | `ready(slot, back = 8)` | `{ slot, block, blockHash, stateRoot }` or `null` | the newest ready record at or below beacon slot `slot`, stepping back at most `back` slots ([state1-versions.md](state1-versions.md), *Which versions exist*): the newest block whose version is stored, every version from the base up to it included. Signed by `owner`, not proved: a version is read only from a header the page verified. `null` when none of those slots has one |
 | `accountAt(address, header)` | `{ block, blockHash, account }` | the account at the block of `header`, a header the page verified (taken whole: the state root comes from its RLP), from that block's version ([state1-versions.md](state1-versions.md), *Reading an account at a version*). Ask only for a block from `S + 1` up to a ready record's: a version above it may not be stored, and `S` itself has none (`account()` reads it). The version record, then one wave fetched at once (the base's path record and bucket, the version's three crown records, a chunk of each section of each slice of the cover), then one record per level below a split bucket, and for a chunk in parts the one further part its index names. Every address, whatever `nibble` says: versions stand on the whole base. A record that does not verify is a `VerifyError` (`over` when the records rebuilt another state root), one not there `Missing`, a header without `number` or `rlp` a `TypeError` |
+| `storageAt(address, slots, header)` | `{ block, blockHash, account, slots }` | `accountAt()`'s answer, with `slots` as `storage()` gives them, each proved against the account's storage root at that block ([state1-storage.md](state1-storage.md), *Reading*): the account's wave holds the storage's first records too (the base's companion and one section-7 chunk of each slice of the cover), which is all a small contract needs; for a large one a second wave (its base bucket and path, and its own chunks in the slices that changed it), then a record per level below a split and the further part of a chunk in parts, one after another. The storage's first records are asked for before the account is known, so an address without storage costs them too. A version that publishes no storage (kind 35) is `NoStorage` (exported), unless the account has none: no other source helps, and `storage()` still reads at `S`. A record that does not verify is a `VerifyError`, most often with `over`: read again from another source. One not there is `Missing` |
+| `codeAt(address, header)` | `{ block, blockHash, account, code }` | `accountAt()`'s answer, with `code` as `code()` gives it. The code of a contract created after `S` is there only if the block that created it was published with storage: `Missing` otherwise |
 | `close()` | | drops the open base from the module |
 
 The module keeps the records a read was fed until it ends; the reader drops it then.
 With `account()` a balance is at `S` only; with `accountAt()` at any block a follower has
-published a version of. `storage()` and `code()` read at `S` only: the follower publishes
-no storage yet (state1-storage.md, *Slices*). The page says which block it is from (`block`).
+published a version of. `storage()` and `code()` read at `S`; `storageAt()` at any version
+that publishes storage (none on a chain yet, state1-storage.md, *Slices*); `codeAt()` at any
+version, where the code's record is stored. The page says which block it is from (`block`).
+
+## The catalog
+
+`catalog.mjs` (built 2026-12-25): where the datasets are, from the catalog feed
+([catalog-feed.md](catalog-feed.md)), so that an app ships one owner's address instead of
+one for each dataset. What it says is the publisher's claim; the readers above verify.
+
+```js
+import { currentCatalog, newestStateEntry } from './catalog.mjs';
+
+const c = await currentCatalog(e2s, src, store, { owner: CATALOG_OWNER, now });
+const state = c.catalog && newestStateEntry(c.catalog, 1); // else the app's shipped owner
+```
+
+| Function | Returns | Notes |
+|---|---|---|
+| `currentCatalog(e2s, src, store, { owner, now })` | `{ owner, index, catalog, at, error }` | *Reading it*, steps 1 to 4: the newest update from the kept index on, every chunk checked; the copy in `store` (`{ get(key), put(key, value) }`, asynchronous) when it cannot be read, with `error`; `catalog` null when there is neither, and the app's own copy stands in. `movedTo` followed one step (`owner` is then the new feed's). Does not throw for what a node serves. Step 5, when to call it, is the app's |
+| `keptCatalog(e2s, store, { owner })` | the same, or `null` | without a read: for an app's start |
+| `readCatalog(e2s, src, { owner, topic, from })` | `{ index, file, catalog }` or `null` | the newest update alone; `null` when update `from` is not there. Throws `VerifyError`, `Missing`, `FileTooLarge` |
+| `entriesOf(catalog, chain, dataset)` | entries | those this version reads, in the order of preference |
+| `blockEntry(catalog, chain, n)`, `stateEntry(catalog, chain, n)`, `newestStateEntry(catalog, chain)`, `lc1Entry(catalog, chain, period)`, `headEntry(catalog, chain)` | an entry or `null` | catalog-feed.md, *An entry* |
+| `needsNewer(catalog, chain)` | dataset names | with an entry whose `kinds` this version does not know |
+
+`catalog` is the file with `updated` in Unix seconds, `skipped` (entries of an unknown
+dataset or status) and, in each entry, `unknownKinds`.
 
 ## What the module adds
 
@@ -251,12 +281,16 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   summaries → the window's last block, or stale), `blocks1_body` (header RLP, body file →
   `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file,
   receipts file → `Receipt[]`, both files checked against the header; the class adds
-  `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
+  `file`, a copy), `blocks1_tx` (header RLP, body file, receipts file, position → that
+  transaction and its receipt, both files checked as above). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
   `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
   `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
   `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →
   `Header` fields and the file references, refused unless the header hashes to the hash).
+- the catalog: `feed_identifier` (topic and index → identifier), `feed_update` (a verified
+  update's payload → timestamp and reference), `manifest_step` (a manifest node and the rest
+  of a path → the file there, the next node, or nothing), `catalog_parse`.
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
 - tx1: `tx1_identifier` (origin, head update, slice descriptor, bucket), `tx1_origin`,
@@ -290,8 +324,11 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   verified), `s1v_wave` (the records it asks for whatever they hold, once its version
   record is fed), `s1v_ready_id` and `s1v_ready` (a ready record's identifier by slot, and
   its payload decoded); `s1_next`, `s1_feed`, `s1_over` and `s1_drop` serve them too.
-  Storage and code at the base (docs/state1-storage.md): `s1s_read` (slot reads, one per
-  32-byte position given, from a read that is done and proved the account present) and `s1c_read` (a code read, the
+  Storage and code (docs/state1-storage.md), at the base or at a version, wherever the read
+  they start from proved the account: `s1v_storage` (whether a version publishes storage), `s1v_storage_wave` (the records a slot read there starts with, from the version record on), `s1s_read` (slot reads, one per
+  32-byte position given, from a read that is done and proved the account present; at a
+  version `s1v_wave` names the records each asks for whatever they hold, and, asked again
+  once those are fed, the ones a large contract's name) and `s1c_read` (a code read, the
   same), driven by `s1_next` (a slot's value as `0x` hex; code `{kind: "empty"}`,
   `{kind: "inline", code}` or `{kind: "chunks", length, chunks}`), `s1_feed`, `s1_over`
   and `s1_drop`; `s1c_chunks` (a code read done in chunks, and the chunks' data joined:

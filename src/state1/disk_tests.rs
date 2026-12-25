@@ -366,6 +366,7 @@ fn a_mainnet_copy_starts_from_its_base() {
         buckets: &d,
         refs: &d,
         above: &[],
+        index: None,
     };
     let one = &accounts[3];
     let same = view
