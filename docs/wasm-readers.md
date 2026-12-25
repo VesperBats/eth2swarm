@@ -241,6 +241,31 @@ published a version of. `storage()` and `code()` read at `S`; `storageAt()` at a
 that publishes storage (none on a chain yet, state1-storage.md, *Slices*); `codeAt()` at any
 version, where the code's record is stored. The page says which block it is from (`block`).
 
+## The catalog
+
+`catalog.mjs` (built 2026-12-25): where the datasets are, from the catalog feed
+([catalog-feed.md](catalog-feed.md)), so that an app ships one owner's address instead of
+one for each dataset. What it says is the publisher's claim; the readers above verify.
+
+```js
+import { currentCatalog, newestStateEntry } from './catalog.mjs';
+
+const c = await currentCatalog(e2s, src, store, { owner: CATALOG_OWNER, now });
+const state = c.catalog && newestStateEntry(c.catalog, 1); // else the app's shipped owner
+```
+
+| Function | Returns | Notes |
+|---|---|---|
+| `currentCatalog(e2s, src, store, { owner, now })` | `{ owner, index, catalog, at, error }` | *Reading it*, steps 1 to 4: the newest update from the kept index on, every chunk checked; the copy in `store` (`{ get(key), put(key, value) }`, asynchronous) when it cannot be read, with `error`; `catalog` null when there is neither, and the app's own copy stands in. `movedTo` followed one step (`owner` is then the new feed's). Does not throw for what a node serves. Step 5, when to call it, is the app's |
+| `keptCatalog(e2s, store, { owner })` | the same, or `null` | without a read: for an app's start |
+| `readCatalog(e2s, src, { owner, topic, from })` | `{ index, file, catalog }` or `null` | the newest update alone; `null` when update `from` is not there. Throws `VerifyError`, `Missing`, `FileTooLarge` |
+| `entriesOf(catalog, chain, dataset)` | entries | those this version reads, in the order of preference |
+| `blockEntry(catalog, chain, n)`, `stateEntry(catalog, chain, n)`, `newestStateEntry(catalog, chain)`, `lc1Entry(catalog, chain, period)`, `headEntry(catalog, chain)` | an entry or `null` | catalog-feed.md, *An entry* |
+| `needsNewer(catalog, chain)` | dataset names | with an entry whose `kinds` this version does not know |
+
+`catalog` is the file with `updated` in Unix seconds, `skipped` (entries of an unknown
+dataset or status) and, in each entry, `unknownKinds`.
+
 ## What the module adds
 
 Low-level exports behind these classes, for the record; the app uses the classes. All take
@@ -261,6 +286,9 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
   `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →
   `Header` fields and the file references, refused unless the header hashes to the hash).
+- the catalog: `feed_identifier` (topic and index → identifier), `feed_update` (a verified
+  update's payload → timestamp and reference), `manifest_step` (a manifest node and the rest
+  of a path → the file there, the next node, or nothing), `catalog_parse`.
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
 - tx1: `tx1_identifier` (origin, head update, slice descriptor, bucket), `tx1_origin`,

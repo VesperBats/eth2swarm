@@ -1,8 +1,9 @@
 # The catalog feed: how other apps find the datasets
 
-Status: **specification, nothing built** (owner's go-ahead, 2026-12-22, in the project
-thread). It defines the feed, its JSON file and what a reader may trust it for. *Not
-built* lists the software it needs, *Proposed settings* what the owner sets when it goes live.
+Status: **built, no feed published yet** (specified on the owner's go-ahead of 2026-12-22,
+built on that of 2026-12-24, both in the project thread). It defines the feed, its JSON file
+and what a reader may trust it for. *The software* names what writes and reads it,
+*Settings* what the owner chose for the feed that goes live.
 
 ## Why
 
@@ -49,6 +50,9 @@ An app ships the feed's **owner and topic** as constants. The feed manifest give
 file over plain HTTP, `GET /bzz/<feed manifest>/`, and an ENS name points to that manifest,
 for people and as the way back if the key is lost. An app does not need ENS: resolving it
 needs an RPC or a proof from chain state.
+
+The file and the manifest are plain chunk trees, without erasure coding: a reader refuses
+others (their root chunk's span is not a size it takes).
 
 The feed is not the only possible one. Anyone who publishes these datasets can publish a
 catalog of the same form under their own key, and an app can ship several.
@@ -236,10 +240,10 @@ change of key works the same way. For a stolen key it does not help (the thief c
 An update is written:
 
 - **before** a new dataset or base replaces another: both are listed, the old one
-  `retiring`, for the overlap of *Proposed settings*;
+  `retiring`, for the overlap of *Settings*;
 - when a batch is bought, topped up or replaced, so that `paidUntil` stays right;
 - when a dataset ends, or a format brings a new kind;
-- otherwise weekly (unless the key is kept off the host, *Proposed settings*), so that an old `updated` shows a publisher that stopped.
+- otherwise weekly (unless the key is kept off the host, *Settings*), so that an old `updated` shows a publisher that stopped.
 
 The publisher reads each origin record and each batch before it lists them, and refuses an
 entry it cannot read back.
@@ -269,25 +273,61 @@ serves. This catalog is the public part of that manifest: datasets, owners, base
 batches. What only the publisher needs to run again (hosts, paths, where keys are kept) is
 not public and never goes into the catalog; it is a separate, private file.
 
-## Proposed settings
+## Settings
 
-For the owner to confirm before the first update; none changes the format.
+Confirmed by the owner on 2026-12-24, but for the batch, which is proposed when it is to be
+bought. None changes the format.
 
-| Setting | Proposal |
+| Setting | Value |
 |---|---|
-| ENS name | a subname of the explorer's, `data.ethonswarm.eth`, set once to the feed manifest |
-| Key | a new one, on the host that runs the uploads, in a file of its own, with a copy in the owner's password manager. The alternative: a key kept off that host, used only for a real change and for each batch bought or topped up, by hand; then there is no weekly update, and an old `updated` says nothing about the publisher. A stolen key cannot be taken back from the apps that ship it |
+| ENS name | a subname of the explorer's, `data.ethonswarm.eth`, its content hash set once to the feed manifest, after the first update is live |
+| Key | a new one, on the host that runs the mainnet uploads, in a file of its own, with a copy in the owner's password manager; updates are automatic, weekly at least. The alternative, a key kept off that host and used by hand, was not taken: then there is no weekly update, and an old `updated` says nothing about the publisher. A stolen key cannot be taken back from the apps that ship it |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
-| Batch | immutable, depth 18 (4 chunks a bucket, for an estimated 300 to 600 chunks a year; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
+| Batch | proposed: immutable, depth 18 (4 chunks a bucket; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
 
-## Not built
+## The software
 
-This document plans no work. An implementation would need:
+**`ethswarm catalog`** (`src/catalog/`) builds, checks and writes it. Its input is a *list*: a
+JSON file of the form above with `movedTo` and `datasets` only. `schema` and `updated` are
+its own, and `paidUntil` comes from the batches, so a list that gives one of them is refused, as is
+any field, dataset or status it does not know, a `live` range with a `last` or another
+without one, and a permanent dataset without batches.
 
-- `ethswarm catalog`: build the file from a list of datasets, check it against Swarm, write
-  the update; tested on bee-factory;
-- a reader: the feed, the manifest and the checks of *Reading it* in `crates/verify`, with a
-  JavaScript wrapper, for the explorer and other apps;
-- the explorer reading it for the owners, with its config as the shipped copy. Its anchor
-  stays in the release.
+```bash
+ethswarm --bee <node> catalog build list.json --check-bee <other node or gateway>
+ETH2SWARM_KEY=… ethswarm --bee <node> catalog publish list.json --state <dir> \
+  --batch <the feed's batch> --check-bee <other node or gateway> [--first]
+ethswarm --bee <node> catalog show <owner>
+ethswarm catalog feed <owner>
+ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-bee <…>
+```
+
+- `build` prints the file and writes nothing to Swarm. What it checks for each entry, read
+  through `--check-bee` with every signature verified: blocks1's origin, its header record
+  at `last` and, once ended, its end record; tx1's and addr1's origin and the head that
+  ends at `last`; lc1's update of `firstPeriod`, and that the period before is not there;
+  state1's origin and its base's head; an optimistic record of the head's last 64 slots. Every record
+  read must be of a kind in `kinds`. It does not check a state1's `last` or `versions`, nor that `kinds`
+  is complete. The batches must be known to `--bee`; `paidUntil` is the day the first runs out.
+- `publish` does the same and writes an update when it is due: the list changed, a
+  `paidUntil` moved by two days or more, or the newest is a week old (less half a day). So it can run
+  daily from a timer. It holds to *Publishing*: the exact bytes are saved in `--state`
+  before the first is put, the content reads back before the feed names it, and an update
+  left unfinished is put again as it was before anything else. `--first` starts a feed;
+  without it an empty directory is refused, so a lost one cannot start a second version.
+  **The state directory must be backed up**: the feed cannot be continued without it. The
+  directory belongs to one owner and one chain of the node's (a test stack's feed cannot be
+  carried on on mainnet). `--check-bee` must be another node, but on a test stack.
+- `feed` prints the feed manifest's reference and the ENS content hash; `restamp` puts every
+  update again on a new batch, before the old one runs out.
+
+**`crates/verify`** (`catalog`, `feed`, `manifest`) holds the checks without I/O, and
+**`crates/wasm/js/catalog.mjs`** the reader over them ([wasm-readers.md](wasm-readers.md),
+*The catalog*): the newest update, the kept copy, `movedTo`, and which entry to take.
+
+**The explorer** reads it when its config names the feed's owner (`catalog`) and takes the
+owners from it ([explorer-app.md](explorer-app.md), *The catalog*); the ones in its config
+are the shipped copy, and its anchor stays in the release. No shipped config names one yet.
+
+Not built: packages other apps could install, and a page that shows the catalog.

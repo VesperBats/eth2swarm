@@ -24,6 +24,8 @@ import { openCache, cachedSource } from './cache.mjs';
 import { Trust, Replaced } from './trust.mjs';
 import { Chain } from './chain.mjs';
 import { Blocks1 } from '../wasm/blocks1.mjs';
+import { currentCatalog, keptCatalog } from '../wasm/catalog.mjs';
+import { withCatalog, differs, due, catalogInfo } from './catalog.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
@@ -97,7 +99,9 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
   return null;
 }
 
-const state = { e2s: null, spec: null, config: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
+// `shipped`: the release's config; `config`: the one in use, with the catalog's owners
+// (catalog.mjs). `anchor`: the light client's, `{anchor, session}`.
+const state = { e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
 function owners(config) {
@@ -219,6 +223,7 @@ function freedomBudget(connected) {
 }
 
 function setNode(node) {
+  state.node = node;
   // Freedom's larger budget needs the origin connected (`swarm_requestAccess`): the main
   // thread says whether it is (`node.connected`), and `setFreedomBudget` when that changes.
   // Reads already waiting in the queue keep the source they were made for.
@@ -245,15 +250,56 @@ function ready() {
 
 function newTrust(anchor, sessionAnchor) {
   state.trust?.dispose();
-  state.chain?.dispose();
+  state.anchor = { anchor, session: sessionAnchor };
   const { chain: chainId, owners } = state.config;
   state.trust = new Trust(state.e2s, state.source, {
     chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor,
     onSync: (s) => event('sync', s),
   });
+  newChain();
+}
+
+function newChain() {
+  state.chain?.dispose();
   state.chain = state.readers
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;
+}
+
+// The catalog feed (docs/explorer-app.md, *The catalog*): what was last read of it, when it
+// was last tried, and the read in flight. Read beside the pages, never waited for.
+const feed = { last: null, tried: null, reading: null };
+
+const publicConfig = ({ owners: o, segments, state1Sources }) => ({ owners: o, segments, state1Sources });
+
+// Reads the feed if it is time (`due`), and goes over to the owners it names if they are
+// others: reads in flight run again on the new chain (`onChain`).
+function catalogSoon(missing = false) {
+  const owner = state.shipped?.catalog;
+  const now = Date.now() / 1000;
+  if (!owner || !state.trust || feed.reading || !due({ at: feed.last?.at, tried: feed.tried }, now, missing)) return;
+  feed.tried = now;
+  feed.reading = currentCatalog(state.e2s, state.source, state.store, { owner, now })
+    .then((c) => {
+      // A read that found nothing leaves what is in use.
+      feed.last = c.catalog ? c : { ...(feed.last ?? c), error: c.error };
+      const config = withCatalog(state.shipped, feed.last.catalog);
+      const changed = differs(state.config, config);
+      if (changed) {
+        const lc1 = state.config.owners.lc1;
+        state.config = config;
+        state.chain?.dispose();
+        state.chain = null;
+        setNode(state.node); // the cache keeps the new owners' records too
+        if (config.owners.lc1 === lc1) newChain();
+        else newTrust(state.anchor.anchor, state.anchor.session);
+      }
+      event('catalog', { info: catalogInfo(feed.last, state.shipped.chain), config: changed ? publicConfig(config) : null });
+    })
+    .catch((e) => console.warn('the catalog:', e))
+    .finally(() => {
+      feed.reading = null;
+    });
 }
 
 // Gnosis Chain, whose PostageStamp the postage records prove.
@@ -276,13 +322,24 @@ const ops = {
     }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));
     state.spec = state.e2s.chain(config.chain);
-    state.config = config;
+    state.shipped = config;
     state.store = await openStore({ shared });
+    // The owners of the catalog this browser kept, whose signature was checked when it was read.
+    feed.last = config.catalog ? await keptCatalog(state.e2s, state.store, { owner: config.catalog }) : null;
+    state.config = withCatalog(config, feed.last?.catalog);
     state.cache = await openCache({ shared });
     state.readers = await loadReaders();
     const info = setNode(node);
     newTrust(config.anchor, false);
-    return { chain: state.spec, node: info, persistent: state.store.persistent };
+    if (config.catalog) {
+      setTimeout(catalogSoon, 0);
+      setInterval(catalogSoon, 600_000);
+    }
+    return {
+      chain: state.spec, node: info, persistent: state.store.persistent,
+      config: publicConfig(state.config),
+      catalog: feed.last && catalogInfo(feed.last, config.chain),
+    };
   },
 
   /**
@@ -424,6 +481,7 @@ const ops = {
    */
   setFreedomBudget({ connected }) {
     if (state.source?.kind !== 'freedom') return { msLeft: 0 };
+    state.node = { ...state.node, connected };
     queue.setBudget(freedomBudget(connected));
     return { msLeft: queue.waitLeft() };
   },
@@ -518,6 +576,8 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
     flushActivity();
+    // Its records may have moved to another owner.
+    if (e?.name === 'Missing') catalogSoon(true);
     self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis ?? null, worded: e?.worded === true } });
   }
 });

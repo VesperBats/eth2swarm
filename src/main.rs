@@ -2,6 +2,7 @@ mod accumulator;
 mod addr;
 mod blocks1;
 mod bzz_copy;
+mod catalog;
 mod chain;
 mod checkpoints;
 mod client;
@@ -1185,6 +1186,12 @@ enum Command {
         /// A release skipped so is not copied by a later run either.
         #[arg(long)]
         newest_only: bool,
+    },
+    /// The catalog feed: where the datasets are and what each covers, for any app
+    /// (docs/catalog-feed.md). Builds, checks, publishes and reads it.
+    Catalog {
+        #[command(subcommand)]
+        command: catalog::Command,
     },
     /// Uploads a website (a directory) chunk by chunk with a manifest built here, so that Wasp,
     /// which takes no /bzz uploads, and Bee alike serve it under the same reference, and with
@@ -2569,6 +2576,7 @@ async fn main() -> Result<()> {
             );
         }
         Command::Wasp(opts) => wasp::run(opts).await?,
+        Command::Catalog { command } => catalog::run(&bee, command).await?,
         Command::SitePublish {
             dir,
             batch,

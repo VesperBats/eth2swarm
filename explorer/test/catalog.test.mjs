@@ -1,0 +1,83 @@
+// The catalog's owners in the explorer's config (explorer/src/catalog.mjs), without wasm:
+// the feed's reader has its own test (crates/wasm/js/test/catalog.test.mjs).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseConfig } from '../src/config.mjs';
+import { withCatalog, differs, due, catalogInfo } from '../src/catalog.mjs';
+
+const o = (n) => '0x' + String(n).repeat(40);
+const config = (more = {}) => parseConfig(JSON.stringify({
+  chain: 1, anchor: { period: 1943, root: '0x' + 'ab'.repeat(32) },
+  owners: { blocks1: o(1), tx1: o(1), addr1: o(1), lc1: o(1), state1: o(2), head: o(1) }, ...more,
+}));
+const entry = (dataset, n, more = {}) => ({ chain: 1, dataset, owner: o(n), status: 'live', unknownKinds: [], ...more });
+const range = (dataset, n, first, last, status) => entry(dataset, n, { first, last, status });
+const catalog = (...datasets) => ({ updated: 1_798_000_000, datasets });
+
+test('the config names a catalog or none', () => {
+  assert.equal(config().catalog, null);
+  assert.equal(config({ catalog: '0x' + 'AB'.repeat(20) }).catalog, '0x' + 'ab'.repeat(20));
+  assert.throws(() => config({ catalog: 'ab' }), /catalog/);
+});
+
+test('a catalog of the shipped owners changes nothing', () => {
+  const c = config();
+  assert.equal(withCatalog(c, null), c);
+  const same = catalog(
+    ...['blocks1', 'tx1', 'addr1'].map((d) => range(d, 1, 26570380, null, 'live')),
+    entry('lc1', 1, { firstPeriod: 1053 }), entry('head', 1), entry('state1', 2, { base: 5, last: null }));
+  assert.equal(differs(c, withCatalog(c, same)), false);
+  // What it does not name, or this version cannot read, or is of another chain: as shipped.
+  const less = catalog(
+    entry('lc1', 9, { firstPeriod: 1944 }), entry('head', 9, { status: 'retiring' }),
+    entry('state1', 9, { base: 5, last: null, unknownKinds: [99] }), { ...range('tx1', 9, 0, null, 'live'), chain: 100 });
+  assert.equal(differs(c, withCatalog(c, less)), false);
+});
+
+test('new owners replace the shipped ones', () => {
+  const c = config();
+  const r = withCatalog(c, catalog(
+    entry('lc1', 3, { firstPeriod: 1053 }), entry('head', 4), entry('state1', 5, { base: 10, last: null }),
+    entry('state1', 6, { base: 20, last: null }), entry('state1', 2, { base: 30, last: 40, status: 'retiring' })));
+  assert.equal(differs(c, r), true);
+  assert.deepEqual([r.owners.lc1, r.owners.head, r.owners.state1, r.owners.tx1], [o(3), o(4), o(6), o(1)]);
+  assert.deepEqual(r.state1Sources, [o(6), o(5), o(2)].map((owner) => ({ owner, nibble: null })));
+  assert.deepEqual(r.anchor, c.anchor);
+  assert.equal(c.owners.lc1, o(1), 'the shipped config is left as it was');
+});
+
+test('segments do not overlap, and the preferred entry has its whole range', () => {
+  const segs = (d, ...list) => withCatalog(config(), catalog(...list.map((a) => range(d, ...a)))).segments[d];
+  assert.deepEqual(segs('tx1', [3, 200, null, 'live'], [2, 0, 250, 'ended']), [
+    { owner: o(2), first: 0, last: 199 }, { owner: o(3), first: 200, last: null }]);
+  // An ended one inside a retiring one, which fills what is left on both sides.
+  assert.deepEqual(segs('addr1', [2, 100, 199, 'ended'], [3, 0, 500, 'retiring']), [
+    { owner: o(3), first: 0, last: 99 }, { owner: o(2), first: 100, last: 199 }, { owner: o(3), first: 200, last: 500 }]);
+  // Two live ones: the first listed goes first.
+  assert.deepEqual(segs('tx1', [2, 100, null, 'live'], [3, 0, null, 'live']), [
+    { owner: o(3), first: 0, last: 99 }, { owner: o(2), first: 100, last: null }]);
+  assert.deepEqual(segs('tx1', [2, 100, null, 'live'], [3, 100, 300, 'retiring']), [{ owner: o(2), first: null, last: null }]);
+  // An older blocks1 segment needs an end record: not a retiring one.
+  assert.deepEqual(segs('blocks1', [2, 100, null, 'live'], [3, 0, 150, 'retiring']), [{ owner: o(2), first: null, last: null }]);
+  assert.deepEqual(segs('blocks1', [3, 0, 150, 'retiring']), [{ owner: o(3), first: 0, last: 150 }]);
+});
+
+test('when the feed is read again', () => {
+  const day = 86_400;
+  assert.equal(due({}, 0), true);
+  assert.equal(due({ at: 0, tried: 0 }, day - 1), false);
+  assert.equal(due({ at: 0, tried: 0 }, day), true);
+  assert.equal(due({ at: 0, tried: 0 }, 3599, true), false);
+  assert.equal(due({ at: 0, tried: 0 }, 3600, true), true);
+  assert.equal(due({ at: null, tried: 100 }, 200), false, 'a failed try waits an hour');
+  assert.equal(due({ at: 0, tried: null }, 60, true), true, 'kept from an earlier visit');
+});
+
+test('what the page says of it', () => {
+  const c = catalog(entry('tx1', 1, { unknownKinds: [99] }));
+  assert.deepEqual(catalogInfo({ owner: o(7), index: 3, catalog: c, at: 5, error: new Error('no') }, 1),
+    { owner: o(7), index: 3, updated: c.updated, at: 5, error: 'no', newer: ['tx1'] });
+  assert.equal(catalogInfo({ owner: o(7), catalog: null, error: null }, 1).index, null);
+});
