@@ -176,7 +176,7 @@ entry. It takes no `retiring` entry past its `paidUntil`.
 
 Where an entry and the dataset's own origin record disagree, the origin record counts.
 
-An entry whose data has run out is removed; earlier feed updates keep the history for as
+An entry is removed before its data runs out; earlier feed updates keep the history for as
 long as their batch lives.
 
 ## Trust
@@ -315,6 +315,8 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   state1's origin and its base's head; an optimistic record of the head's last 64 slots. Every record
   read must be of a kind in `kinds`. It does not check a state1's `last` or `versions`, nor that `kinds`
   is complete. The batches must be known to `--bee`; `paidUntil` is the day the first runs out.
+  A batch that has run out stops the run, so an entry is taken off the list, or moved to
+  another batch, before then.
 - `publish` does the same and writes an update when it is due: the list changed, a
   `paidUntil` moved by two days or more, or the newest is a week old (less half a day). So it can run
   daily from a timer. It holds to *Publishing*: the exact bytes are saved in `--state`

@@ -53,8 +53,9 @@ impl Dataset {
     /// another one needs a newer reader. A reader that learns a kind adds it here.
     pub fn known_kinds(self) -> &'static [u64] {
         match self {
-            // update, finality, optimistic, summaries, bootstrap.
-            Dataset::Lc1 => &[16, 17, 18, 19, 20],
+            // update, finality, optimistic, summaries, bootstrap; a postage publisher's
+            // proofs, fill levels and batch lists.
+            Dataset::Lc1 => &[16, 17, 18, 19, 20, 31, 34, 46],
             // header, origin, group, period, end, and the header with packed files.
             Dataset::Blocks1 => &[11, 12, 13, 14, 15, 28],
             // addr1's head record, and tx1's slice and bucket.
@@ -447,6 +448,8 @@ mod tests {
         v["datasets"][1]["dataset"] = json!("blocks2");
         v["datasets"][2]["status"] = json!("paused");
         v["datasets"][3]["kinds"] = json!([4, 5, 6, 99]);
+        // A postage publisher's lc1 (docs/lc1-postage.md).
+        v["datasets"][0]["kinds"] = json!([16, 17, 18, 19, 20, 31, 34, 46]);
         // An unknown dataset's fields are its own.
         v["datasets"][1]["owner"] = json!(7);
         // Either case of an owner.
@@ -454,6 +457,7 @@ mod tests {
         let c = read(&v).unwrap();
         assert_eq!(c.skipped, ["blocks2 (live)", "tx1 (paused)"]);
         assert_eq!(c.entries.len(), 4);
+        assert!(c.entries[0].unknown_kinds().is_empty());
         assert_eq!(c.entries[1].unknown_kinds(), [99]);
         assert_eq!(
             format!("{:#x}", c.entries[3].owner),

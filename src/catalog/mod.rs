@@ -32,7 +32,7 @@ pub enum Command {
     /// Checks a list and prints the catalog.json it makes: every entry's records are read
     /// back, `paidUntil` comes from the batches of --bee. Writes nothing to Swarm.
     Build {
-        /// The list of datasets (docs/catalog-feed.md, "The publisher").
+        /// The list of datasets (docs/catalog-feed.md, "The software").
         list: PathBuf,
         /// The node the datasets' records are read through (default --bee): another node or a
         /// gateway shows that they are on the network, not only in --bee's store.
