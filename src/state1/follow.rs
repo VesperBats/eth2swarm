@@ -479,6 +479,9 @@ impl<C: WorkCopy> Follower<C> {
         }
         let head = src.head()?;
         self.chain = head;
+        if self.waits_for_merge() {
+            return Ok(true);
+        }
         let (tip, tip_hash) = self.tip();
         if tip > copy_n {
             // A reorganization shows in the hashes: at the tip, or, when the source's head
