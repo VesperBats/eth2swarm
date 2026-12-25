@@ -357,6 +357,15 @@ impl Setup {
         }
     }
 
+    /// One block that fills a contract with so many slots that its section of a slice takes
+    /// other chunk counts by the two searches.
+    fn burst(&mut self) {
+        let n = self.chain.tip() + 1;
+        let mut s = evolve(self.chain.state(n - 1), n - S);
+        s.get_mut(&5).unwrap().extend(slots(10_000, 16_000, n));
+        self.chain.push(s, "");
+    }
+
     /// Runs the backfill's own steps over the chain's blocks up to `to`, with a stop after
     /// each 20th block's commit, before its slices are made.
     fn backfill(&mut self, store: &Store, side: &mut StorageSlices, to: u64) {
@@ -561,6 +570,8 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
     let mut f = Follower::open(&dir, f.copy, Some(t.side("slices")), &mut t.out).unwrap();
     f.take_cheapest_counts().unwrap();
     assert_eq!(f.state.cheapest_from, Some(S + 102));
+    t.grow(S + 109, "");
+    t.burst();
     t.grow(S + 200, "");
     t.run(&mut f);
     for n in [1, 64, 99, 100, 101, 102, 128, 150, 192, 200] {
@@ -601,8 +612,6 @@ fn the_storage_slices_take_the_cheapest_counts_when_told() {
         side.hand_over().unwrap();
         assert_eq!(side.search_of(to + 1, own), begun);
         assert_eq!(side.search_of(to + 2, own), own);
-        side.take_back().unwrap();
-        assert_eq!(side.search_of(to + 1, own), own);
     }
 }
 
@@ -669,6 +678,65 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     for n in [171, 180, 200] {
         t.check(S + n);
     }
+}
+
+/// The block after a backfill's last, whose slices a stop may have cut, is sent by a follower
+/// as the backfill sends it, though the two search the chunk counts differently. After that no
+/// backfill goes on in the directory.
+#[test]
+fn a_follower_sends_the_block_a_backfill_may_have_begun_as_the_backfill_does() {
+    let mut t = Setup::new("begun");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    let to = S + 63;
+    t.grow(S + 29, "");
+    t.burst();
+    t.grow(to + 70, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, to);
+    let copy = f.copy;
+
+    // The one slice in the cover of the next block, by either search.
+    let run = |t: &mut Setup, name: &str, cheapest: bool, to: u64| {
+        let db = store(&t.dir.join(format!("{name}.redb")), &t.chain.base);
+        let mut side = t.side(name);
+        if cheapest {
+            side.take_cheapest_counts().unwrap();
+        }
+        let kept = std::mem::take(&mut t.out);
+        t.backfill(&db, &mut side, to);
+        (db, side, std::mem::replace(&mut t.out, kept).0)
+    };
+    let (_, _, first_fit) = run(&mut t, "first", false, to + 1);
+    let (_, side, begun) = run(&mut t, "cheapest", true, to + 1);
+    assert_eq!(side.stored().into_keys().collect::<Vec<_>>(), [(6, to + 1)]);
+    assert!(
+        begun
+            .iter()
+            .any(|(id, rec)| first_fit.get(id).is_some_and(|r| r != rec)),
+        "the searches differ here"
+    );
+
+    let (db, side, records) = run(&mut t, "slices", true, to);
+    for (id, rec) in records {
+        t.out.put(id, rec).unwrap();
+    }
+    t.chain.tries = Some(Tries::with_slices(db).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    t.grow(to + 75, "");
+    t.run(&mut f);
+    assert!(f.copy.block.0 > to + 1);
+    for (id, rec) in &begun {
+        assert_eq!(t.out.0.get(id), Some(rec), "record {id}");
+    }
+    t.check(to + 75);
+
+    drop(f.storage);
+    let mut side = t.side("slices");
+    let db = t.chain.tries.as_ref().unwrap().store();
+    let e = Slices::start(db, &mut side, (CHAIN, S), to + 9, &mut t.out).err();
+    let e = format!("{:#}", e.expect("refused"));
+    assert!(e.contains("a state1-follow has published"), "{e}");
 }
 
 /// The re-cut rule against the trie: after every block a listed contract's cut has only

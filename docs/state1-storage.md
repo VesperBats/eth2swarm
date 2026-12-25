@@ -425,7 +425,8 @@ backfill's database as `--storage` and its directory as `--storage-slices`. The 
 `n` it had published keep their versions. `--cheapest-chunk-counts` (state1-versions.md,
 *Changing the search*) is given to each of the two commands that is to use it: the follower
 does not take it from the backfill. Only the block after the last one the backfill finished
-stays with the backfill's search, since it may have begun it. The form listing is one step of about 8 minutes on
+stays with the backfill's search, since it may have begun it. Once the follower has written
+storage slices, a backfill refuses to go on in that directory. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10

@@ -278,10 +278,6 @@ impl<C: WorkCopy> Follower<C> {
         };
         let (n, _) = copy.block();
         let sent_to = sent_to(&state, n);
-        let mut storage = storage;
-        if let Some(side) = &mut storage {
-            side.hand_over()?;
-        }
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
         for b in low + 1..=n {
@@ -514,9 +510,11 @@ impl<C: WorkCopy> Follower<C> {
             for (id, rec) in built.records {
                 out.put(id, rec)?;
             }
-            let m7 = match &self.storage {
+            let search = self.search(n);
+            let m7 = match &mut self.storage {
                 None => None,
                 Some(side) => {
+                    side.hand_over()?;
                     let above: Vec<(u64, &StorageDiff)> = self
                         .head
                         .iter()
@@ -530,7 +528,7 @@ impl<C: WorkCopy> Follower<C> {
                         level,
                         n,
                         &h.hash,
-                        side.search_of(n, self.search(n)),
+                        side.search_of(n, search),
                         &above,
                         &end,
                         &mut |id, rec| out.put(id, rec),
@@ -707,7 +705,6 @@ impl<C: WorkCopy> Follower<C> {
         let Some(side) = &mut self.storage else {
             return Ok(());
         };
-        let search = side.search_of(n, search);
         // Where the slices stood before this block's.
         let (merged, merged_hash) = side.merged();
         if merged == n && merged_hash.is_none_or(|h| h == hash) {
@@ -734,6 +731,8 @@ impl<C: WorkCopy> Follower<C> {
                 .and_then(|(_, s)| s.m7);
             let tries = src.tries().context("state1 follow: no storage tries")?;
             let end = tries.view(n, hash)?;
+            side.hand_over()?;
+            let search = side.search_of(n, search);
             // One sink for the records and the flush after them.
             let out = std::cell::RefCell::new(&mut *out);
             side.finalize(

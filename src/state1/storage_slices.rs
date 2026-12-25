@@ -56,11 +56,11 @@ struct State {
     slices: Vec<Built>,
     /// In a backfill, the first block whose slices take their chunk counts by
     /// [`Search::Cheapest`] ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
-    /// own.
+    /// own, but for the blocks up to `handed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cheapest_from: Option<u64>,
-    /// The last block whose slices a backfill may have begun, once a follower went on from
-    /// here ([`StorageSlices::hand_over`]).
+    /// The last block whose slices a backfill may have begun, once a follower wrote slices
+    /// from here ([`StorageSlices::hand_over`]). No backfill goes on after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handed: Option<u64>,
 }
@@ -147,7 +147,7 @@ impl StorageSlices {
         Ok(())
     }
 
-    /// A follower goes on from here. The block after the last whose slices are all stored may
+    /// Called before a follower writes slices from here. The block after the last whose slices are all stored may
     /// have been begun by a backfill, so its slices stay with the backfill's search
     /// ([`Self::search_of`]).
     pub fn hand_over(&mut self) -> Result<()> {
@@ -158,11 +158,14 @@ impl StorageSlices {
         Ok(())
     }
 
-    /// A backfill goes on from here, whether or not a follower opened it before.
-    pub fn take_back(&mut self) -> Result<()> {
-        if self.state.handed.take().is_some() {
-            self.save()?;
-        }
+    /// Refuses a backfill once a follower wrote slices from here: it may have sent some of
+    /// the blocks above by its own search, which a backfill does not know.
+    pub fn check_not_handed(&self) -> Result<()> {
+        ensure!(
+            self.state.handed.is_none(),
+            "a state1-follow has published from {}: a backfill cannot go on there",
+            self.dir.display()
+        );
         Ok(())
     }
 
@@ -175,7 +178,8 @@ impl StorageSlices {
         }
     }
 
-    /// How a backfill searches the chunk counts of a slice that ends at block `last`.
+    /// How a backfill searches the chunk counts of a slice that ends at block `last`; a
+    /// follower does too up to `handed` ([`Self::search_of`]).
     pub fn search(&self, last: u64) -> Search {
         Search::at(last, self.state.cheapest_from)
     }

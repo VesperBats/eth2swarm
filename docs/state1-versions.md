@@ -154,7 +154,9 @@ below, this section holds:
     `--cheapest-chunk-counts` holds from the first block on that no earlier run can have sent
     a slice for, and every slice that ends before it keeps first fit. The block is kept
     (`cheapest_from` in the follower's `follow.json`, and in a backfill's `slices.json`), and
-    later runs go by it with or without the flag. Nothing published is written again. An
+    later runs go by it with or without the flag. A follower that ran an older build runs
+    once without the flag first, until the blocks it had published are final: that build did
+    not record the last block it sent. Nothing published is written again. An
     older build must not run in that directory afterwards: it does not know the block.
   - Storage slices (docs/state1-storage.md, section 7 and the contract sections) use section
     0's placement rule, both searches and kind 47 (state1-storage.md, *Chunk parts*).

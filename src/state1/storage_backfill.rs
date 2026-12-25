@@ -56,6 +56,7 @@ impl<'a> Slices<'a> {
         to: u64,
         out: &'a mut dyn Out,
     ) -> Result<Self> {
+        side.check_not_handed()?;
         let (at, hash) = store.at()?.context("the storage has no block")?;
         let (merged, _) = side.merged();
         ensure!(
@@ -70,7 +71,6 @@ impl<'a> Slices<'a> {
                  copy at the base block"
             );
         }
-        side.take_back()?;
         let mut hook = Self {
             side,
             out,
