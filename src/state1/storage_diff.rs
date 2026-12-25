@@ -18,6 +18,7 @@
 //! - A node above the cut can stop being a branch only on the path of a slot that came or
 //!   went: those are checked, and the rule evaluated in full when one did.
 
+use super::sidecar::Check;
 use super::storage::{Changes, FormRow, Layer, View};
 use super::storage_base::{SMALL_BYTES, bits_for, entry_len};
 use alloy::primitives::{B256, U256};
@@ -387,8 +388,9 @@ pub struct DiffFile {
 }
 
 impl DiffFile {
-    /// Opens it after one pass over it: its checksum.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens it after one pass over it: its checksum. `check` is asked as it goes, and its
+    /// error ends the pass.
+    pub fn open(path: &Path, check: Check) -> Result<Self> {
         let f = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         let size = f.metadata()?.len();
         ensure!(size >= 33, "{} is cut", path.display());
@@ -397,6 +399,7 @@ impl DiffFile {
         let mut buf = vec![0u8; 1 << 16];
         let mut left = size - 32;
         while left > 0 {
+            check()?;
             let n = left.min(buf.len() as u64) as usize;
             r.read_exact(&mut buf[..n])?;
             h.update(&buf[..n]);
@@ -436,5 +439,5 @@ pub fn stream(d: &StorageDiff) -> Stream<'_> {
 
 /// A whole diff file in memory: one block's.
 pub fn read(path: &Path) -> Result<StorageDiff> {
-    DiffFile::open(path)?.contracts().collect()
+    DiffFile::open(path, &|| Ok(()))?.contracts().collect()
 }

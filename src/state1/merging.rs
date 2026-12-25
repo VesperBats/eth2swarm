@@ -128,8 +128,8 @@ impl<C: WorkCopy> Job<C> {
         let mut counts = None;
         for level in HEAD_LEVELS + 1..=self.top {
             let half = 1u64 << (level - 1);
-            let older = Sidecar::open(&side_path(&self.dir, level - 1, n - half))?;
-            let newer = Sidecar::open(&side_path(&self.dir, level - 1, n))?;
+            let older = Sidecar::open(&side_path(&self.dir, level - 1, n - half), &|| check(stop))?;
+            let newer = Sidecar::open(&side_path(&self.dir, level - 1, n), &|| check(stop))?;
             // Only the highest level's slice is sent (a lower one lies inside it, and no
             // cover reaches it).
             if level == self.top {
@@ -156,7 +156,7 @@ impl<C: WorkCopy> Job<C> {
     }
 }
 
-/// A merge under way. Dropped, it stops at its next read, and the drop waits for that: the
+/// A merge under way. Dropped, it stops within a moment, and the drop waits for that: the
 /// thread writes no file after it.
 pub(super) struct Merging {
     /// The block it ends at.
@@ -197,11 +197,11 @@ impl Merging {
     }
 
     /// Hands the records that come before `until` to `put`, no faster than `pace` lets
-    /// them, and returns the merge once it is done.
+    /// them if there is one, and returns the merge once it is done.
     pub fn pump(
         &mut self,
         until: Instant,
-        pace: &mut Pace,
+        mut pace: Option<&mut Pace>,
         put: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>,
     ) -> Result<Option<Merged>> {
         let rx = self.rx.as_ref().context("a merge that is over")?;
@@ -210,7 +210,7 @@ impl Merging {
             if left.is_zero() {
                 return Ok(None);
             }
-            let wait = pace.wait();
+            let wait = pace.as_mut().map_or(Duration::ZERO, |p| p.wait());
             if !wait.is_zero() {
                 std::thread::sleep(wait.min(left));
                 continue;
@@ -218,7 +218,9 @@ impl Merging {
             match rx.recv_timeout(left) {
                 Ok(Msg::Record(id, rec)) => {
                     put(id, rec)?;
-                    pace.sent();
+                    if let Some(p) = &mut pace {
+                        p.sent();
+                    }
                     self.sent += 1;
                 }
                 Ok(Msg::Done(merged)) => {

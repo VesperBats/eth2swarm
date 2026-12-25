@@ -224,6 +224,9 @@ mod pairs {
 
 pub struct Follower<C: WorkCopy> {
     dir: PathBuf,
+    /// The merge at the copy's block, while it is made. Before `storage`, so dropped first: its
+    /// thread writes in the directory that one's lock holds.
+    merging: Option<Merging>,
     /// Shared with a merge that is under way.
     pub copy: Arc<C>,
     /// The blocks above the copy, oldest first.
@@ -238,14 +241,14 @@ pub struct Follower<C: WorkCopy> {
     storage_head: Vec<StorageDiff>,
     /// The codes stored in this run: many contracts share one.
     codes: std::collections::HashSet<B256>,
-    /// The merge at the copy's block, while it is made.
-    merging: Option<Merging>,
     /// How fast a merge's records are sent.
     pub pace: Pace,
     /// How long one step sends them before it looks for a new block.
     pub(super) turn: Duration,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
+    /// Whether the last step added a block: more may wait.
+    added_last: bool,
 }
 
 fn diff_path(dir: &Path, n: u64) -> PathBuf {
@@ -298,6 +301,7 @@ impl<C: WorkCopy> Follower<C> {
             pace: Pace::new(0),
             turn: MERGE_TURN,
             finalized_last: false,
+            added_last: false,
         };
         ensure!(
             f.state.merged == n || f.state.merged + 1 == n,
@@ -399,6 +403,20 @@ impl<C: WorkCopy> Follower<C> {
         Some((m.last, m.sent, m.started.elapsed()))
     }
 
+    /// Whether the head waits for the merge under way: at [`MAX_ABOVE`], or where a new version
+    /// could not name its slices. That is so when the merge's account side was stored without
+    /// the storage side (a stop between the two, by a build before issue 144), and when this
+    /// follower took storage over and the slices the merge replaces have none.
+    fn waits_for_merge(&self) -> bool {
+        let Some(m) = &self.merging else {
+            return false;
+        };
+        let bare = |((_, last), s): (&(u8, u64), &StoredSlice)| *last <= m.last && s.m7.is_none();
+        !m.accounts
+            || self.head.len() as u64 >= MAX_ABOVE
+            || (self.storage.is_some() && self.state.stored.iter().any(bare))
+    }
+
     /// One step toward the source: a block finalized, a block added at the head, a
     /// reorganization undone, or some of a merge's records sent. `false` when there was
     /// nothing to do.
@@ -409,19 +427,25 @@ impl<C: WorkCopy> Follower<C> {
         if self.merging.is_none() {
             self.merge(src, out)?;
         }
+        let waits = self.waits_for_merge();
         if let Some(m) = &mut self.merging {
-            let until = Instant::now() + self.turn;
-            if let Some(done) = m.pump(until, &mut self.pace, &mut |id, rec| out.put(id, rec))? {
+            // A short turn while blocks wait to be added, and no pace while none can be.
+            let turn = if self.added_last && !waits {
+                self.turn / 20
+            } else {
+                self.turn
+            };
+            let pace = (!waits).then_some(&mut self.pace);
+            let put = &mut |id, rec| out.put(id, rec);
+            if let Some(done) = m.pump(Instant::now() + turn, pace, put)? {
                 self.merged(done, out)?;
                 return Ok(true);
             }
-            // The slices of a merge whose account side was stored without the storage side
-            // (a stop between the two) are no longer named, nor is it: no cover until it
-            // is whole.
-            if !m.accounts || self.head.len() as u64 >= MAX_ABOVE {
+            if waits {
                 return Ok(true);
             }
         }
+        self.added_last = false;
         let (copy_n, _) = self.copy.block();
         let finalized = src.finalized()?;
         let more = self.merging.is_none() && finalized > copy_n && !self.head.is_empty();
@@ -463,6 +487,7 @@ impl<C: WorkCopy> Follower<C> {
         let h = src.header(tip + 1)?;
         if h.parent == tip_hash {
             self.add(src, out, h)?;
+            self.added_last = true;
         } else if tip > copy_n {
             self.drop_tip()?;
         } else {

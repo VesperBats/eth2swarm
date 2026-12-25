@@ -215,8 +215,18 @@ resumes from its work directory.
   A level's sidecar is written where a merge above reads it (not as the newer half of a
   merge that never fits, issue 177), and a start removes those no merge will read;
   sidecars are read and written as streams, one bucket at a time. A merge built this way is byte for byte the slice built
-  from the states (tested). Unlike *Upload order* in the design, a merge is uploaded on
-  the follower's one thread: no head block is added while it runs (issue 144).
+  from the states (tested).
+- **A merge runs beside the head** (issue 144, `merging.rs`), on a thread of its own, since a
+  large one takes an hour or more. The state at its last block is what the working copy and
+  the storage database hold, so no block is finalized until it is done: the finalized block
+  stands still while the head goes on, one more level-6 slice in the cover for every 64
+  blocks. The head waits for the merge 2,048 blocks above the copy (about 7 hours). The
+  records go out through the follower's one writer, `--merge-rate` a second (100 by default;
+  0: as fast as they are made), so that a block's own records do not wait behind them on
+  their way to the node: with an export, below what its uploader sends. The version that
+  names the merged slice comes after all its records. The blocks that became final meanwhile
+  are then finalized in turn with new head blocks. A stop loses the merge under way, which
+  the next start makes again with the same bytes, beside the head too.
 - **One version per state root**: a block whose state root an earlier head block has (a
   block that changed nothing) gets that block's version bytes, not a second version under
   the same identifier (found by the explorer's fixture, 2026-12-10); the newest finalized

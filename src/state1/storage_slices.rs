@@ -13,6 +13,7 @@
 
 use super::follow::{HEAD_LEVELS, fits, read_at};
 use super::merging::side_path;
+use super::sidecar::Check;
 use super::storage_backfill::in_cover;
 use super::storage_diff::{self as sd, ContractDiff, DiffFile, StorageDiff, Stream};
 use crate::addr::export::DirLock;
@@ -392,20 +393,15 @@ impl StorageMerge {
     /// Writes the sidecars of the levels above the head's, each from its halves', and then
     /// the top slice, whose section-7 chunk count it returns (none if it is not stored, or
     /// one of the head's levels). `end` is the storage at the merge's block; `check` is asked
-    /// before each contract, and its error ends the merge.
-    pub fn run(
-        &self,
-        end: &dyn EndState,
-        check: &dyn Fn() -> Result<()>,
-        sink: &mut Sink,
-    ) -> Result<Option<u32>> {
+    /// all along, and its error ends the merge.
+    pub fn run(&self, end: &dyn EndState, check: Check, sink: &mut Sink) -> Result<Option<u32>> {
         let Some(top) = self.top.filter(|t| *t > HEAD_LEVELS) else {
             return Ok(None);
         };
         for level in HEAD_LEVELS + 1..=top {
             let half = 1u64 << (level - 1);
-            let older = DiffFile::open(&side_path(&self.dir, level - 1, self.n - half))?;
-            let newer = DiffFile::open(&side_path(&self.dir, level - 1, self.n))?;
+            let older = DiffFile::open(&side_path(&self.dir, level - 1, self.n - half), check)?;
+            let newer = DiffFile::open(&side_path(&self.dir, level - 1, self.n), check)?;
             sd::write(
                 &side_path(&self.dir, level, self.n),
                 checked(sd::merged(older.contracts(), newer.contracts()), check),
@@ -414,7 +410,7 @@ impl StorageMerge {
         if !self.emit {
             return Ok(None);
         }
-        let all = DiffFile::open(&side_path(&self.dir, top, self.n))?;
+        let all = DiffFile::open(&side_path(&self.dir, top, self.n), check)?;
         let of = SliceOf {
             chain: self.chain,
             cut: self.cut,
@@ -426,7 +422,7 @@ impl StorageMerge {
 }
 
 /// `diffs`, with `check` asked before each contract.
-fn checked<'a>(diffs: Stream<'a>, check: &'a dyn Fn() -> Result<()>) -> Stream<'a> {
+fn checked<'a>(diffs: Stream<'a>, check: Check<'a>) -> Stream<'a> {
     Box::new(diffs.map(move |c| check().and(c)))
 }
 

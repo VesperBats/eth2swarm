@@ -698,6 +698,42 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     }
 }
 
+/// An accounts-only follower stopped in the middle of a merge, then taken over with storage:
+/// the slices the merge replaces have none, so no version is written until it is done.
+#[test]
+fn storage_taken_over_in_the_middle_of_a_merge_waits_for_it() {
+    let mut t = Setup::new("takeover-merge");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    t.grow(326, "");
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!((f.copy.block.0, f.state.merged), (256, 255));
+    let copy = f.copy.clone();
+    drop(f);
+
+    let mut side = t.side("slices");
+    let other = store(&t.dir.join("b.redb"), &t.chain.base);
+    t.backfill(&other, &mut side, 256);
+    t.chain.tries = Some(Tries::with_slices(other).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    // The head waits, so the pace does not hold the merge back.
+    f.pace = Pace::held();
+    while f.state.merged < 256 {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+        assert!(f.head.is_empty());
+    }
+    t.grow(330, "");
+    t.run(&mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (260, 330));
+    for n in [327, 330] {
+        t.check(n);
+    }
+}
+
 /// The re-cut rule against the trie: after every block a listed contract's cut has only
 /// branches above it, and stays within 4 bits of the base's rule unless a hole in the trie
 /// holds it down.
