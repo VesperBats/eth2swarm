@@ -2169,11 +2169,11 @@ const pages = {
         wholeStateInRelease()
           ? 'Not always current: a balance is as of the newest block whose account changes the publisher has stored, a few blocks behind the head while it keeps up, and otherwise as of the older base block. The page names the block; it cannot tell whether a newer one was held back.'
           : 'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
-        ...(wholeStateInRelease() ? ['Token balances and ENS names are as of the base block, named beside them: changes to contract storage since then are not published, so a later transfer or record change does not show.'] : []),
+        ...(wholeStateInRelease() ? ['Token balances are as of the newest block too where the publisher stores contract storage with it, and otherwise as of the base block; ENS names are as of the base block, so a later record change does not show. Each names its block.'] : []),
         (app.config.state1Sources ?? []).some((b) => b.nibble === null) && (app.config.state1Sources ?? []).some((b) => b.nibble !== null)
-          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block only, where the node holds them.'
+          ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Contract storage and code: at the base block, and at newer blocks where the publisher stores them, where the node holds them.'
           : (app.config.state1Sources ?? []).length && app.config.state1Sources.every((b) => b.nibble === null)
-            ? 'Coverage: every account. Contract storage and code: at the base block only, where the node holds them.'
+            ? 'Coverage: every account. Contract storage and code: at the base block, and at newer blocks where the publisher stores them, where the node holds them.'
             : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
       // Only for a release that names its batches (`funding`): the mainnet config has none

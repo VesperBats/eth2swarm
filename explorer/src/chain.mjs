@@ -7,7 +7,7 @@
 // what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
-import { atVersion, balances, stateReader } from './tokens.mjs';
+import { balances, stateReader, versionReader } from './tokens.mjs';
 
 /** The token-balance reads one EVM world serves before a new one is made. */
 const WORLD_READS = 50;
@@ -1039,9 +1039,8 @@ export class Chain {
    * atBase, owner, tokens}`: `head` for a block not final yet, `atBase` for the base's.
    * `{noWholeBase: true}` when the node has none of the release's whole bases, or null when
    * the release names no state1 or this build reads none; a build without the
-   * EVM throws `NoEvm`. The EVM module loads on the first
-   * call; one world per base, kept while the base is, so a second token reuses what the
-   * first read (a proxy's implementation, the caller, the coinbase).
+   * EVM throws `NoEvm`. The EVM module loads on the first call; a second token at the same
+   * block reuses what the first read (`#inWorld`).
    */
   async tokenBalances(holder, tokens) {
     const use = async (world, read, stop) => ({ tokens: await balances(world, read, holder, tokens, stop) });
@@ -1049,13 +1048,12 @@ export class Chain {
       const v = b.noStorageUntil > this.now() ? null : await this.#versionHeader(b);
       if (v) {
         try {
-          const r = await this.#inWorld(state, bases, use, v.header);
-          // Nothing there at all: the version's records are not on this node yet.
-          if (!r.tokens.length || r.tokens.some((t) => !t.missing)) return { ...r, head: v.head, atBase: false };
+          return { ...(await this.#inWorld(state, bases, use, v.header)), head: v.head, atBase: false };
         } catch (e) {
-          // `NoStorage`: the follower publishes accounts only. Not tried again for a minute.
-          if (e?.name === 'NoStorage') b.noStorageUntil = this.now() + 60;
-          else if (e?.name !== 'Missing') throw e;
+          // State this version does not give: the whole list from the base (`versionReader`).
+          if (e?.name !== 'NotAtVersion') throw e;
+          // The follower publishes accounts only: not tried again for a minute.
+          if (e.why === 'NoStorage') b.noStorageUntil = this.now() + 60;
         }
       }
       return { ...(await this.#inWorld(state, bases, use)), head: false, atBase: true };
@@ -1228,7 +1226,7 @@ export class Chain {
     // A chain replaced or a reader swapped meanwhile stops the read at its next step.
     const stop = () => this.disposed || bases !== this.state1;
     try {
-      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, stateReader(at ? atVersion(state) : state, header), stop)) };
+      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, ...(await use(w.world, (at ? versionReader : stateReader)(state, header), stop)) };
     } finally {
       w.uses--;
       if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();

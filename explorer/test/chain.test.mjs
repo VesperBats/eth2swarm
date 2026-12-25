@@ -923,10 +923,12 @@ test('token balances: at the newest version with storage, else at the base', asy
   let ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
   // What the versions' slot reads do: null answers, else the failure's name.
   let fails = null;
+  // The one token they fail for, or all.
+  let only = null;
   const account = { nonce: 1n, balance: 0n, storageRoot: hash(5), codeHash: hash(6) };
   const read = (at) => async (a, slots, header) => {
     log.push([at, header.number]);
-    if (at === 'storageAt' && fails) throw Object.assign(new Error('not there'), { name: fails });
+    if (at === 'storageAt' && fails && (!only || a === only)) throw Object.assign(new Error('not there'), { name: fails });
     return { block: header.number, account, slots: new Map(slots.map((s) => [s, at === 'storageAt' ? 8n : 7n])) };
   };
   r.State1 = class {
@@ -974,8 +976,17 @@ test('token balances: at the newest version with storage, else at the base', asy
   assert.deepEqual(worlds.map((w) => [w.number, w.closed]), [[102, true], [99, false]], 'the older version\'s world is closed');
   // The version's records are not on this node yet: the base, and the version again next time.
   const atBase = { block: 90, head: false, atBase: true, balance: 7n };
+  for (fails of ['Missing', 'VerifyError']) assert.deepEqual(await get(), atBase, fails);
+  // One token of several that the version does not give: the whole list from the base.
+  only = addr(0x15);
   fails = 'Missing';
-  assert.deepEqual(await get(), atBase);
+  const two = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
+  assert.deepEqual([two.block, ...two.tokens.map((x) => x.balance)], [90, 7n, 7n]);
+  only = null;
+  // Any other failure is the token's own, at the version.
+  fails = 'OverBudget';
+  const own = await c.tokenBalances(addr(7), [{ address: addr(0x14) }]);
+  assert.deepEqual([own.block, own.tokens[0].error], [99, 'not there']);
   fails = null;
   assert.equal((await get()).block, 99);
   assert.equal(worlds.length, 3, 'the base\'s world does not replace the version\'s');

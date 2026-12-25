@@ -127,14 +127,34 @@ export function stateReader(state, header) {
 
 /**
  * A state1 reader's versioned reads (`accountAt()`, `codeAt()`, `storageAt()`) under the
- * names `stateReader` reads by, for a header above the base's block. A version without
- * storage ends the list (`NoStorage`): the caller reads the base instead.
+ * names `stateReader` reads by, for a header above the base's block.
  */
-export const atVersion = (state) => ({
+const atVersion = (state) => ({
   account: (address, header) => state.accountAt(address, header),
   code: (address, header) => state.codeAt(address, header),
   storage: (address, slots, header) => state.storageAt(address, slots, header),
 });
+
+/** Why a version's state could not be read, where the base's still may be. */
+const NOT_AT_VERSION = new Set(['NoStorage', 'Missing', 'VerifyError']);
+
+/**
+ * `stateReader` over the version at `header`'s block. State that is not there, does not
+ * verify, or is not published (`NoStorage`) ends the whole list as `NotAtVersion` (`why`:
+ * the failure's name): the caller reads the base, so that every balance is of one block and
+ * none is lost that the base can prove.
+ */
+export function versionReader(state, header) {
+  const wrap = (read) => Object.assign(async (needs) => {
+    try {
+      return await read(needs);
+    } catch (e) {
+      if (!NOT_AT_VERSION.has(e?.name)) throw e;
+      throw Object.assign(new Error(`not readable at block ${header.number}: ${e.message}`, { cause: e }), { name: 'NotAtVersion', why: e.name });
+    }
+  }, { withBudget: (budget) => wrap(read.withBudget(budget)) });
+  return wrap(stateReader(atVersion(state), header));
+}
 
 function reader(state, header, budget) {
   const outside = (a) => Object.assign(new Error(`the state data this explorer reads does not hold ${a}`), { name: 'Outside' });
@@ -187,7 +207,7 @@ function reader(state, header, budget) {
 }
 
 /** Failures that are not a token's own: the list stops, and the read throws them. */
-const NOT_THE_TOKEN = new Set(['NoStorage', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
+const NOT_THE_TOKEN = new Set(['NotAtVersion', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
 
 function notTheToken(e) {
   return NOT_THE_TOKEN.has(e?.name) || e instanceof WebAssembly.RuntimeError || /trapped earlier/.test(e?.message ?? '');
