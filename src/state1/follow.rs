@@ -248,6 +248,8 @@ pub struct Follower<C: WorkCopy> {
     pub(super) turn: Duration,
     /// [`MAX_ABOVE`], but in the tests.
     pub(super) max_above: u64,
+    /// The chain's head when it was last asked for beside a merge.
+    chain: u64,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
     /// Whether more blocks may wait: the last step added or dropped one, or there was none.
@@ -304,6 +306,7 @@ impl<C: WorkCopy> Follower<C> {
             pace: Pace::new(0),
             turn: MERGE_TURN,
             max_above: MAX_ABOVE,
+            chain: 0,
             finalized_last: false,
             more_blocks: true,
         };
@@ -407,12 +410,12 @@ impl<C: WorkCopy> Follower<C> {
         Some((m.last, m.sent, m.started.elapsed()))
     }
 
-    /// Whether the head waits for the merge under way: where the chain's (`head`) is more than
+    /// Whether the head waits for the merge under way: where the chain's is more than
     /// [`MAX_ABOVE`] blocks above the copy, or where a new version could not name its slices.
     /// That is so when its cover is full, when the merge's account side was stored without
     /// the storage side (a stop between the two, by a build before issue 144), and when this
     /// follower took storage over and the slices the merge replaces have none.
-    fn waits_for_merge(&self, head: u64) -> bool {
+    fn waits_for_merge(&self) -> bool {
         let Some(m) = &self.merging else {
             return false;
         };
@@ -421,7 +424,7 @@ impl<C: WorkCopy> Follower<C> {
             .is_some_and(|c| c.len() >= versions::max_cover(self.storage.is_some()));
         let bare = |((_, last), s): (&(u8, u64), &StoredSlice)| *last <= m.last && s.m7.is_none();
         !m.accounts
-            || head > m.last + self.max_above
+            || self.chain > m.last + self.max_above
             || full
             || (self.storage.is_some() && self.state.stored.iter().any(bare))
     }
@@ -436,10 +439,13 @@ impl<C: WorkCopy> Follower<C> {
         if self.merging.is_none() {
             self.merge(src, out)?;
         }
-        let waits = self.merging.is_some() && {
-            let head = src.head()?;
-            self.waits_for_merge(head)
-        };
+        // A node that does not answer ends no merge the head waits for: the last answer stands.
+        if self.merging.is_some()
+            && let Ok(head) = src.head()
+        {
+            self.chain = head;
+        }
+        let waits = self.waits_for_merge();
         if let Some(m) = &mut self.merging {
             // A short turn while blocks wait to be added, and no pace while none can be.
             let turn = if self.more_blocks && !waits {

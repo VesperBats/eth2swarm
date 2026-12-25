@@ -129,6 +129,8 @@ struct Chain {
     lag: u64,
     tries: Option<Tries>,
     codes: Vec<(B256, Vec<u8>)>,
+    /// The node does not answer.
+    down: bool,
 }
 
 impl Chain {
@@ -197,9 +199,11 @@ impl Chain {
 
 impl Source for Chain {
     fn finalized(&mut self) -> Result<u64> {
+        ensure!(!self.down, "the node is down");
         Ok(self.tip().saturating_sub(self.lag).max(S))
     }
     fn head(&mut self) -> Result<u64> {
+        ensure!(!self.down, "the node is down");
         Ok(self.tip())
     }
     fn header(&mut self, n: u64) -> Result<Header> {
@@ -311,6 +315,7 @@ impl Setup {
                 blocks: vec![],
                 lag: 70,
                 tries: Some(Tries::with_slices(store).unwrap()),
+                down: false,
                 codes: vec![],
             },
             out,
@@ -704,6 +709,37 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     for n in [171, 180, 200] {
         t.check(S + n);
     }
+}
+
+/// A follower far behind the chain when a merge begins adds no block beside it, though it
+/// holds hardly any, and a node that stops answering then does not end the merge.
+#[test]
+fn far_behind_the_chain_the_head_waits_for_a_merge() {
+    let mut t = Setup::new("behind");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    f.max_above = 70;
+    let merge = 256;
+    t.grow(merge + 71, "");
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    let tip = f.tip().0;
+    assert!(tip < merge + 5, "{tip}");
+    f.step(&mut t.chain, &mut t.out).unwrap();
+    t.chain.down = true;
+    while f.merging().is_some() {
+        assert_eq!(f.tip().0, tip);
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.merged, merge);
+    assert!(f.step(&mut t.chain, &mut t.out).is_err());
+    t.chain.down = false;
+    t.run(&mut f);
+    assert_eq!(f.tip().0, merge + 71);
+    t.check(merge + 71);
 }
 
 /// An accounts-only follower stopped in the middle of a merge, then taken over with storage:

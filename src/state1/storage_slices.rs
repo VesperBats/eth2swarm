@@ -115,8 +115,14 @@ impl StorageSlices {
         for e in std::fs::read_dir(dir)?.flatten() {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("entries") && name.ends_with(".tmp") {
-                let _ = std::fs::remove_file(e.path());
+            if name.starts_with("entries")
+                && name.ends_with(".tmp")
+                && let Err(err) = std::fs::remove_file(e.path())
+            {
+                tracing::warn!(
+                    "state1 storage: {} could not be removed: {err}",
+                    e.path().display()
+                );
             }
         }
         let s = Self {
