@@ -117,7 +117,8 @@ impl Out for SinkOut {
 }
 
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new. A merge's records are sent at `merge_rate` a second (0: as fast as they are made).
+/// new. A merge's records are sent at `merge_rate` a second beside the head (0: as fast as
+/// they are made).
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     dir: &Path,

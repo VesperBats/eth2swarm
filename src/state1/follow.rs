@@ -241,14 +241,14 @@ pub struct Follower<C: WorkCopy> {
     storage_head: Vec<StorageDiff>,
     /// The codes stored in this run: many contracts share one.
     codes: std::collections::HashSet<B256>,
-    /// How fast a merge's records are sent.
+    /// How fast a merge's records are sent while the head goes on beside it.
     pub pace: Pace,
     /// How long one step sends them before it looks for a new block.
     pub(super) turn: Duration,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
-    /// Whether the last step added a block: more may wait.
-    added_last: bool,
+    /// Whether more blocks may wait: the last step added or dropped one, or there was none.
+    more_blocks: bool,
 }
 
 fn diff_path(dir: &Path, n: u64) -> PathBuf {
@@ -301,7 +301,7 @@ impl<C: WorkCopy> Follower<C> {
             pace: Pace::new(0),
             turn: MERGE_TURN,
             finalized_last: false,
-            added_last: false,
+            more_blocks: true,
         };
         ensure!(
             f.state.merged == n || f.state.merged + 1 == n,
@@ -430,7 +430,7 @@ impl<C: WorkCopy> Follower<C> {
         let waits = self.waits_for_merge();
         if let Some(m) = &mut self.merging {
             // A short turn while blocks wait to be added, and no pace while none can be.
-            let turn = if self.added_last && !waits {
+            let turn = if self.more_blocks && !waits {
                 self.turn / 20
             } else {
                 self.turn
@@ -445,7 +445,7 @@ impl<C: WorkCopy> Follower<C> {
                 return Ok(true);
             }
         }
-        self.added_last = false;
+        self.more_blocks = false;
         let (copy_n, _) = self.copy.block();
         let finalized = src.finalized()?;
         let more = self.merging.is_none() && finalized > copy_n && !self.head.is_empty();
@@ -477,6 +477,7 @@ impl<C: WorkCopy> Follower<C> {
                 && src.header(probe)?.hash != ours
             {
                 self.drop_tip()?;
+                self.more_blocks = true;
                 return Ok(true);
             }
         }
@@ -487,9 +488,10 @@ impl<C: WorkCopy> Follower<C> {
         let h = src.header(tip + 1)?;
         if h.parent == tip_hash {
             self.add(src, out, h)?;
-            self.added_last = true;
+            self.more_blocks = true;
         } else if tip > copy_n {
             self.drop_tip()?;
+            self.more_blocks = true;
         } else {
             bail!(
                 "state1 follow: the source's block {} does not follow the working copy's \

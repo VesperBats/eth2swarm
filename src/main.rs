@@ -548,7 +548,8 @@ enum Command {
         concurrency: usize,
         /// Records a second sent of a large merge, which runs beside the head: below what the
         /// node (or, with --out, the uploader) takes, so that new blocks do not wait behind
-        /// them. 0: as fast as they are made.
+        /// them. 0: as fast as they are made, as always while the head has to wait for the
+        /// merge.
         #[arg(long, default_value_t = 100)]
         merge_rate: u32,
     },
