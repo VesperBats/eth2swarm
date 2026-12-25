@@ -140,6 +140,25 @@ export function roleNames(bits) {
   return ROLES.filter(([b]) => bits & b).map(([, n]) => n).join(', ');
 }
 
+const unreadText = (g) => (g.first === null ? `up to block ${count(g.last)}` : `for blocks ${count(g.first)} to ${count(g.last)}`);
+
+/**
+ * What an address page of `a` (`Chain.addressEntries`) cannot show: the blocks no index
+ * covers, and an older index that the node did not return. Empty when nothing is missing.
+ */
+export function indexNote(a) {
+  const gaps = a.gaps.length ? `No index covers ${a.gaps.map((g) => `blocks ${count(g.first)} to ${count(g.last)}`).join(', ')}: what is there is missing above. ` : '';
+  const unread = a.unread ? `The node did not return the older index ${unreadText(a.unread)}: what is there is missing above. Reload to ask again, or choose another node in the settings. ` : '';
+  return gaps + unread;
+}
+
+/** Why an address page of `a` has no row; `before`: it is a page of older appearances. */
+export function noAppearance(a, before) {
+  if (a.entries.length) return 'No transaction or log on this page of its appearances; see every appearance, or older ones.';
+  if (a.unread) return `No ${before ? 'older ' : ''}appearance in the index this node returned. There is an older index ${unreadText(a.unread)}, which it did not return.`;
+  return before ? 'No older appearance.' : 'No appearance in this explorer\'s window.';
+}
+
 /**
  * A checked claim's verdict: `{ok, text}`. Every claimed bit but the trace one must be
  * shown by the block, or be undecided (not checked). "verified" names only what the block
