@@ -59,6 +59,10 @@ struct State {
     /// own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cheapest_from: Option<u64>,
+    /// The last block whose slices a backfill may have begun, once a follower went on from
+    /// here ([`StorageSlices::hand_over`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handed: Option<u64>,
 }
 
 pub struct StorageSlices {
@@ -101,6 +105,7 @@ impl StorageSlices {
                 hash: None,
                 slices: vec![],
                 cheapest_from: None,
+                handed: None,
             },
             Err(e) => return Err(e.into()),
         };
@@ -142,22 +147,32 @@ impl StorageSlices {
         Ok(())
     }
 
-    /// A follower at block `n` goes on from here, by its own choice of the search. Refused
-    /// when a backfill that took the cheapest counts was stopped before the slices of block
-    /// `n` were all stored: the follower would write them again by its own.
-    pub fn hand_over(&mut self, n: u64) -> Result<()> {
-        if self.state.cheapest_from.is_none() {
-            return Ok(());
+    /// A follower goes on from here. The block after the last whose slices are all stored may
+    /// have been begun by a backfill, so its slices stay with the backfill's search
+    /// ([`Self::search_of`]).
+    pub fn hand_over(&mut self) -> Result<()> {
+        if self.state.handed.is_none() {
+            self.state.handed = Some(self.state.merged + 1);
+            self.save()?;
         }
-        ensure!(
-            self.state.merged >= n || self.search(self.state.merged + 1) == Search::FirstFit,
-            "{} is of a backfill stopped at block {}, before the slices of block {n} were \
-             stored: run state1-storage-backfill --to {n} again first",
-            self.dir.display(),
-            self.state.merged
-        );
-        self.state.cheapest_from = None;
-        self.save()
+        Ok(())
+    }
+
+    /// A backfill goes on from here, whether or not a follower opened it before.
+    pub fn take_back(&mut self) -> Result<()> {
+        if self.state.handed.take().is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// How a follower that would search by `own` searches the chunk counts of a slice that
+    /// ends at block `last`.
+    pub fn search_of(&self, last: u64, own: Search) -> Search {
+        match self.state.handed {
+            Some(handed) if last <= handed => self.search(last),
+            _ => own,
+        }
     }
 
     /// How a backfill searches the chunk counts of a slice that ends at block `last`.

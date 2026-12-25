@@ -424,8 +424,8 @@ stored (a version is sent only after everything it names), then start the follow
 backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
 `n` it had published keep their versions. `--cheapest-chunk-counts` (state1-versions.md,
 *Changing the search*) is given to each of the two commands that is to use it: the follower
-does not take it from the backfill, and refuses a backfill told so that was stopped before
-block `n` was done. The form listing is one step of about 8 minutes on
+does not take it from the backfill. Only the block after the last one the backfill finished
+stays with the backfill's search, since it may have begun it. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10

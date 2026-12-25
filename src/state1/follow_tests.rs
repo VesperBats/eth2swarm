@@ -655,5 +655,14 @@ fn a_follower_takes_the_cheapest_counts_only_when_told_and_never_for_a_sent_slic
     for n in S + 1..=last {
         check(&out, &chain, n, &keys[20..30]);
     }
+    // Head blocks without a version whose slices a restart forgot are still known as sent.
+    let n = f.copy.block().0;
+    f.state.stored.retain(|(_, last), _| *last <= n);
+    f.state.versions.clear();
+    f.state.cheapest_from = None;
+    std::fs::write(&path, serde_json::to_vec(&f.state).unwrap()).unwrap();
+    let mut f = Follower::open(&dir, f.copy, None, &mut out).unwrap();
+    f.take_cheapest_counts().unwrap();
+    assert_eq!(f.state.cheapest_from, Some(last + 2));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -70,6 +70,7 @@ impl<'a> Slices<'a> {
                  copy at the base block"
             );
         }
+        side.take_back()?;
         let mut hook = Self {
             side,
             out,

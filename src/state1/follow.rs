@@ -280,7 +280,7 @@ impl<C: WorkCopy> Follower<C> {
         let sent_to = sent_to(&state, n);
         let mut storage = storage;
         if let Some(side) = &mut storage {
-            side.hand_over(n)?;
+            side.hand_over()?;
         }
         let mut window = VecDeque::new();
         let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
@@ -530,7 +530,7 @@ impl<C: WorkCopy> Follower<C> {
                         level,
                         n,
                         &h.hash,
-                        self.search(n),
+                        side.search_of(n, self.search(n)),
                         &above,
                         &end,
                         &mut |id, rec| out.put(id, rec),
@@ -707,6 +707,7 @@ impl<C: WorkCopy> Follower<C> {
         let Some(side) = &mut self.storage else {
             return Ok(());
         };
+        let search = side.search_of(n, search);
         // Where the slices stood before this block's.
         let (merged, merged_hash) = side.merged();
         if merged == n && merged_hash.is_none_or(|h| h == hash) {
