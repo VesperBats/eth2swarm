@@ -9,13 +9,16 @@ in the verification core, tested on synthetic histories. The follower writes sto
 with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), from the block
 `state1-storage-backfill` brought its slices to. The step API and the browser read slots and
 code at a version too (`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`).
+Small codes can be packed into the slices (*Small codes*, issue 229): built, off until the
+follower is started with `--pack-small-codes` (*Owner decisions*).
 state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
 - the **storage tries**: the base's companion and storage records (state-on-swarm.md,
   *Base*) and the slices' storage sections (state1-versions.md, *Slices*);
-- **contract code**, one record per code hash.
+- **contract code**: one record per code hash, or, once small codes are packed, a code of at
+  most 255 bytes in the slices of the blocks that brought it (*Small codes*).
 
 It fixes the formats, the rules that decide which form a contract takes, what a reader
 fetches and checks, and how the base builder and the follower write them. *Owner
@@ -34,7 +37,8 @@ the writers upload to.
 | Read | Proven by | Round trips after the header |
 |---|---|---|
 | A slot, or that it is zero | the storage trie rebuilt from the records equals the account's `storageRoot`, the account proven as today | 2 for a small contract, 3 for a large one |
-| Code | `keccak256(code)` equals the account's `codeHash` | 3 for code up to 4,088 bytes, 4 for longer code (the record names its data chunks) |
+| Code of at most 255 bytes that a block from `codes_from` on brought (*Small codes*) | `keccak256(code)` equals the account's `codeHash` | 2, one more for each height of a slice's tree of small codes above its leaves |
+| Any other code | as above | 3 for code up to 4,088 bytes, 4 for longer code (the record names its data chunks); at a version, one more for each height above the leaves after the first |
 
 The counts assume nothing is split. Every split level (a ground companion, a storage
 bucket that overflows, a slice's chunk below the cut) adds one round trip, as a split
@@ -123,7 +127,7 @@ slots, with *the candidate* the `b` its size alone gives:
 
 ## Records
 
-Kinds 38 to 45, new (state1 has 21 to 26, 30 and 35 to 37; checked against the other
+Kinds 38 to 45, 48 and 49, new (state1 has 21 to 26, 30 and 35 to 37; checked against the other
 datasets' kinds when this merges). Identifiers follow state1.md's rules; `<a>` is the
 account key (the hashed address) and `<c>` a code hash, each as `0x` and 64 lower-case hex
 digits; `<q>` a prefix as its bits' value in decimal; `<P>` a nibble path in lower-case hex.
@@ -136,7 +140,9 @@ digits; `<q>` a prefix as its bits' value in decimal; `<P>` a nibble path in low
 | Storage bucket, contract `a`, `b`-bit prefix `q` | `keccak256("eth:<chain>:state1:<S>:storage:<a>:bucket:<q>")` | `StorageBucketRecord` (kind 40) |
 | Storage node, contract `a`, slot-key path `P` | `keccak256("eth:<chain>:state1:<S>:storage:<a>:node:<P>")` | `StorageNodeRecord` (kind 41) |
 | Code `c` | `keccak256("eth:<chain>:state1:code:<c>")` | `CodeRecord` (kind 42) |
-| Version with storage, state root `R` | `keccak256("eth:<chain>:state1:version:<R>")` | `VersionRecord` (kind 43) |
+| Small codes of slice `(k, h)`, root | `keccak256("eth:<chain>:state1:slice:<k>:<h>:8")` | `CodeTreeRecord` (kind 48) |
+| Small codes of slice `(k, h)`, record `i` at height `t` below the root | `keccak256("eth:<chain>:state1:slice:<k>:<h>:8:<t>:<i>")` | kind 48 |
+| Version with storage, state root `R` | `keccak256("eth:<chain>:state1:version:<R>")` | `VersionRecord` (kind 43, or 49 with the small codes in the slices) |
 | Slice `(k, h)` section 7, chunk `i` | `keccak256("eth:<chain>:state1:slice:<k>:<h>:7:<i>")` | `StorageSliceRecord` (kind 44) |
 | Slice `(k, h)`, contract `a`, section `t`, chunk `i` | `keccak256("eth:<chain>:state1:slice:<k>:<h>:storage:<a>:<t>:<i>")` | kind 44 |
 | Below the cut of such a section-0 chunk, path `P` | `keccak256("eth:<chain>:state1:slice:<k>:<h>:storage:<a>:0:<i>:<P>")` | `StorageSliceNodeRecord` (kind 45) |
@@ -206,6 +212,9 @@ storage reader accepts them below the cut and only there.)
 | for form 0: `code` | bytes | the code, up to 4,088 bytes |
 | for form 1: `length`, `chunks` | u32, then 32 bytes each | the code's length and the addresses of the content-addressed chunks holding it, 4,096 bytes each but the last |
 
+Once small codes are packed, the follower and the backfill write one only for a code of more
+than 255 bytes: a shorter one is in the slices (*Small codes*). The base at block 26,651,700 has one for every code.
+
 Found by the code hash, the same identifier for every base. A reader checks `keccak256` of
 the code against the account's `codeHash`. EIP-170 caps code at 24,576 bytes, at most six
 chunks, so the record names them all and no Swarm file root is needed: a longer code is
@@ -217,7 +226,7 @@ the code alone), stamped on the new base's batch, with its data chunks. The foll
 writes the code of contracts created during the generation on the generation's batch.
 Nothing is ever written twice with different bytes.
 
-### `VersionRecord` (kind 43)
+### `VersionRecord` (kind 43 and kind 49)
 
 Kind 35 with one more number per cover entry: `m` for section 7, after section 6's. 65
 bytes an entry, so kind 43 holds at most 62 (kind 35 keeps 64; a cover is at most 42 at
@@ -225,6 +234,14 @@ bytes an entry, so kind 43 holds at most 62 (kind 35 keeps 64; a cover is at mos
 at the same identifier. **The account reader must accept kind 43 before the follower writes
 one**: `vread` decodes both kinds and ignores section 7's `m` for an account read. The
 follower switches to kind 43 only after a release whose reader does.
+
+**Kind 49** has the bytes of kind 43 with one u64 more, right behind the header: `codes_from`,
+the first block whose small codes are packed (*Small codes*). Every slice of the cover that
+ends at that block or later has section 8; a code of an earlier block has a code record, as
+every code has at kind 43. `codes_from` is above the generation's start and at most the
+version's block; a decoder refuses any other, since kind 43 says that no code is packed. 62
+cover entries still fit. The same rule holds: no follower writes kind 49 before a release
+that reads it.
 
 ### `StorageSliceRecord` (kind 44) and `StorageSliceNodeRecord` (kind 45)
 
@@ -240,8 +257,8 @@ one record is written in parts, by the rule of state1-versions.md (*As built*, *
 parts*) with 4,090 bytes of room a record instead of 4,091: part 0, at the chunk's own
 identifier, is a `SliceMoreRecord` (kind 47) whose header is followed by the part byte (0 or
 1, as kind 44's), then the part count, the first group key of each later part, and its own
-groups; every later part is a kind-44 record. The `m` search stops at `4·lo` as section 0's
-does. No storage slice was published before this rule.
+groups; every later part is a kind-44 record. The `m` search is section 0's, first
+fit or cheapest as the publisher is told. No storage slice was published before kind 47.
 
 ### Byte layout
 
@@ -293,7 +310,10 @@ bucket, one entry per contract that changed, sorted by account key:
   prefix), section `t` from 1 to `D` its hash groups (group key the parent's
   `4(t − 1)`-bit position). These follow the account sections' forms and rules, with slot
   entries for accounts and no crown, in kind-44 records (`part` 1) and kind-45 records below
-  the cut. `complete` is set in the slice of a re-cut: every bucket complete and every group
+  the cut, where a node that has a record from before the slice, at the same path, is not
+  written again, whatever changed above it, once the publisher is told so
+  (state1-versions.md, *Below the cut*). `complete` is set in the
+  slice of a re-cut: every bucket complete and every group
   of the trie, so no older slice or base record of it is needed. A bucket without a slot
   and a node that is not there have no group: absent from a complete contract means empty.
   A slice is complete when the contract's form or `b` differs between its two ends, whatever
@@ -325,7 +345,108 @@ sections do; a merge writes form 4 again when the merged changes still fit.
 children referenced by hash, as in the base.
 
 The design's section 8 (storage hash entries) is now the large contracts' own sections 1
-to `D`, so a cover names no section 8.
+to `D`. The number is used for the small codes instead, whose root a reader finds without a
+count, so a cover names none for it.
+
+## Small codes
+
+A code record costs a whole chunk however short its code is, and since EIP-7702 a
+transaction can bring many: a list of authorizations gives one account each a code of 23
+bytes (`0xef0100` and the target's address), and every new target is a new code. An
+authorization to an account that exists costs 25,000 gas at most, so 1 M gas buys 40 chunks
+(issue 229; `many_small_codes_in_a_block_cost_their_bytes` in
+`src/state1/storage_follow_tests.rs` shows it). So a code of **1 to 255 bytes** is packed.
+
+**What a slice holds.** Section 8 of a slice that ends at `codes_from` or later holds every
+code of 1 to 255 bytes that a block of the slice, from `codes_from` on, gave an account and which that account has
+at the block's end, each code once. An account may have lost the code again later in the
+slice; it stays, so that a merge is the union of its halves, however the blocks are grouped.
+
+**The tree.** The records of a section are a search tree over the code hashes:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `height` | u8 | 0 a leaf, 1 to 8 an index |
+| for a leaf: `count` | u16 | codes |
+| `codes` | `count` entries | a u8 length (1 to 255) and the code, in ascending order of the code's keccak256, which is not written |
+| for an index: `first` | u32 | the number of its first child, one height lower |
+| `count` | u16 | separators; the index has `count` + 1 children, numbered from `first` without a gap |
+| `separators` | `count` entries | a u8 length (1 to 32) and that many bytes, ascending as byte strings |
+
+A decoder refuses every other encoding, and a length of 0 in a leaf: that byte is reserved
+for an entry that names a longer code (issue 230).
+
+The writer fills each record before it begins the next, leaves first; a record is full when
+the next entry would make it longer than 4,096 bytes. The separator between two children is
+the shortest prefix of the first hash under the right one that the last hash under the left
+one does not start with. The one record left at the top is the root, under its own
+identifier; the others are numbered from 0 at their height. An index may have a single
+child, the last of its height. Every slice with a section 8 has a root, an empty leaf when no
+block brought a small code: a reader never asks for one that is not there.
+
+**Whoever picks the codes gains nothing by grinding them.** The records are cut where they
+are full, not at a prefix of the hash, so codes crowded into one range cost as much as any
+others; and the identifiers name the slice, not a code. A leaf holds 170 delegations, so 1 M
+gas buys a quarter of a chunk at a slice's first level.
+
+**Reading.** At a version of kind 49, after the account is proven: the slices of
+the cover that end at `codes_from` or later are searched side by side, their roots fetched in the account's own wave (their
+names hang on the version alone). An index leads to the child whose range holds the code
+hash. A code found is checked by its hash. If no slice has it, the code record is read; it is
+fetched with the first records below the roots, since most codes are not in the slices. At
+the base, and at a version of kind 35 or 43, the code record alone. Nothing proves that a
+code is missing from a tree: a wrong tree ends as a record that is not there, never as a
+wrong code.
+
+**Why 255 bytes.** Measured on mainnet (2026-12-24): 4,096 blocks from 26,694,855 on gave
+59,665 accounts a code, 51,056 of them a delegation, but only 4,344 distinct codes (176
+delegations), about one a block. A packed code is written again at about half of the slices'
+levels, a code record once, so packing pays below some 400 bytes. Records a block for these
+blocks' codes, longer ones included, by the limit: 4.60 at 23 bytes, 4.46 at 128, **4.40 at
+255**, 4.39 at 512, 4.41 at 1,024 and 5.15 at 4,088, against 3.64 with a record for each
+code. So ordinary blocks cost 0.76 records more, 0.2 % of the 416 a block (*Cost*), nearly
+all of it the roots of slices with little to hold. The curve is flat from 224 to 1,024, and
+255 fits the length in a byte.
+
+**The next base** (*planned*, with its builder) packs its small codes too, or every
+delegation of a generation would get its chunk there: the same tree with the root
+`keccak256("eth:<chain>:state1:<S>:codes")` and the other records
+`keccak256("eth:<chain>:state1:<S>:codes:<t>:<i>")`, holding every code of 1 to 255 bytes of
+the base's accounts, and no code record for them. Of the 3.03 M distinct codes at block
+26,476,544 some 0.77 M have at most 255 bytes, 112 MB together: about 28,000 chunks
+instead of 770,000. The kinds of that base's head and versions say so to a reader: new ones,
+with the bytes of today's. The base at block 26,651,700 stays as it is.
+
+**Versions of accounts only.** The versions published before storage (*The slices written
+before storage*) name no code. A code that one of their blocks brought has a code record from the backfill,
+which writes one for each until the codes are packed, and is read there too. If a backfill
+packs the codes of such blocks, or the start that takes storage over from it does so with
+the head blocks sent for accounts only, a small one is read only at a later version, one of
+kind 49 whose cover holds the block's slice, and is missing at the versions before.
+
+**Both formats, and the switch** (asked for by the owner, 2026-12-24). The kind of the version
+record tells a reader which format a block has, so one reader serves both. The follower
+writes the old one (kind 43, every code a record) until it is told to pack:
+
+1. Release a reader of kinds 43 and 49. Readers released before this (webapp-v0.5.0 and
+   older) refuse a version of kind 49, account reads included, so this comes first.
+2. Start the follower once with `--pack-small-codes`. It packs from the first block above its
+   finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
+   for good: a later start goes on so without the option. It refuses, and keeps nothing,
+   where the slices are not at the copy's block or lack one its cover names.
+
+Nothing stored before is written again and no backfill runs: the slices that end before
+`codes_from` have no section 8, and the code records of their blocks stay and are read. A version that
+was sent for a head block before the switch keeps its bytes, of kind 43; the codes of those
+blocks have both a record and a place in a slice. A merged slice that holds blocks of both
+times has a section 8 with the codes from `codes_from` on. The storage diffs and sidecars
+written before the switch have no codes, and are read as such.
+
+If the slices directory is lost after the switch and made again by a backfill, `codes_from`
+is lost with it: the backfill writes a record for every code, and the follower goes on in the
+old format. It refuses `--pack-small-codes` until the last block it sent with packed codes,
+and the one after, are final (`packed_to` in `follow.json`): the head slices already sent
+would otherwise get other codes under the same identifiers.
 
 ## Reading
 
@@ -340,8 +461,8 @@ After the version record, one round trip as for an account:
    contract that became large or was re-cut since has none there; its newest complete
    slice stands in, and the reader asks the base for nothing), and, from each slice whose section 7 names the contract in form 1, its chunk of
    each of the contract's sections (from the newest complete one on). Rebuild the top nodes from the merged bucket, the nodes above from
-   the merged groups, the root, and compare. For code: the code record of the proven
-   `codeHash`.
+   the merged groups, the root, and compare. For code: *Small codes*, whose roots are in
+   wave 1 when code is what is read, and the code record of the proven `codeHash`, for a code the slices do not have.
 
 Wave 2 fetches only slices in which the contract changed in form 1. A token that changes every block
 (USDT, `D` about 5) costs `D + 1` chunks a slice: about 60 for a cover of 10, beside wave
@@ -388,17 +509,19 @@ large contracts' sections from the database's view before and after the block, w
 finalized block, so a merge takes its two halves' storage changes from **storage
 sidecars**, written beside the account sidecars (`src/state1/sidecar.rs`) for every slice a
 later merge needs. It keeps each contract's form and `b`, re-cuts by the rule above, and
-writes the code of the block's created contracts. It writes kind 43 versions once a
-released reader accepts them, and a release names storage only once the storage base is
-stored.
+writes the codes the block brought: a record each, or, once it packs them, the small ones in
+the slices (*Small codes*). It writes kind 43 versions once a released reader accepts them,
+and a release names storage only once the storage base is stored.
 
 As built (`state1-follow --storage-slices <dir>`): the blocks' storage diffs hold each
 changed contract's form and changed slots before and after the block, so a slice's storage
 part is made from its blocks' diffs and the storage at its last block, and a sidecar is a
 diff over the slice's range (`src/state1/storage_slices.rs`). Form 3 (gone) is written for a
 contract that holds no slot at the slice's end if one of its blocks removed the account
-while it held slots, and left it none at the block's end. The codes a
-block brings are stored before its version; a code of over 4,088 bytes with its chunks.
+while it held slots, and left it none at the block's end. From
+the switch on (`--pack-small-codes`) the diffs and sidecars hold the blocks' small codes too,
+and a slice gets its section 8 from them. The codes that get records are stored before the
+block's version; one of over 4,088 bytes with its chunks.
 
 ### The slices written before storage
 
@@ -410,20 +533,39 @@ of the database at the base block it replays storage block by block through ever
 follower has published (the changes from our own Erigon's traces, as the storage job reads
 them), writing section 7, the contracts' sections and the storage sidecars of every slice
 still in a cover, at the follower's own `m` choices. Resumable in steps of at most 8 hours,
-each record a function of the chain alone. The follower writes kind-43 versions only from
+each record a function of the chain and, once the chunk counts or the reuse of held nodes
+are switched, of the directory's switch blocks (state1-versions.md, *Changing the search*).
+The follower writes kind-43 versions only from
 the first block after the backfill reaches it; the versions before stay kind 35, account
 reads only, since `version:<R>` is written once.
 
 As built, `ethswarm state1-storage-backfill --db <copy at the base block> --slices <dir>
 --base <S> --to <n>`: it lists the forms at the base block, replays to `n` and writes the
-slices of the cover of `n` only (a slice inside another is never read), with the codes of
-the blocks. The switch: stop the account follower at its finalized block `n`, run the
+slices of the cover of `n` only (a slice inside another is never read), with the codes
+of the blocks. The switch: stop the account follower at its finalized block `n`, run the
 backfill to that `n` (it goes on from an earlier run, so the bulk is done while the follower
 runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
 stored (a version is sent only after everything it names), then start the follower with the
 backfill's database as `--storage` and its directory as `--storage-slices`. The blocks above
-`n` it had published keep their versions. The form listing is one step of about 8 minutes on
+`n` it had published keep their versions. `--cheapest-chunk-counts` and
+`--reuse-held-nodes` (state1-versions.md, *Changing the search*, *Changing the rule*) are
+given to each of the two commands that is to use them: the follower does not take them from
+the backfill. Only the block after the last one the backfill finished
+stays with the backfill's rules, since it may have begun it. Once the follower has written
+storage slices, a backfill refuses to go on in that directory. One begun by an older build
+does not say whether a follower wrote from it: a backfill still goes on there, but takes no
+switch it did not have. The form listing is one step of about 8 minutes on
 mainnet that starts over if stopped.
+
+**Lost slices** (issue 252). A follower keeps in `follow.json` (`handed`) the last block whose
+storage slices went by the backfill's rules, and those; with its own two switches that says
+how every storage slice it has published was made. If its slices directory is lost, make the
+slices again in a new one, to the block its copy is at, with `state1-storage-backfill
+--switches-of <the follower's --work directory>` in place of the two switches: the same bytes
+under the same identifiers. A new directory made by other switches is refused before a slice
+is sent; one that another follower already published from is not told apart, so never give a
+follower another's. A follower that published storage by a build before this one, and whose directory
+is lost before it ran this one, counts as one without switches, as those builds had none.
 
 A contract cut differently at a slice's two ends is written whole from memory. Above 10
 million slots the slice builder stops with the contract's name instead: its sections then
@@ -447,6 +589,7 @@ Chunks on Wasp are free; on Swarm's mainnet they are the postage question.
 | Large contracts' buckets | about 32 to 45 M | most of the 1.69 B slots, a bucket a third to two thirds full |
 | Large contracts' path records | about 2 to 10 M | a sixteenth, eighth or quarter of the buckets, by `b`'s place in its nibble |
 | Code | about 7 M | 3.2 M distinct codes, 16.4 GB |
+| Small codes in the slices | about 5,500 a day more than a record a code | 0.76 records a block (*Small codes*) |
 | Storage slices | at least 2.1 M a day | measured on 362 mainnet blocks from 26,652,709 on (2026-12-22), form 4 up to 2,048 bytes: 416 records a block with the accounts' about 119. With 512 bytes the 362 blocks before took about 600. Merges up to level 9 only, so a lower bound |
 
 So a full base is about **59 to 80 M chunks**, and the writes grow from about 0.96 M a day
@@ -517,6 +660,25 @@ and form 4 up to 2,048 bytes instead of 512.
 on the text of PR 226 at 9edfaa7 and an explanation of it): a re-cut because a node above the
 cut is no branch keeps the highest candidate, one for a smaller size starts again at its own
 (*The shape of storage*).
+
+**Directed 2026-12-24** by the owner, in writing ("Do pr239 and pr237 in the same way: client
+reads both and then merge to the feature branch yourself", in the project's conversation,
+after "Make the code read both. deploy that and then start uploading in the new format" and
+"not immediately. when the funds are there to pay for the re-upload"): PR 237's rule for the
+records a slice leaves out goes in beside the one before it, and a publisher keeps the older
+one until the owner has it started with `--reuse-held-nodes` (state1-versions.md, *Below the
+cut*).
+
+**Asked for 2026-12-24 and 2026-12-25** by the owner, in writing, in the project's
+conversation (issue 229, PR 238): a client that reads both formats, the old one written until
+the owner has the switch made ("Make the code read both. deploy that and then start uploading
+in the new format", "not immediately"), and the PR merged into the feature branch ("merge
+them ON YOUR own to feature/state1-storage-versions"). **Answered 2026-12-25** by the
+owner, in writing ("Yes to the 238 format", in the project's conversation, on the text of PR
+238 at ecd04ca and a summary of it): *Small codes* as written: kind
+48, the tree and its identifiers, the limit of 255 bytes, no code record for a small code of
+a block from `codes_from` on, version kind 49 with that block, and the same tree in the next
+base. Nothing is written in this format before `--pack-small-codes` is used.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash

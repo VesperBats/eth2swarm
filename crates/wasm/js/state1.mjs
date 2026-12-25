@@ -100,9 +100,10 @@ export class State1 {
    * fetches of records the step will ask for next. Steps that share `fetched` (identifier →
    * the promise of its payload) fetch a record they all ask for once; steps that share
    * `stop` end at their next record once `stop.failed` is set. A refusal throws `VerifyError`, with
-   * `over` true when it ended the step.
+   * `over` true when it ended the step. Where a record is not there or is refused alone, the
+   * step goes on if `without(id, error)` says it can.
    */
-  async #drive(h, ahead, fetched = new Map(), stop = null) {
+  async #drive(h, ahead, fetched = new Map(), stop = null, without = null) {
     const get = (id) => {
       let p = fetched.get(id);
       if (!p) {
@@ -119,12 +120,16 @@ export class State1 {
       const step = this.#json([], () => this.#x().s1_next(h));
       if (step.need === 'done') return step.done;
       ahead?.(step.id, get);
-      const payload = await get(step.id);
       try {
-        this.e2s._call([bytes(step.id, 32), payload], (i, _, p, n) => this.#x().s1_feed(h, i, p, n));
+        const payload = await get(step.id);
+        try {
+          this.e2s._call([bytes(step.id, 32), payload], (i, _, p, n) => this.#x().s1_feed(h, i, p, n));
+        } catch (e) {
+          if (e instanceof VerifyError) e.over = this.e2s._call([], () => this.#x().s1_over(h))[0] === 1;
+          throw e;
+        }
       } catch (e) {
-        if (e instanceof VerifyError) e.over = this.e2s._call([], () => this.#x().s1_over(h))[0] === 1;
-        throw e;
+        if (!(e instanceof Missing || (e instanceof VerifyError && !e.over)) || !without?.(step.id, e)) throw e;
       }
     }
   }
@@ -393,11 +398,32 @@ export class State1 {
   }
 
   /** `{code}` of the account that the done read `read` proved. */
-  #code(read) {
+  #code(read, fetched = new Map()) {
     return this.#step(
       this.e2s._call([], () => this.#x().s1c_read(read)),
       async (h) => {
-        const c = await this.#drive(h);
+        // At a version the slices' small codes are searched side by side, a wave for each
+        // height of their trees; at the base every wave is empty.
+        const known = new Set();
+        // A slice's small codes that cannot be read are given up: the code may be elsewhere. If
+        // it is not, it may have been there, so that is the error to tell.
+        let lost = null;
+        const without = (id, e) => {
+          if (this.e2s._call([bytes(id, 32)], (i) => this.#x().s1c_skip(h, i))[0] === 0) {
+            // Unless the code record is a wrong one: then that is.
+            if (lost && !(e instanceof VerifyError)) throw lost;
+            return false;
+          }
+          lost ??= e;
+          return true;
+        };
+        const c = await this.#drive(h, (need, get) => {
+          if (known.has(need)) return;
+          for (const id of this.#json([], () => this.#x().s1v_wave(h))) {
+            known.add(id);
+            get(id);
+          }
+        }, fetched, null, without);
         if (c.kind === 'empty') return { code: new Uint8Array(0) };
         if (c.kind === 'inline') return { code: bytes(c.code) };
         const parts = await Promise.all(
@@ -484,25 +510,27 @@ export class State1 {
         throw new NoStorage(`the version of block ${block} publishes accounts only, no storage`);
       }
       return this.#slots(read, asked, fetched);
-    }, asked.unique.size > 0);
+    }, asked.unique.size > 0 ? 's1v_storage_wave' : null);
   }
 
   /**
    * The code of the account at `address` at the block of `header`, as `accountAt()` takes
    * it: its answer, with `code` as `code()` gives it. The code of a contract created after
    * the base is there only if a follower that writes storage published the block that
-   * created it: `Missing` otherwise.
+   * created it: `Missing` otherwise. A code of at most 255 bytes that a block after the
+   * base gave an account is in that block's slice, whose tree of small codes is searched
+   * (docs/state1-storage.md, *Small codes*); any other has a code record.
    */
   async codeAt(address, header) {
-    return this.#accountAt(address, header, 'codeAt', (read) => this.#code(read));
+    return this.#accountAt(address, header, 'codeAt', (read, _, fetched) => this.#code(read, fetched), 's1v_code_wave');
   }
 
   /**
    * `accountAt()`, then `then(h, at, fetched)` for a present account, as `#account` does;
-   * `fetched` holds the records fetched so far, with `ahead` the first a slot read asks for
-   * among them.
+   * `fetched` holds the records fetched so far, those that the module's export `ahead` lists
+   * (the first a slot or code read asks for) among them.
    */
-  async #accountAt(address, header, name, then, ahead = false) {
+  async #accountAt(address, header, name, then, ahead = null) {
     if (!Number.isInteger(header?.number) || typeof header.rlp !== 'string') {
       throw new TypeError(`${name}() needs a verified header`);
     }
@@ -524,8 +552,8 @@ export class State1 {
         if (wave.length < 2) return;
         waved = true;
         for (const id of wave) get(id);
-        // Named by the address alone: in the account's round trip.
-        if (ahead) for (const id of this.#json([], () => this.#x().s1v_storage_wave(h))) get(id);
+        // Named by the version and the address alone: in the account's round trip.
+        if (ahead) for (const id of this.#json([], () => this.#x()[ahead](h))) get(id);
       }, fetched);
       const result = {
         block: header.number,

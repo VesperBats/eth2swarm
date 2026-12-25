@@ -72,8 +72,8 @@ below, this section holds:
   lc1's postage record, 32 and 33 are logs1's, and 34 is reserved by lc1's fill record
   (PR 139, not merged yet: whichever of the two merges second checks the numbering again). The record
   below the cut of a slice is a kind of its own, 37. `ReadyRecord` keeps 30. Part 0 of a
-  chunk in parts is `SliceMoreRecord`, kind 47 (*Chunk parts*; 38 to 45 are storage's, 46
-  lc1's batch list).
+  chunk in parts is `SliceMoreRecord`, kind 47 (*Chunk parts*; 38 to 45, 48 and 49 are storage's,
+  46 lc1's batch list).
 - **Slices are aligned to absolute block numbers** (as state-on-swarm.md has it), not to
   `S`: a level-`k` slice holds the `2^k` blocks that end at a multiple of `2^k`. The cover
   of `(S, N]` is any tiling of it by such slices, newest first, the oldest starting at
@@ -90,18 +90,24 @@ below, this section holds:
   group key, nothing else. A reader computes the chunk from `m` and refuses a group outside
   it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
-  written, empty ones too. `m` is the first count, in this search, at which every chunk
-  fits a record, searched from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
-  `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it). There it stops if every chunk fits in at most 1,023 parts
-  (a chunk that does not fit a record continues in parts, below); past it, `m` is the first
-  count in this search (stepping on by `max(1, ⌊m / 64⌋)`) at which every chunk does. Never past `2^bits`, which always fits. The search is part of the format, since `m` places every group and names every
-  record below the cut; it can pass over the smallest fitting `m` (`slice::choose_m`,
-  pinned by a test). The bound is there for a dense spot of the key space: two adjacent
-  groups that do not fit one record together need a chunk boundary exactly between them,
-  which an unbounded search finds only near `2^bits` (2^23 chunks in section 0), and
-  anyone can make such a spot with a few transfers to ground addresses (claude-review of
-  PR 174; the owner's decision to fix it before the merge, 2026-12-15; this design and its
-  bound signed off by the owner on 2026-12-16, PR 180).
+  written, empty ones too. `m` is found by a search, which is part of the format, since `m`
+  places every group and names every record below the cut (`slice::choose_m`, pinned by
+  tests). There are two, and a reader need not know which: it takes `m` from the version and
+  never repeats the search. A publisher uses the older one (**first fit**, *The rules before
+  it*) until it is started with `--cheapest-chunk-counts` (**cheapest**, issue 232; the owner's
+  order, 2026-12-24: readers of both first, publishing later):
+  - The counts tried go from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
+    `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it), never past
+    `2^bits`.
+  - A count fits when every chunk fits in at most 1,023 parts (a chunk that does not fit a
+    record continues in parts, below).
+  - The cost of a count is the records the section is then written in (one a chunk, and one
+    for every later part) plus 4 for every chunk in parts.
+  - `m` is the count of the lowest cost among those that fit, the smallest on a tie. If none
+    up to `4·lo` fits, the steps go on to the first that does; `2^bits` always fits.
+
+  The 4 is a weight between postage and reading: a key past part 0 costs its reader one more
+  round trip.
   - **Chunk parts.** A chunk whose groups do not fit one record is written in parts, each
     holding as many whole groups as fit, in order. Part 0, at the chunk's identifier, is a
     `SliceMoreRecord` (kind 47): the part count `P` (u16, 2 to 1,023), the first group key of
@@ -115,21 +121,55 @@ below, this section holds:
     before. The writer's split is greedy, part 0's room less its index
     (`versions::chunk_split`), and only it is canonical; the reader does not check that a
     split is the writer's, and another one reads the same groups.
-  - **What a dense spot costs.** Up to 1,023 parts a chunk (part 0 then all index), a dense
-    spot costs its own bytes and at most one more record to a reader. A chunk so holds at
-    most 1,022 groups that cannot share a part (at 1,023 parts, part 0 is all index). Past
-    that, `m` grows: 1,023 such groups in one chunk's range (about 2 KB each, some 512
-    records' worth) drive it to about `2^bits / 1,022`, about 8,200 chunks in section 0,
-    however much more there is. That is the bound: an attacker paying for some 45,000
-    account changes in adjacent buckets costs a slice some 8,200 records, where before two
-    changed buckets cost it 2^23.
+  - **What a dense spot costs** by the cheapest count. Two adjacent groups that do not fit one record together
+    need a chunk boundary exactly between them, and anyone can make such a spot with a few
+    transfers to ground addresses. It costs its own parts: the rest of the section keeps the
+    count it would have without it, but for the step of the search (1/64) and a lower bound
+    that counts the spot's own bytes. One spot has a limit: a chunk holds at most 1,022
+    groups that cannot share a part (at 1,023 parts, part 0 is all index). From 1,023 such
+    groups on (about 2 KB each, some 512 records' worth) `m` grows to about `2^bits / 1,022`,
+    about 8,200 chunks in section 0, however much more there is, unless `4·lo` is above that
+    anyway. An attacker pays for some 45,000 account changes in adjacent buckets for it.
+  - **The rules before it.** The first search took the first count at which every chunk fits
+    one record, which a dense spot drove to `2^bits` (2^23 chunks in section 0; claude-review
+    of PR 174). The second, first fit (signed off by the owner on 2026-12-16, PR 180), takes the
+    first count tried at which every chunk fits one record, stops at `4·lo` if every chunk
+    fits its parts there, and past it takes the first at which every chunk does. Ordinary blocks have dense spots too: the level-14 slice
+    that ends at mainnet block 26,689,536 took `4·lo`, 79,956 chunks and 79,960 records in
+    section 0. By the cost its groups take 27,248 chunks and 27,683 records, 1.6 % of the
+    chunks in parts (*measured* 2026-12-24 from its records on Wasp):
+
+    | Level | Groups | `lo` | Records, first fit | Records, cheapest | Chunks in parts, cheapest |
+    |---|---|---|---|---|---|
+    | 3 | 2,858 | 48 | 65 | 65 | 0 |
+    | 6 | 15,352 | 255 | 405 | 354 | 7 |
+    | 8 | 53,042 | 815 | 1,442 | 1,162 | 12 |
+    | 10 | 114,021 | 1,777 | 3,079 | 2,481 | 34 |
+    | 12 | 441,819 | 7,234 | 16,162 | 10,143 | 138 |
+    | 13 | 641,448 | 9,996 | 20,685 | 13,696 | 285 |
+    | 14 | 1,211,576 | 19,989 | 79,960 | 27,683 | 433 |
   - **Older work.** A reader built before kind 47 refuses a chunk in parts, so readers
-    update before a writer that writes them; and a follower's work directory from before
-    this rule can rebuild a slice with another `m`, so a dataset written before it starts
-    anew (no head slice was published on mainnet before it). Storage slices
-    (docs/state1-storage.md, section 7 and the contract sections) use section 0's
-    placement rule and `m` search, and this rule, kind 47 included
-    (state1-storage.md, *Chunk parts*).
+    update before a writer that writes them. Every webapp release reads them.
+  - **Changing the search.** A slice sent again after a restart must be the same bytes. So
+    `--cheapest-chunk-counts` holds from the first block on that no earlier run can have sent
+    a slice for, and every slice that ends before it keeps first fit. The block is kept
+    (`cheapest_from` in the follower's `follow.json`, and in a backfill's `slices.json`), and
+    later runs go by it with or without the flag. A follower that ran an older build runs
+    once without the flag first, until the blocks it had published are final: that build did
+    not record the last block it sent. Nothing published is written again:
+    only slices that end at or after the block get cheaper.
+    - A build from before the flag must not run in that directory afterwards. It drops the
+      block and sends the head's slices again by first fit: other bytes under identifiers
+      already stored. Builds since then refuse a state file with a field they do not know.
+    - The block is known to its directory only. A second directory that writes slices of
+      blocks already published under the same owner (a backfill started over, or later a
+      follower over the next base) takes a block of its own, and so writes other bytes
+      under the same identifiers. So go on in the old directory. For a follower's storage
+      slices there is a way back when theirs is lost: `follow.json` keeps the rules they all
+      went by, `state1-storage-backfill --switches-of` makes them again by these, and the
+      follower refuses a directory made by others (state1-storage.md, *Lost slices*).
+  - Storage slices (docs/state1-storage.md, section 7 and the contract sections) use section
+    0's placement rule, both searches and kind 47 (state1-storage.md, *Chunk parts*).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:
@@ -156,15 +196,26 @@ below, this section holds:
   same accounts fit both or neither) or form 1 (the node's RLP and the mask of its children
   this slice holds). A slice writes the records below a top that the bucket's
   representation before it does not already hold: all of them when the bucket was a list
-  before. Otherwise, going down from the tops, a child of a written node is skipped only
-  when that node's own node before the slice (at the same path, held in node form) named
-  the child by the same step and reference; below a node written with no node at its path
-  before, everything is written, even a subtree held before at the same paths through
-  another parent. A node whose shape changed (a branch collapsed, an extension split) has a
-  new reference, so it is simply written again, and so is what lies below it when its path
-  is new: one account that splits or joins an extension above a split subtree rewrites
-  that subtree. Extensions below depth 6 are rare in the account trie, so the rule is kept
-  simple.
+  before. Otherwise, going down from the tops, a child of a written node is skipped when
+  that representation holds a record of the same node (the same reference) at the same
+  path, whatever the nodes above it were. Whether it does is found by following the nodes
+  before the slice from their top down to that path, as a reader follows an older source.
+  So one account that splits or joins an extension above a split subtree costs the nodes on
+  its own path, not the subtree. An unchanged node is still written where the representation
+  before held it only inside a leaf-form record further up.
+  - **The rule before** (issue 228) skipped a child only when the node at its parent's own
+    path before the slice named it by the same step, so such an account had the whole
+    subtree written again, at every block if it came and went. Slices written by that rule
+    hold more records than needed and read the same: one cover may name slices of both, and
+    the reader did not change. The reader of webapp 0.4.0, built from its tag, read slices of
+    the new rule and of both mixed (2026-12-25: 72 versions of the test histories, 1,980
+    reads, all right); 0.1.0 to 0.3.0 walk an account by the same code.
+  - **Changing the rule.** A publisher keeps the rule before until it is started with
+    `--reuse-held-nodes` (`state1-follow`, `state1-storage-backfill`; the owner's order,
+    2026-12-24: readers of both first, publishing later). The block it holds from is found,
+    kept (`reuse_from`) and limited as `cheapest_from` is (*Changing the search*, above).
+    Nothing published is written again. A follower that takes over from a backfill needs the
+    flag itself; only the block the backfill may have begun still goes by the backfill's.
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the
@@ -173,12 +224,16 @@ below, this section holds:
   Merge oldest first: a bucket's changes apply to its list, a complete form replaces it, a
   form 1 makes the bucket a node tree whose newest top nodes count; each group takes the
   newest reference of each child. Rebuild the root with the version's crown and compare it
-  with the state root. Below the cut, walk the key's path: at each node, the sources that
-  hold a record of it (the base's split records and form-1 slices, newest first) are asked,
-  in their own node's terms, whether they hold the child; the newest that does must hold
-  the node its parent names (its hash, or its accounts rebuilt); the older ones only say
-  where unchanged nodes further down are held: an older source is asked only when the
-  newer ones do not hold the child, so a walk usually takes one record a level.
+  with the state root. Below the cut, walk the key's path: for each child, the sources of the
+  bucket's top nodes (the base's split records and form-1 slices) are asked, newest first,
+  whether they hold a record at the child's path. Each is followed from its own top node
+  down its own nodes and masks to that path, whether or not it holds the node the walk is
+  at: a slice may write an extension or a branch above a subtree that an older source holds
+  below nodes of other shapes (*Below the cut*). The newest that holds the child must
+  hold the node its parent names (its hash, or its accounts rebuilt), and an older one is
+  asked only when the newer ones do not hold it. So a walk usually takes one record a level,
+  and at a subtree that a slice left out also those that the older sources hold on their own
+  way to it.
 - **Tested** (`state1::vtests`): synthetic histories of 6 to 8 blocks after a base, slices
   built from every aligned pair of states, and versions of every block read under three
   tilings each (every merge stored, every merge pending, one merge pending): buckets that
@@ -379,7 +434,8 @@ every changed child of its path's node at depth `t − 1`. So a section is cut o
 groups: an entry belongs to its **group key** `g`, the bucket's 23-bit prefix in section
 0 and the parent's `4(t − 1)`-bit position in section `t`, and chunk `i` holds the groups
 with `⌊g · m / 2^bits⌋ = i`. A reader computes its one chunk from the cover entry's `m`.
-The publisher picks the smallest `m` at which every chunk fits in 4,096 bytes; an empty
+The publisher picks the smallest `m` at which every chunk fits in 4,096 bytes (as built,
+by a search with a bound, *As built*); an empty
 chunk is still written, so no reader asks for one that does not exist. A `SliceRecord`
 starts with a `form` byte: 0 for entries.
 

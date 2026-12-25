@@ -8,7 +8,7 @@ use super::account::Account;
 use super::records::{
     Cut, MAX_RECORD, end, finish, leaves, put_accounts, put_bytes, reader, top_nodes,
 };
-use crate::format::{Reader, header};
+use crate::format::{HEADER_LEN, Reader, header};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
@@ -416,7 +416,7 @@ pub fn chunk_split(sizes: &[usize]) -> Option<Vec<usize>> {
 }
 
 /// The bytes a kind-36 chunk holds for its groups: a record less the header.
-pub const CHUNK_ROOM: usize = MAX_RECORD - crate::format::HEADER_LEN;
+pub const CHUNK_ROOM: usize = MAX_RECORD - HEADER_LEN;
 
 /// [`chunk_split`] for chunks whose records hold `room` bytes of groups (one less in the
 /// storage sections, `storage::STORAGE_CHUNK_ROOM`).
@@ -506,9 +506,7 @@ pub fn read_chunk(
     want: u32,
 ) -> Result<Chunk> {
     let buf = fetch(id::slice_part(chain, k, h, t, i, 0))?;
-    if buf.len() < crate::format::HEADER_LEN
-        || buf[crate::format::HEADER_LEN - 1] != KIND_SLICE_MORE
-    {
+    if buf.len() < HEADER_LEN || buf[HEADER_LEN - 1] != KIND_SLICE_MORE {
         return Chunk::decode(&buf, cut, t, i, m);
     }
     let mut r = reader(&buf, KIND_SLICE_MORE)?;
@@ -568,7 +566,7 @@ pub fn read_chunk(
 
 /// The size of a chunk's record holding groups of these sizes.
 pub fn chunk_size(group_sizes: impl IntoIterator<Item = usize>) -> usize {
-    crate::format::HEADER_LEN + group_sizes.into_iter().sum::<usize>()
+    HEADER_LEN + group_sizes.into_iter().sum::<usize>()
 }
 
 /// Whether `key` lies in the 23-bit bucket `prefix` (or anywhere, in the flat cut).
@@ -762,10 +760,15 @@ impl SliceNode {
 /// `VersionRecord` with storage: kind 35 with section 7's chunk count per cover entry.
 pub const KIND_STORAGE_VERSION: u8 = 43;
 
-/// The most entries a kind-43 cover has: 65 bytes an entry.
+/// The same with one u64 behind the header: the first block whose small codes are packed into
+/// the slices ([`super::codes`]). A slice of the cover that ends at it or later has section 8;
+/// a code of an earlier block has a code record, as every code has at kind 43.
+pub const KIND_CODES_VERSION: u8 = 49;
+
+/// The most entries a cover of kind 43 or 49 has: 65 bytes an entry.
 pub const MAX_STORAGE_COVER: usize = 62;
 
-/// The most entries a version's cover has, with storage (kind 43) or without (kind 35). A
+/// The most entries a version's cover has, with storage (kinds 43 and 49) or without (kind 35). A
 /// block whose cover is longer gets no version.
 pub fn max_cover(storage: bool) -> usize {
     if storage {
@@ -782,35 +785,72 @@ pub fn section7_bits(cut: Cut) -> u32 {
     group_bits(cut, 0).expect("every cut has a section 0")
 }
 
-/// `VersionRecord` with storage (kind 43).
+/// `VersionRecord` with storage (kind 43, or 49 with the small codes in the slices).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageVersion {
     pub version: Version,
     /// Section 7's chunk count, one per cover entry, in cover order.
     pub m7: Vec<u32>,
+    /// The first block whose small codes are in the slices (kind 49), or `None` (kind 43).
+    pub codes_from: Option<u64>,
 }
 
 impl StorageVersion {
     pub fn encode(&self) -> Result<Vec<u8>> {
-        self.version
-            .encode_kind(KIND_STORAGE_VERSION, Some(&self.m7))
+        let rec = self
+            .version
+            .encode_kind(KIND_STORAGE_VERSION, Some(&self.m7))?;
+        let Some(from) = self.codes_from else {
+            return Ok(rec);
+        };
+        let mut buf = header(KIND_CODES_VERSION);
+        buf.extend(from.to_be_bytes());
+        buf.extend(&rec[HEADER_LEN..]);
+        let rec = super::records::finish(buf)?;
+        ensure!(
+            Self::decode(&rec)? == *self,
+            "state1: a version record that does not read back"
+        );
+        Ok(rec)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
-        let (version, m7) = Version::decode_kind(buf, KIND_STORAGE_VERSION)?;
-        Ok(Self { version, m7 })
+        if buf.get(HEADER_LEN - 1) != Some(&KIND_CODES_VERSION) {
+            let (version, m7) = Version::decode_kind(buf, KIND_STORAGE_VERSION)?;
+            return Ok(Self {
+                version,
+                m7,
+                codes_from: None,
+            });
+        }
+        let from = reader(buf, KIND_CODES_VERSION)?.u64()?;
+        let mut rest = header(KIND_STORAGE_VERSION);
+        rest.extend(&buf[HEADER_LEN + 8..]);
+        let (version, m7) = Version::decode_kind(&rest, KIND_STORAGE_VERSION)?;
+        // Otherwise no slice has a small code: kind 43 says that.
+        ensure!(
+            version.generation_start < from
+                && version.cover.first().is_some_and(|e| from <= e.last),
+            "state1: small codes from block {from} on, outside the version's cover"
+        );
+        Ok(Self {
+            version,
+            m7,
+            codes_from: Some(from),
+        })
     }
 }
 
-/// Decodes a version record of either kind, as an account reader must (docs/state1-storage.md,
-/// *`VersionRecord` (kind 43)*): the version, and section 7's chunk counts for kind 43.
-pub fn decode_any_version(buf: &[u8]) -> Result<(Version, Option<Vec<u32>>)> {
-    match buf.get(crate::format::HEADER_LEN - 1) {
-        Some(&KIND_STORAGE_VERSION) => {
+/// Decodes a version record of any kind, as an account reader must (docs/state1-storage.md,
+/// *`VersionRecord` (kind 43)*): the version, section 7's chunk counts for one with
+/// storage, and the first block whose small codes are in the slices for kind 49.
+pub fn decode_any_version(buf: &[u8]) -> Result<(Version, Option<Vec<u32>>, Option<u64>)> {
+    match buf.get(HEADER_LEN - 1) {
+        Some(&KIND_STORAGE_VERSION | &KIND_CODES_VERSION) => {
             let v = StorageVersion::decode(buf)?;
-            Ok((v.version, Some(v.m7)))
+            Ok((v.version, Some(v.m7), v.codes_from))
         }
-        _ => Ok((Version::decode(buf)?, None)),
+        _ => Ok((Version::decode(buf)?, None, None)),
     }
 }
 

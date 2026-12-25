@@ -2,10 +2,11 @@
 //! holds what a reader needs without I/O: strict RLP, the slim and full account encodings,
 //! the trie that rebuilds a bucket's subtree and its path up to the state root, and the
 //! records of storage and code (`storage`) and the checks of a proven account's slots
-//! and code (`sproof`, `sread`).
+//! and code (`sproof`, `sread`), the small ones packed (`codes`).
 
 pub mod account;
 pub mod build;
+pub mod codes;
 pub mod read;
 pub mod records;
 pub mod rlp;

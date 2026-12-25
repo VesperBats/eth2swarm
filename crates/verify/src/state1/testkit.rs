@@ -66,6 +66,20 @@ pub fn filler(tag: &str, prefix: &[u8], slot: usize) -> B256 {
     keccak256(format!("{tag}{prefix:?}{slot}"))
 }
 
+/// `n` keys in clusters that part from each other at various depths, so that their trie has
+/// long extensions above large subtrees, which one key more or less splits or joins.
+pub fn clustered_keys(seed: u64, n: u64) -> Vec<B256> {
+    // Nested prefixes of one path, 2 to 20 nibbles long; most keys share the longer ones.
+    let path = keccak256(format!("cluster {seed}"));
+    (0..n)
+        .map(|i| {
+            let r = keccak256([seed.to_be_bytes(), i.to_be_bytes()].concat());
+            let nibbles = [2, 5, 9, 9, 9, 14, 20, 20][r[31] as usize % 8] as usize;
+            keys_under(&path, 4 * nibbles, 1, (seed << 32) | i)[0]
+        })
+        .collect()
+}
+
 /// A mainnet-cut base holding `accounts` (any keys), a random filler everywhere else, and
 /// an empty bucket record at each prefix of `empty_buckets`. The depth-5 groups at the
 /// 5-nibble prefixes of `zero_groups` hold nothing but the built buckets' references, so
