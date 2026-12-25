@@ -814,15 +814,12 @@ fn below_group(
 }
 
 /// The buckets of [`complete_for_tests`]: prefix, entry and the records below the cut.
-#[cfg(test)]
-type TestBuckets = Vec<(u32, StorageBucketEntry, Below)>;
+#[cfg(any(test, feature = "testkit"))]
+pub type TestBuckets = Vec<(u32, StorageBucketEntry, Below)>;
 
 /// A contract written complete, as entries: the tests make a base's records of it.
-#[cfg(test)]
-pub(super) fn complete_for_tests(
-    slots: &[Slot],
-    b: u8,
-) -> Result<(TestBuckets, Vec<Vec<HashGroup>>)> {
+#[cfg(any(test, feature = "testkit"))]
+pub fn complete_for_tests(slots: &[Slot], b: u8) -> Result<(TestBuckets, Vec<Vec<HashGroup>>)> {
     let mut buckets = Vec::new();
     for q in 0..1u32 << b {
         let mine: Vec<Slot> = slots

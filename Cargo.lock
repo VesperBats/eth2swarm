@@ -2223,6 +2223,7 @@ dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",
+ "alloy-trie",
  "anyhow",
  "ruzstd",
  "serde",

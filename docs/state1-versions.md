@@ -61,7 +61,7 @@ it, and prices storage tries and code alongside.
 ## As built (2026-12-10)
 
 The records of a version, their identifiers and the reader are in
-`crates/verify/src/state1/` (`versions.rs`, `slice.rs`, `vread.rs`); a slice is built by
+`crates/format/src/state1/` (`versions.rs`, `slice.rs`) and `crates/verify/src/state1/vread.rs`; a slice is built by
 `slice::build` from the two states it lies between. The owner's decisions behind this
 (2026-12-10): versions keyed by state root, updates every block, accounts first and storage
 slices later, the follower keeping its own storage tries. Where this differs from *Design*

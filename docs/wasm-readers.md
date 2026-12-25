@@ -20,6 +20,9 @@ Each part is a PR into `feature/explorer-week`.
 | 4b | addr1's `verify`: role detection (`src/addr/detect.rs`) moves into `ethswarm-verify`; `addr1_detect` | 4a, 2 |
 | 5 | state1 (M5, option C): the account base reader on M5's step API (`state1::step`, which `state-get` runs too), behind handles; exports, `js/state1.mjs`; a part of a base (one nibble) answered `outside` without a read. Node test `js/test/state1.test.mjs` on a store the Rust tests write (`tests/state1-store.bin`): a synthetic mainnet-cut base (`state1::testkit`, behind the `testkit` feature) and a flat one over a made-up blocks1 chain, each account proved against its block's header, and four forged bases (a crown, a node record, a head, a block hash); split buckets, absence, the crown and bucket fetched ahead, a part, a wrong header, a missing or forged record, a root that does not rebuild | M5, 2 (the header) |
 
+Since 2026-12-25 the record codecs, their hashing and checks, and the slice cover that the
+table puts in `ethswarm-verify` are in `crates/format`; `ethswarm-verify` re-exports them.
+
 The moves keep the tool's module paths (re-exports, as M7a did for `swarm::*` and
 `lc1::*`), so the publishers and the tool's readers use the code the browser runs.
 
