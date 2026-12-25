@@ -1,0 +1,6 @@
+[Unit]
+Description=eth2swarm mainnet: the catalog feed's next update, if one is due (docs/catalog-feed.md)
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet/run-catalog.sh

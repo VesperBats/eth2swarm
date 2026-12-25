@@ -90,8 +90,12 @@ pub enum Command {
     },
     /// Prints an owner's feed: its topic, feed manifest and ENS content hash. Reads nothing.
     Feed {
-        /// The feed's owner.
-        owner: Address,
+        /// The feed's owner (or its key, below).
+        #[arg(required_unless_present = "key")]
+        owner: Option<Address>,
+        /// The owner's private key, to learn its address.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: Option<PrivateKeySigner>,
     },
 }
 
@@ -165,7 +169,10 @@ pub async fn run(bee: &Bee, command: Command) -> Result<()> {
             println!("update {index}, made {}", format_time(c.updated));
             println!("{}", std::str::from_utf8(&file)?);
         }
-        Command::Feed { owner } => print_feed(&feed_of(owner))?,
+        Command::Feed { owner, key } => {
+            let owner = owner.or(key.map(|k| k.address()));
+            print_feed(&feed_of(owner.context("no owner")?))?
+        }
     }
     Ok(())
 }

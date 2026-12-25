@@ -319,8 +319,12 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   **The state directory must be backed up**: the feed cannot be continued without it. The
   directory belongs to one owner and one chain of the node's (a test stack's feed cannot be
   carried on on mainnet). `--check-bee` must be another node, but on a test stack.
-- `feed` prints the feed manifest's reference and the ENS content hash; `restamp` puts every
+- `feed` prints the feed manifest's reference and the ENS content hash, from the owner's
+  address or, without one, the key in `ETH2SWARM_KEY`; `restamp` puts every
   update again on a new batch, before the old one runs out.
+
+`scripts/mainnet/run-catalog.sh` runs `publish` on the files of one directory (`key`,
+`list.json`, `batch`, `state/`), daily from `e2s-catalog.timer` once both are installed.
 
 **`crates/verify`** (`catalog`, `feed`, `manifest`) holds the checks without I/O, and
 **`crates/wasm/js/catalog.mjs`** the reader over them ([wasm-readers.md](wasm-readers.md),
