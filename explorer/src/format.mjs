@@ -175,7 +175,7 @@ export function indexReach(a, balances) {
   if (behind > INDEX_LATE) {
     return { text: `${reach}, ${count(behind)} blocks short of block ${count(to)}, which is final. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
   }
-  if (a.lcBehind) return { text: `${reach}. The light client could not verify a newer finalized block, so newer transactions can be missing here.`, late: true };
+  if (a.lcStale) return { text: `${reach}. The light client could not verify a newer finalized block, so newer transactions can be missing here.`, late: true };
   return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balances ? ' The balances above can already include it.' : ''}`, late: false };
 }
 

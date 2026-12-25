@@ -920,7 +920,7 @@ test('the address page says what its indexes leave out', () => {
 });
 
 test('the address page says how far its list reaches, and when the index is late', () => {
-  const page = (a) => ({ indexLast: 26710015, finalNumber: 26710060, indexEnd: null, lcBehind: false, ...a });
+  const page = (a) => ({ indexLast: 26710015, finalNumber: 26710060, indexEnd: null, lcStale: false, ...a });
   const usual = indexReach(page(), true);
   assert.equal(usual.late, false);
   assert.match(usual.text, /^This list reaches block 26,710,015\. A newer transaction appears once its block is final and indexed, .* The balances above can already include it\.$/);
@@ -929,11 +929,11 @@ test('the address page says how far its list reaches, and when the index is late
   const late = indexReach(page({ finalNumber: 26710015 + INDEX_LATE + 1 }));
   assert.equal(late.late, true);
   assert.match(late.text, /^This list reaches block 26,710,015, 257 blocks short of block 26,710,272, which is final\. .* newer transactions are missing here\.$/);
-  const stale = indexReach(page({ lcBehind: true }));
+  const stale = indexReach(page({ lcStale: true }));
   assert.equal(stale.late, true);
   assert.doesNotMatch(stale.text, /minutes/, 'no usual delay while the light client is behind');
   assert.deepEqual(indexReach(page({ indexEnd: 26710015, finalNumber: 26720000 })), { text: "This list reaches block 26,710,015, where this address index ends.", late: false });
-  assert.match(indexReach(page({ indexEnd: 26710015, finalNumber: 26710000, lcBehind: true })).text, /index ends\.$/, 'whatever the light client has');
+  assert.match(indexReach(page({ indexEnd: 26710015, finalNumber: 26710000, lcStale: true })).text, /index ends\.$/, 'whatever the light client has');
   assert.deepEqual(indexReach(page({ indexEnd: 26710100 }), true), usual, 'short of its end: still growing');
   assert.deepEqual(indexReach(page({ indexEnd: 26710015 + INDEX_LATE + 1, finalNumber: 26720000 })), late, 'or late, measured to its end');
   assert.equal(indexReach(page({ indexLast: null })), null);
@@ -953,17 +953,24 @@ test('an address page says how far the index can grow: the finalized block, and 
   assert.deepEqual(await read(segConfig, { ended: true }), [100, 100, 400, 63], 'the last whole unit of an ended window');
   const [old, live] = segConfig.segments.addr1;
   const ended = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 100 }] } };
-  assert.equal((await read(ended))[3], 100, 'the release names the index\'s last block');
+  assert.equal((await read(ended))[3], 63, 'the last whole unit up to the end the release names');
   const short = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 99 }] } };
   assert.equal((await read(short))[0], 99, 'not past the end the release names, where its entries stop');
+  const far = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 1400 }] } };
+  assert.equal((await read(far, { ended: true }))[3], 63, 'an ended window ends the index before the end the release names');
+  const cut = segmentReaders([]);
+  cut.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: 100 }; };
+  const c = new Chain({ e2s, src: {}, config: short, trust: trust(), readers: cut });
+  assert.equal((await c.newestLogBlock()).block, 99);
+  await assert.rejects(c.logs({ address: addr(7), from: 95, to: 100 }), { name: 'OutOfWindow' }, 'never logs with the newest left out');
   const t = trust();
   const { refresh } = t;
   let answer = { behind: true };
   t.refresh = async () => ({ ...(await refresh()), ...answer });
   const late = new Chain({ e2s, src: {}, config: segConfig, trust: t, readers: segmentReaders([]) });
-  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcBehind, true);
+  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcStale, true);
   answer = { refreshError: { name: 'Missing', message: 'no record' } };
-  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcBehind, true);
+  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcStale, true);
 });
 
 test('segments: a partly covered older index is read again beside the reads, not in front of them', async () => {

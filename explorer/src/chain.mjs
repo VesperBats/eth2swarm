@@ -950,7 +950,7 @@ export class Chain {
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, unread,
-   * blocksFirst, trustedNumber, finalNumber, indexEnd, lcBehind}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * blocksFirst, trustedNumber, finalNumber, indexEnd, lcStale}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
    * `{first, last}`, on this page that no index covers: at an end of a segment
    * whose index does not hold all of it, or between two segments. `unread` the blocks,
@@ -958,8 +958,8 @@ export class Chain {
    * history goes on there, but not in this answer, and another try or node may have it.
    * `finalNumber`: the light client's finalized block, which blocks1 can lag behind
    * (`trustedNumber` where its header names no number). `indexEnd`: the block the index
-   * ends at for good: the one its segment names, or an ended window's last whole unit of 64
-   * blocks (its rest is in no index), else null. `lcBehind`: a newer finalized block could
+   * ends at for good: the last whole unit of 64 blocks up to the end its segment names, or
+   * the ended window's (the rest is in no index), else null. `lcStale`: a newer finalized block could
    * not be verified.
    * `since`: segments that end before that block are not read.
    */
@@ -1028,6 +1028,8 @@ export class Chain {
       const firstBlock = await this.#firstBlock();
       const top = b.trusted.number;
       const r = { entries: found, more };
+      // The block the newest index is read up to at most: its segment's end, or an ended window's.
+      const end = b.ended ? Math.min(segs[0].last ?? top, top) : segs[0].last;
       return {
         entries: r.entries.map((e) => ({
           block: e.block,
@@ -1044,8 +1046,8 @@ export class Chain {
         blocksFirst: firstBlock,
         trustedNumber: top,
         finalNumber: lc.state.blockNumber ?? top,
-        indexEnd: segs[0].last ?? (b.ended ? top - ((top + 1) % 64) : null),
-        lcBehind: Boolean(lc.behind || lc.refreshError),
+        indexEnd: end === null ? null : end - ((end + 1) % 64),
+        lcStale: Boolean(lc.behind || lc.refreshError),
       };
     });
   }
