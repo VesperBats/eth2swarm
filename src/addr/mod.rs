@@ -14,6 +14,7 @@ mod node_fixture;
 pub mod slice;
 pub mod stamps;
 pub mod stats;
+pub mod tip;
 pub mod trace_index;
 #[cfg(test)]
 mod vectors;

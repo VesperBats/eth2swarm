@@ -158,6 +158,9 @@ about 16 slots old.
   unrecorded when the walk reaches it first; after a reorg away from that tip it does not,
   so a state from an older build is switched after a clean stop of it (Ctrl-C; SIGTERM
   stops cleanly only a build that has issue 177's stop).
+- **addr1's tip index:** `--addr-tip` also publishes the addresses of each block, on the same
+  batch, after the block's tip record and before the optimistic record that leads to it
+  (`address-index.md`, *Tip index*).
 
 ### What the app reads and verifies
 
@@ -198,7 +201,8 @@ about 16 slots old.
   verified against the tip header's transactions root). A search by hash finds them only
   once their block is final and its tx1 unit published, up to about half an hour; tx1's tip
   index is M10's rest.
-- **Address pages:** finalized blocks only, until addr1's tip index (M10's rest).
+- **Address pages:** finalized blocks only, until a reader of addr1's tip index is built (its
+  publisher is, above).
 
 ## Order of work
 
