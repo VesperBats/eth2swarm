@@ -489,17 +489,20 @@ pub struct FullBlock {
 /// Fetches block `number` with its receipts ([`FullBlock`]), retried as [`fetch_appearances`]
 /// retries a block.
 pub async fn fetch_full_block(provider: &impl Provider, number: u64) -> Result<FullBlock> {
-    with_retry(number, || async {
-        let early = if number < MAINNET_BYZANTIUM {
-            prepare_early_receipts(provider).await?
-        } else {
-            None
-        };
-        let block = fetch_verified_block(provider, number).await?;
-        let receipts = verified_receipts_with(provider, early, number, &block).await?;
-        Ok(FullBlock { block, receipts })
-    })
-    .await
+    with_retry(number, || fetch_full_block_once(provider, number)).await
+}
+
+/// [`fetch_full_block`] without the retries, for a caller that does better without the block
+/// than waiting for it.
+pub async fn fetch_full_block_once(provider: &impl Provider, number: u64) -> Result<FullBlock> {
+    let early = if number < MAINNET_BYZANTIUM {
+        prepare_early_receipts(provider).await?
+    } else {
+        None
+    };
+    let block = fetch_verified_block(provider, number).await?;
+    let receipts = verified_receipts_with(provider, early, number, &block).await?;
+    Ok(FullBlock { block, receipts })
 }
 
 /// Where `TRACE` comes from: nowhere, `trace_block` (Erigon, Reth, Anvil), or an archive

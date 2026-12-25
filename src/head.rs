@@ -67,8 +67,9 @@ const BELOW_FINAL: u64 = 128;
 /// The most blocks one step walks below a head, or catches up from below.
 const MAX_WALK: u64 = 384;
 
-/// How long the tip index waits for a block below the head.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one block's tip index waits in all for blocks below the head, which the head
+/// waits for too.
+const READ_TIME: Duration = Duration::from_secs(5);
 
 /// How often the light client may be started again after an update it cannot check.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
@@ -274,18 +275,24 @@ trait Out {
 }
 
 /// The tip index's reads and puts, from the step's.
-struct TipIo<'a, B, O>(&'a B, &'a O);
+struct TipIo<'a, B, O> {
+    blocks: &'a B,
+    out: &'a O,
+    /// What is left of [`READ_TIME`] for this block.
+    left: std::sync::Mutex<Duration>,
+}
 
 impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
     async fn read(&self, number: u64, hash: B256) -> Result<Option<Indexed>> {
-        // The head waits for this: one answer, not the retries of an import.
-        tokio::time::timeout(READ_TIMEOUT, self.0.indexed(number, hash))
-            .await
-            .with_context(|| format!("block {number}: no answer within {READ_TIMEOUT:?}"))?
+        let left = *self.left.lock().unwrap();
+        let started = Instant::now();
+        let b = tokio::time::timeout(left, self.blocks.indexed(number, hash)).await;
+        *self.left.lock().unwrap() = left.saturating_sub(started.elapsed());
+        b.with_context(|| format!("block {number}: the reads took longer than {READ_TIME:?}"))?
     }
 
     async fn put(&self, objects: Vec<Object>) -> Result<()> {
-        self.1.put_objects(objects).await
+        self.out.put_objects(objects).await
     }
 }
 
@@ -369,7 +376,7 @@ impl<P: Provider> Blocks for Node<'_, P> {
         if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
             return Ok(None);
         }
-        let b = crate::addr::fetch::fetch_full_block(self.provider, number).await?;
+        let b = crate::addr::fetch::fetch_full_block_once(self.provider, number).await?;
         if b.block.hash != hash {
             return Ok(None);
         }
@@ -504,12 +511,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
     }
     state.index = args.addr_tip;
     if state.index {
-        // The pieces on a batch that ended are gone: an anchor must not name them.
-        let gone = match state.addr_tip.other_batch(batch) {
-            Some(old) => bee.batch(&old).await?.is_none(),
-            None => false,
-        };
-        state.addr_tip.use_batch(batch, gone);
+        state.addr_tip.use_batch(batch);
     }
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
@@ -819,7 +821,11 @@ async fn put_tip(
     // Before the block counts as published: a failed put is made again with it, unchanged.
     match index.filter(|_| state.index) {
         Some(Ok(b)) => {
-            let io = TipIo(blocks, out);
+            let io = TipIo {
+                blocks,
+                out,
+                left: std::sync::Mutex::new(READ_TIME),
+            };
             state.addr_tip.block(&io, state.chain_id, hash, b).await?;
         }
         Some(Err(e)) => tracing::warn!("head: block {number} gets no tip index: {e:#}"),

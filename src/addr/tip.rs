@@ -3,6 +3,7 @@
 //! `ethswarm_verify::addr::tip`'s.
 
 use std::collections::{BTreeMap, btree_map};
+use std::time::{Duration, Instant};
 
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
@@ -30,6 +31,9 @@ const KEEP: u64 = 4 * GROUP_BLOCKS;
 /// Groups built below the published ones per block, when an anchor's are not there yet (the
 /// first run, or after a long stop): 8 blocks each to fetch, so that the head is not held up.
 const BACKFILL: usize = 2;
+
+/// How long the node is not asked again after a read failed.
+const QUIET: Duration = Duration::from_secs(60);
 
 /// Keeps of `all` (one block's appearances) what the tip index holds.
 pub fn tip_appearances(all: Vec<Appearance>) -> Vec<Appearance> {
@@ -166,9 +170,12 @@ pub struct Published {
     blocks: BTreeMap<B256, Done>,
     #[serde(default)]
     groups: BTreeMap<B256, Done>,
-    /// The batch they were stamped with last.
+    /// The batch they are stamped with.
     #[serde(default)]
     batch: Option<B256>,
+    /// No block is read before this, after a read failed.
+    #[serde(skip)]
+    quiet: Option<Instant>,
     /// Blocks read, by hash; not saved.
     #[serde(skip)]
     read: BTreeMap<B256, Indexed>,
@@ -191,19 +198,14 @@ enum Stop {
 }
 
 impl Published {
-    /// The batch the last pieces were stamped with, if it is not `batch`.
-    pub fn other_batch(&self, batch: B256) -> Option<B256> {
-        self.batch.filter(|b| *b != batch)
-    }
-
-    /// From now on the pieces are stamped with `batch`; `gone`: those published before are not
-    /// there any more, and are published again.
-    pub fn use_batch(&mut self, batch: B256, gone: bool) {
-        if gone {
+    /// From now on the pieces are stamped with `batch`. Those on another one end with it,
+    /// maybe before the anchors that would name them: they are published again.
+    pub fn use_batch(&mut self, batch: B256) {
+        if self.batch != Some(batch) {
             self.blocks.clear();
             self.groups.clear();
+            self.batch = Some(batch);
         }
-        self.batch = Some(batch);
     }
 
     /// Publishes the pieces that end at block `b` (hash `hash`), those below it that its
@@ -323,12 +325,24 @@ impl Published {
         for n in (first..=last).rev() {
             let b = match self.read.entry(h) {
                 btree_map::Entry::Occupied(e) => e.into_mut(),
-                btree_map::Entry::Vacant(e) => e.insert(
-                    io.read(n, h)
+                btree_map::Entry::Vacant(e) => {
+                    if self.quiet.is_some_and(|t| Instant::now() < t) {
+                        return Err(Stop::Skip(anyhow::anyhow!(
+                            "a read failed less than {QUIET:?} ago"
+                        )));
+                    }
+                    let read = io
+                        .read(n, h)
                         .await
-                        .and_then(|b| b.with_context(|| format!("the node has no block {n} {h}")))
-                        .map_err(Stop::Skip)?,
-                ),
+                        .and_then(|b| b.with_context(|| format!("the node has no block {n} {h}")));
+                    match read {
+                        Ok(b) => e.insert(b),
+                        Err(why) => {
+                            self.quiet = Some(Instant::now() + QUIET);
+                            return Err(Stop::Skip(why));
+                        }
+                    }
+                }
             };
             let parent = b.parent;
             hashes.push(h);
@@ -438,21 +452,60 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_that_is_gone_takes_its_pieces_along() {
+    fn another_batch_starts_without_the_pieces_of_the_last() {
         let (a, b) = (B256::repeat_byte(1), B256::repeat_byte(2));
         let mut p = Published::default();
-        assert_eq!(p.other_batch(a), None);
-        p.use_batch(a, false);
+        p.use_batch(a);
         let done = Done {
             last: 7,
             below: B256::ZERO,
             buckets: 1,
         };
         p.groups.insert(a, done);
-        assert_eq!((p.other_batch(a), p.other_batch(b)), (None, Some(a)));
-        p.use_batch(b, false);
+        p.use_batch(a);
         assert_eq!(p.groups.len(), 1);
-        p.use_batch(a, true);
+        p.use_batch(b);
         assert!(p.groups.is_empty());
+    }
+
+    /// A node that answers no block.
+    #[derive(Default)]
+    struct Down(std::sync::Mutex<(usize, usize)>);
+
+    impl Io for Down {
+        async fn read(&self, _: u64, _: B256) -> Result<Option<Indexed>> {
+            self.0.lock().unwrap().0 += 1;
+            anyhow::bail!("down")
+        }
+        async fn put(&self, objects: Vec<Object>) -> Result<()> {
+            self.0.lock().unwrap().1 += objects.len();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_failed_read_the_node_is_left_alone_for_a_while() {
+        let io = Down::default();
+        let mut p = Published::default();
+        for n in 1000..1003u64 {
+            let b = Indexed {
+                number: n,
+                parent: B256::from(alloy::primitives::U256::from(n - 1)),
+                appearances: vec![],
+            };
+            let hash = B256::from(alloy::primitives::U256::from(n));
+            assert!(!p.block(&io, 1, hash, b).await.unwrap());
+        }
+        let (reads, puts) = *io.0.lock().unwrap();
+        assert_eq!(reads, 1);
+        assert!(puts >= 3, "each block's own piece is published: {puts}");
+        p.quiet = None;
+        let b = Indexed {
+            number: 1003,
+            parent: B256::from(alloy::primitives::U256::from(1002)),
+            appearances: vec![],
+        };
+        p.block(&io, 1, B256::repeat_byte(3), b).await.unwrap();
+        assert_eq!(io.0.lock().unwrap().0, 2);
     }
 }
