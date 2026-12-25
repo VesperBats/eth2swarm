@@ -854,6 +854,7 @@ test('segments: an older index this node does not have ends the history there, w
   assert.deepEqual([a.unread, b.unread, a.gaps], [{ first: 40, last: 88 }, { first: 40, last: 80 }, []], 'as far as the page reaches');
   await assert.rejects(c.logs({ address: addr(7), from: 60, to: 95 }), (e) => e.name === 'OutOfWindow' && e.firstBlock === 89 && /did not return .* up to 88/.test(e.message));
   await assert.rejects(c.logs({ address: addr(7), from: 60, to: 70 }), (e) => /up to 70,/.test(e.message));
+  assert.equal((await c.addressEntries(addr(7), { before: { block: 40, slot: 0 }, limit: 3 })).unread, null, 'nothing of the older index is below its first block');
   r.Addr1.prototype.head = head;
   const whole = await c.addressEntries(addr(7), { limit: 10 });
   assert.deepEqual([whole.entries.length, whole.unread], [5, null], 'asked again on the next read');
@@ -930,12 +931,48 @@ test('segments: logs see an older index that grew while their page was read, and
   await c.addressEntries(addr(7), { limit: 10 });
   [epoch, covered] = [8, 88];
   assert.deepEqual(await c.logs({ address: addr(7), from: 60, to: 95 }), []);
+  // A node change while the older index is asked: the new node's answer counts.
+  covered = 75;
+  const moved = make(88);
+  await moved.addressEntries(addr(7), { limit: 10 });
+  let go;
+  [epoch, answer] = [81, new Promise((ok) => { go = ok; })];
+  const waiting = moved.logs({ address: addr(7), from: 60, to: 95 });
+  await new Promise((ok) => setTimeout(ok, 30));
+  moved.setSource({});
+  answer = null;
+  go(); // 75 still, for the old node's question
+  await new Promise((ok) => setTimeout(ok, 0));
+  covered = 88;
+  assert.deepEqual(await waiting, []);
   // Blocks 81 to 88 are in no segment: no answer about the older one changes that.
   covered = 75;
   const hole = make(80);
   await hole.addressEntries(addr(7), { limit: 10 });
-  [epoch, answer] = [9, new Promise(() => {})];
+  [epoch, answer] = [90, new Promise(() => {})];
   await assert.rejects(hole.logs({ address: addr(7), from: 85, to: 100 }), { name: 'OutOfWindow' });
+});
+
+test('segments: logs over two older indexes that both grew', async () => {
+  const r = segmentReaders([]);
+  let grown = false;
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  r.Addr1.prototype.head = async function () {
+    if (this.owner === addr(0xa2)) return { firstBlock: 89, lastBlock: 100 };
+    const [first, part, last] = this.owner === addr(0xa0) ? [40, 50, 60] : [61, 70, 88];
+    if (grown) await wait(first === 40 ? 20 : 1);
+    return { firstBlock: first, lastBlock: grown ? last : part };
+  };
+  r.Addr1.prototype.entries = async function (a, head) { return { entries: [], more: false, firstBlock: head.firstBlock }; };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const addr1 = [{ owner: addr(0xa0), first: 40, last: 60 }, { owner: addr(0xa1), first: 61, last: 88 }, { owner: addr(0xa2), first: 89, last: null }];
+  const c = new Chain({ e2s, src: {}, config: { ...segConfig, segments: { ...segConfig.segments, addr1 } }, trust: lc, readers: r });
+  assert.equal((await c.addressEntries(addr(7), { limit: 10 })).gaps.length, 2);
+  [grown, epoch] = [true, 8];
+  assert.deepEqual(await c.logs({ address: addr(7), from: 50, to: 95 }), []);
 });
 
 test('segments: a bad head record of a partly covered older index is said by the next read', async () => {
@@ -957,6 +994,11 @@ test('segments: a bad head record of a partly covered older index is said by the
   await page();
   await new Promise((ok) => setTimeout(ok, 0));
   await assert.rejects(page(), { name: 'VerifyError' });
+  // A log filter that waits for that answer says it too, and no gap.
+  [bad, epoch] = [false, 9];
+  await page();
+  [bad, epoch] = [true, 10];
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 95 }), { name: 'VerifyError' });
 });
 
 test('logs: no further block is read once one failed', async () => {
