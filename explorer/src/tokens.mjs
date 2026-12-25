@@ -115,8 +115,8 @@ function hexBytes(s) {
 
 /**
  * The `read` an EVM world asks for state through (evm.mjs, `World.call`), over a state1
- * reader at the base's block, whose verified header is `header`: each account with its
- * code (`State1.code()`), slots per account (`State1.storage()`), all proved against the
+ * reader at the base's block, or `atVersion` of one at a version's, whose verified header is
+ * `header`: each account with its code (`code()`), slots per account (`storage()`), all proved against the
  * header's state root. An address the base does not hold (a part) cannot be read: the call
  * fails with `Outside`.
  */
@@ -200,7 +200,7 @@ export function notTheToken(e) {
  * `balance` a bigint; `notes` what of `decimals` and `symbol` could not be read (the balance
  * stands). `{address, error}` for a token whose `balanceOf` failed: not a contract, a revert,
  * or state that could not be read (`missing` true when it is not on the node yet, `unread`
- * when it is not there or does not verify, so another block's may do). Failures
+ * the failure's name, `Missing` or `VerifyError`, when another block's may do). Failures
  * that are not the token's (a node that refuses, a chain replaced, a module that trapped)
  * end the list and are thrown; so does `stop()` turning true before a token or a call. One
  * token at a time: its reads are paced like the rest of the page's.
@@ -226,7 +226,7 @@ export async function balances(world, read, holder, tokens, stop = () => false) 
       balance = decodeUint((await run(calls.balanceOf(holder))) ?? '0x');
     } catch (e) {
       if (notTheToken(e)) throw e;
-      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside', unread: e.name === 'Missing' || e.name === 'VerifyError' });
+      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside', unread: e.name === 'Missing' || e.name === 'VerifyError' ? e.name : null });
       continue;
     }
     if (balance === null) {

@@ -961,7 +961,7 @@ export class Chain {
 
   /**
    * The first whole base (no nibble), in the config's order, that this node has: its reader
-   * and owner, `{reader, owner}`, or null. For reads that need every account of a base.
+   * and owner, `{reader, owner, base}` (`base` its entry in `state1`), or null. For reads that need every account of a base.
    */
   async wholeBase() {
     const bases = this.state1;
@@ -1036,46 +1036,58 @@ export class Chain {
    * state1's base block. From local eth_calls in the browser's EVM over state proved against
    * that block's verified header, from the first whole base this
    * node has (`wholeBase`: a part cannot run a call). `{block, blockHash, timestamp, head,
-   * atBase, owner, tokens}`: `head` for a block not final yet, `atBase` for the base's.
-   * A token whose state that version does not give is read at the base, `older` its
-   * `{block, timestamp}`; when the first one's is not given, the whole list is.
+   * atBase, owner, tokens}`: `head` for a block not final yet, `atBase` null, or why
+   * the base's block: `Asked` (`current` false), `NoVersion` (none within reach),
+   * `NoStorage` (the version publishes accounts only), `Missing` or `VerifyError` (the first
+   * token's state). A token whose state that version does not give is read at the base,
+   * `older` its `{block, timestamp, why}`; when the first one's is not given, the whole list is.
    * `{noWholeBase: true}` when the node has none of the release's whole bases, or null when
    * the release names no state1 or this build reads none; a build without the
    * EVM throws `NoEvm`. The EVM module loads on the first call; a second token at the same
    * block reuses what the first read (`#inWorld`).
    */
-  async tokenBalances(holder, tokens) {
+  async tokenBalances(holder, tokens, { current = true } = {}) {
     const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop) });
     return this.#onWholeBase(async (state, bases, b) => {
-      const atBase = async (some) => ({ ...(await this.#inWorld(state, bases, list(some))), head: false, atBase: true });
-      const v = !tokens.length || b.noStorageUntil > this.now() ? null : await this.#versionHeader(b);
-      if (!v) return atBase(tokens);
+      const atBase = async (some, why) => ({ ...(await this.#inWorld(state, bases, list(some))), head: false, atBase: why });
+      if (!current) return atBase(tokens, 'Asked');
+      if (b.noStorageUntil > this.now()) return atBase(tokens, 'NoStorage');
+      const v = tokens.length ? await this.#versionHeader(b) : null;
+      if (!v) return atBase(tokens, 'NoVersion');
+      // A record that does not verify is never dropped unsaid (docs/wasm-readers.md, *Errors*).
+      const said = (t) => {
+        if (t.unread === 'VerifyError') console.warn(`token ${t.address} at block ${v.header.number}: ${t.error}`);
+      };
       let r;
       try {
         // The first token alone: a version whose state this node does not have, or that
         // does not verify, costs one token's reads, not the list's.
         r = await this.#inWorld(state, bases, list(tokens.slice(0, 1)), v.header);
-        if (r.tokens[0].unread) return atBase(tokens);
+        if (r.tokens[0].unread) {
+          said(r.tokens[0]);
+          return atBase(tokens, r.tokens[0].unread);
+        }
         if (tokens.length > 1) r.tokens.push(...(await this.#inWorld(state, bases, list(tokens.slice(1)), v.header)).tokens);
       } catch (e) {
         // The follower publishes accounts only: not tried again for a minute.
         if (e?.name !== 'NoStorage') throw e;
         b.noStorageUntil = this.now() + 60;
-        return atBase(tokens);
+        return atBase(tokens, 'NoStorage');
       }
       const unread = r.tokens.flatMap((t, i) => (t.unread ? [i] : []));
       if (unread.length) {
+        for (const i of unread) said(r.tokens[i]);
         // Those from the base, each with its block; a base not there leaves them as they are.
         try {
-          const old = await atBase(unread.map((i) => tokens[i]));
+          const old = await atBase(unread.map((i) => tokens[i]), 'Unread');
           old.tokens.forEach((t, k) => {
-            if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp } };
+            if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp, why: r.tokens[unread[k]].unread } };
           });
         } catch (e) {
           if (this.disposed || bases !== this.state1 || notTheToken(e)) throw e;
         }
       }
-      return { ...r, head: v.head, atBase: false };
+      return { ...r, head: v.head, atBase: null };
     });
   }
 

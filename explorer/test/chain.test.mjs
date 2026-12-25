@@ -874,7 +874,7 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: r });
   const token = addr(0x14);
   const got = await c.tokenBalances(addr(7), [{ address: token }]);
-  assert.deepEqual(got, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, atBase: true, owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
+  assert.deepEqual(got, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, atBase: 'NoVersion', owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
   // Only a part of the base in the release: no call can run.
   assert.deepEqual(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: trust(), readers: r }).tokenBalances(addr(7), [{ address: token }]), { noWholeBase: true });
   assert.equal(worlds[0].header.number, 90, 'the base\'s verified header');
@@ -970,20 +970,20 @@ test('token balances: at the newest version with storage, else at the base', asy
     return { block: x.block, head: x.head, atBase: x.atBase, balance: x.tokens[0].balance };
   };
   // Above the finalized block (100), then below it.
-  assert.deepEqual(await get(), { block: 102, head: true, atBase: false, balance: 8n });
-  assert.deepEqual(await get(), { block: 102, head: true, atBase: false, balance: 8n });
+  assert.deepEqual(await get(), { block: 102, head: true, atBase: null, balance: 8n });
+  assert.deepEqual(await get(), { block: 102, head: true, atBase: null, balance: 8n });
   assert.equal(worlds.length, 1, 'one world while the version is the same');
   ready = { ...ready, block: 99, blockHash: hash(99) };
-  assert.deepEqual(await get(), { block: 99, head: false, atBase: false, balance: 8n });
+  assert.deepEqual(await get(), { block: 99, head: false, atBase: null, balance: 8n });
   assert.deepEqual(worlds.map((w) => [w.number, w.closed]), [[102, true], [99, false]], 'the older version\'s world is closed');
   // The version's records are not on this node yet: the base, and the version again next time.
-  const atBase = { block: 90, head: false, atBase: true, balance: 7n };
-  for (fails of ['Missing', 'VerifyError']) assert.deepEqual(await get(), atBase, fails);
+  const atBase = (why) => ({ block: 90, head: false, atBase: why, balance: 7n });
+  for (fails of ['Missing', 'VerifyError']) assert.deepEqual(await get(), atBase(fails));
   // One token of several that the version does not give: that one from the base.
   only = addr(0x15);
   fails = 'Missing';
   const two = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
-  assert.deepEqual([two.block, ...two.tokens.map((x) => [x.balance, x.older])], [99, [8n, undefined], [7n, { block: 90, timestamp: 1090 }]]);
+  assert.deepEqual([two.block, ...two.tokens.map((x) => [x.balance, x.older])], [99, [8n, undefined], [7n, { block: 90, timestamp: 1090, why: 'Missing' }]]);
   // The node refuses the base's reads: its failure is thrown, as from any read.
   baseFails = true;
   await assert.rejects(c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]), { name: 'Unavailable' });
@@ -998,16 +998,20 @@ test('token balances: at the newest version with storage, else at the base', asy
   assert.equal(worlds.length, 3, 'the base\'s world does not replace the version\'s');
   // A version of accounts only: the base, and no version asked for within the minute.
   fails = 'NoStorage';
-  assert.deepEqual(await get(), atBase);
+  assert.deepEqual(await get(), atBase('NoStorage'));
   fails = null;
   const asked = log.filter((x) => x[0] === 'ready').length;
-  assert.deepEqual(await get(), atBase);
+  assert.deepEqual(await get(), atBase('NoStorage'));
   assert.equal(log.filter((x) => x[0] === 'ready').length, asked);
   clock += 61;
   assert.equal((await get()).block, 99);
   // No ready record: the base.
   ready = null;
-  assert.deepEqual(await get(), atBase);
+  assert.deepEqual(await get(), atBase('NoVersion'));
+  // Asked for at the base: no version is looked for.
+  const before = log.filter((x) => x[0] === 'ready').length;
+  assert.equal((await c.tokenBalances(addr(7), [{ address: addr(0x14) }], { current: false })).atBase, 'Asked');
+  assert.equal(log.filter((x) => x[0] === 'ready').length, before);
   c.dispose();
   assert.ok(worlds.every((w) => w.closed));
 });

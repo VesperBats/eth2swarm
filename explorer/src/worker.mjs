@@ -327,8 +327,8 @@ const ops = {
   },
 
   /** The address page's ERC-20 balances, at the newest version with storage or the base block (`Chain.tokenBalances`). */
-  tokenBalances({ address, tokens }) {
-    return onChain((c) => c.tokenBalances(address, tokens));
+  tokenBalances({ address, tokens, current }) {
+    return onChain((c) => c.tokenBalances(address, tokens, { current }));
   },
 
   /** An ENS name's address, at state1's base block (`Chain.ens`). */
