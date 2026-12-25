@@ -203,9 +203,11 @@ export function notTheToken(e) {
  * the failure's name, `Missing` or `VerifyError`, when another block's may do). Failures
  * that are not the token's (a node that refuses, a chain replaced, a module that trapped)
  * end the list and are thrown; so does `stop()` turning true before a token or a call. One
- * token at a time: its reads are paced like the rest of the page's.
+ * token at a time: its reads are paced like the rest of the page's. A call that fails with
+ * an error `again` accepts (one lost request of the thousands a version's list takes) is
+ * run once more: what it read already is cached.
  */
-export async function balances(world, read, holder, tokens, stop = () => false) {
+export async function balances(world, read, holder, tokens, stop = () => false, again = () => false) {
   const out = [];
   const halt = () => {
     if (stop()) throw Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
@@ -218,7 +220,11 @@ export async function balances(world, read, holder, tokens, stop = () => false) 
     const readOne = typeof read === 'function' && read.withBudget ? read.withBudget(budget) : read;
     const run = async (data) => {
       halt();
-      const r = await world.call(address, data, readOne);
+      const r = await world.call(address, data, readOne).catch((e) => {
+        if (notTheToken(e) || !again(e)) throw e;
+        halt();
+        return world.call(address, data, readOne);
+      });
       return r.status === 'done' ? r.output : null;
     };
     let balance;

@@ -1047,7 +1047,7 @@ export class Chain {
    * block reuses what the first read (`#inWorld`).
    */
   async tokenBalances(holder, tokens, { current = true } = {}) {
-    const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop) });
+    const list = (some) => async (world, read, stop) => ({ tokens: await balances(world, read, holder, some, stop, nodeFailure) });
     return this.#onWholeBase(async (state, bases, b) => {
       const atBase = async (some, why) => ({ ...(await this.#inWorld(state, bases, list(some))), head: false, atBase: why });
       if (!current) return atBase(tokens, 'Asked');

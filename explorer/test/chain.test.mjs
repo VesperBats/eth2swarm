@@ -976,6 +976,18 @@ test('token balances: at the newest version with storage, else at the base', asy
   ready = { ...ready, block: 99, blockHash: hash(99) };
   assert.deepEqual(await get(), { block: 99, head: false, atBase: null, balance: 8n });
   assert.deepEqual(worlds.map((w) => [w.number, w.closed]), [[102, true], [99, false]], 'the older version\'s world is closed');
+  // One request that fails is asked once more; a node that keeps failing is the token's error.
+  let lost = 1;
+  const chainReader = c.state1[0].reader;
+  const plain = chainReader.storageAt;
+  chainReader.storageAt = async (...a) => {
+    if (lost-- > 0) throw new TypeError('Failed to fetch');
+    return plain(...a);
+  };
+  assert.deepEqual(await get(), { block: 99, head: false, atBase: null, balance: 8n });
+  lost = 2;
+  assert.equal((await c.tokenBalances(addr(7), [{ address: addr(0x14) }])).tokens[0].error, 'Failed to fetch');
+  chainReader.storageAt = plain;
   // The version's records are not on this node yet: the base, and the version again next time.
   const atBase = (why) => ({ block: 90, head: false, atBase: why, balance: 7n });
   for (fails of ['Missing', 'VerifyError']) assert.deepEqual(await get(), atBase(fails));
