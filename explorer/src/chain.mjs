@@ -843,7 +843,8 @@ export class Chain {
       const add = (list, c) => list.some((x) => x.block === c.block && x.position === c.position) || list.push(c);
       const look = async (seg) => {
         const head = await this.#indexHead(seg, lc, b);
-        if (seg.index?.reading) asked.push({ seg, read: seg.index.reading, covered: head.lastBlock });
+        // Or have just answered: `head` is the one from before.
+        if (seg.index?.reading || seg.index?.head !== head) asked.push({ seg, read: seg.index?.reading, covered: head.lastBlock });
         window = { firstBlock: Math.min(window?.firstBlock ?? Infinity, head.firstBlock), lastBlock: window?.lastBlock ?? head.lastBlock };
         // Its last block's time where it is the light client's block (null: not known here).
         window.lastTimestamp = window.lastBlock === lc.state.blockNumber ? this.#slotTime(lc.state.finalizedSlot) : null;
