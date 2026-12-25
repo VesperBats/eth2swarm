@@ -250,7 +250,7 @@ pub struct Follower<C: WorkCopy> {
     pub(super) max_above: u64,
     /// The chain's head when it was last asked for.
     chain: u64,
-    /// Whether a node failed beside the merge in the last step.
+    /// Whether a node failed beside the merge when last asked.
     node_failed: bool,
     /// Whether the last step finalized a block: the head goes next.
     finalized_last: bool,
@@ -540,7 +540,8 @@ impl<C: WorkCopy> Follower<C> {
     }
 
     /// What a node answered. While a merge runs, which needs none, a failure is logged and
-    /// means no new block for now (`None`): it would lose the merge.
+    /// means no new block for now (`None`): it would lose the merge. Any failure of the source,
+    /// a lasting one too: that ends the follower once the merge is stored.
     fn asked<T>(&mut self, answer: Result<T>) -> Result<Option<T>> {
         match answer {
             Err(e) if self.merging.is_some() => {
@@ -548,7 +549,10 @@ impl<C: WorkCopy> Follower<C> {
                 self.node_failed = true;
                 Ok(None)
             }
-            answer => answer.map(Some),
+            answer => {
+                self.node_failed = false;
+                answer.map(Some)
+            }
         }
     }
 
