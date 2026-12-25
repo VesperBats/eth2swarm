@@ -219,15 +219,22 @@ impl StorageSlices {
     /// noted, if the cover of `n` names a slice that is not here.
     pub fn hand_over(&mut self, n: u64) -> Result<()> {
         if self.state.handed.is_none() {
-            if let Some((level, last)) = self.missing(n) {
-                anyhow::bail!(
-                    "state1 follow: the slice of level {level} that ends at block {last} has no \
-                     storage: the backfill that reached block {} was run to a block after {n}",
-                    self.state.merged
-                );
-            }
+            self.check_cover(n)?;
             self.state.handed = Some(self.state.merged + 1);
             self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses slices a follower cannot go on from at block `n`: a backfill to a later block
+    /// left one of its cover out.
+    pub fn check_cover(&self, n: u64) -> Result<()> {
+        if let Some((level, last)) = self.missing(n) {
+            anyhow::bail!(
+                "state1 follow: the slice of level {level} that ends at block {last} has no \
+                 storage: the backfill that reached block {} was run to a block after {n}",
+                self.state.merged
+            );
         }
         Ok(())
     }

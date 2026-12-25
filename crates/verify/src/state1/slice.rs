@@ -166,7 +166,9 @@ pub fn choose_m_in(groups: &[(u32, usize)], bits: u32, room: usize, search: Sear
     let mut best: Option<(u64, u64)> = None;
     let mut m = lo;
     loop {
-        if let Some(c) = cost(groups, m, bits, room) {
+        // Below 4·lo first fit takes no count at which a chunk is split.
+        let whole = search == Search::FirstFit && m < hi;
+        if let Some(c) = cost(groups, m, bits, room, whole) {
             match search {
                 Search::FirstFit if c.split == 0 || m >= hi => return m as u32,
                 Search::FirstFit => {}
@@ -202,8 +204,8 @@ struct Cost {
 }
 
 /// The cost of cutting `groups` into `m` chunks, `None` if a chunk does not fit in
-/// [`versions::MAX_PARTS`] parts.
-fn cost(groups: &[(u32, usize)], m: u64, bits: u32, room: usize) -> Option<Cost> {
+/// [`versions::MAX_PARTS`] parts, or, where they are to stay `whole`, in one.
+fn cost(groups: &[(u32, usize)], m: u64, bits: u32, room: usize, whole: bool) -> Option<Cost> {
     let mut c = Cost {
         records: m,
         split: 0,
@@ -213,6 +215,9 @@ fn cost(groups: &[(u32, usize)], m: u64, bits: u32, room: usize) -> Option<Cost>
     {
         if chunk.iter().map(|(_, s)| s).sum::<usize>() <= room {
             continue;
+        }
+        if whole {
+            return None;
         }
         let sizes: Vec<usize> = chunk.iter().map(|(_, s)| *s).collect();
         c.records += versions::chunk_split_in(&sizes, room)?.len() as u64 - 1;
@@ -706,7 +711,7 @@ mod tests {
     use super::*;
 
     fn records(groups: &[(u32, usize)], m: u32) -> u64 {
-        cost(groups, m as u64, 23, versions::CHUNK_ROOM)
+        cost(groups, m as u64, 23, versions::CHUNK_ROOM, false)
             .unwrap()
             .records
     }

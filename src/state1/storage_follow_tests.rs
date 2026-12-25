@@ -1182,6 +1182,11 @@ fn take_over(name: &str, pack: bool) {
         "{e}"
     );
     let mut early = Follower::open(&dir, copy, Some(late), &mut t.out).unwrap();
+    // A refused switch is not noted there: that backfill may still go on.
+    let e = early.pack_codes().unwrap_err();
+    assert!(format!("{e:#}").contains("has no storage"), "{e:#}");
+    let state = std::fs::read_to_string(t.dir.join("late/slices.json")).unwrap();
+    assert!(!state.contains("codes_from"));
     let e = early.step(&mut t.chain, &mut t.out).unwrap_err();
     assert!(format!("{e:#}").contains("has no storage"), "{e:#}");
     let copy = early.copy;

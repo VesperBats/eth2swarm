@@ -233,6 +233,18 @@ fn sent_to(state: &FollowState, n: u64) -> u64 {
     versions.chain(stored).fold(n.max(state.sent), u64::max) + 1
 }
 
+/// Whether the storage slices are done at the copy's block `(n, hash)`, or stand at the one
+/// before it; an error anywhere else.
+fn side_done(side: &StorageSlices, (n, hash): (u64, B256)) -> Result<bool> {
+    let (merged, merged_hash) = side.merged();
+    let done = merged == n && merged_hash.is_none_or(|h| h == hash);
+    ensure!(
+        done || merged + 1 == n,
+        "state1 follow: the storage slices are at block {merged}, the copy at {n} ({hash})"
+    );
+    Ok(done)
+}
+
 /// A map with tuple keys as a JSON list of pairs.
 mod pairs {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -408,9 +420,16 @@ impl<C: WorkCopy> Follower<C> {
                 to + 1
             );
         }
+        let (n, _) = self.copy.block();
         let side = self.storage.as_mut();
-        side.context("state1 follow: small codes are packed with the storage slices")?
-            .pack_from(from)
+        let side = side.context("state1 follow: small codes are packed with the storage slices")?;
+        // Slices this follower cannot go on from are refused before the switch is noted there: a
+        // backfill may still go on in them, and must write code records.
+        if side.codes_from().is_none() {
+            side_done(side, self.copy.block())?;
+            side.check_cover(n)?;
+        }
+        side.pack_from(from)
     }
 
     /// Removes the sidecars no merge after `merged` reads: a newer half (its last block a
@@ -931,17 +950,7 @@ impl<C: WorkCopy> Follower<C> {
         let accounts = self.state.merged < n;
         let storage = match &self.storage {
             None => false,
-            Some(side) => {
-                // Where the slices stood before this block's.
-                let (merged, merged_hash) = side.merged();
-                let done = merged == n && merged_hash.is_none_or(|h| h == hash);
-                ensure!(
-                    done || merged + 1 == n,
-                    "state1 follow: the storage slices are at block {merged}, the copy at {n} \
-                     ({hash})"
-                );
-                !done
-            }
+            Some(side) => !side_done(side, (n, hash))?,
         };
         let top = top_level(n, self.copy.base()).filter(|t| *t > HEAD_LEVELS);
         if accounts {
