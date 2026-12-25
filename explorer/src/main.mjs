@@ -1405,7 +1405,7 @@ function balanceLine(address) {
 
 // The address's ERC-20 balances (docs/explorer-app.md, *Token balances*): each token's own
 // balanceOf, decimals and symbol run in the browser's EVM over state proved from state1, at
-// the base's block. The chain's fixed list is read on its own once the page is drawn, and
+// the newest block published with storage, else the base's. The chain's fixed list is read on its own once the page is drawn, and
 // the tokens the address holds shown; any token's address pasted in is read on request.
 function tokenSection(address, seq) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
@@ -1441,7 +1441,8 @@ function tokenSection(address, seq) {
     if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
-    const at = ['As of block ', blockAt(r.block, r.timestamp), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance: contract storage is published for that block only, so a transfer since then does not show here.'];
+    const at = ['As of block ', blockAt(r.block, r.timestamp), r.atBase ? ', the state1 base' : r.head ? ' (not final yet)' : '', ', verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root.',
+      r.atBase ? ' Not the current balance: no newer contract storage was found on this node, so a transfer since then does not show here.' : ''];
     if (!shown.length) {
       const gotten = r.tokens.filter((t) => !t.missing);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));

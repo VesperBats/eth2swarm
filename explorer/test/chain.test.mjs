@@ -874,7 +874,7 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: r });
   const token = addr(0x14);
   const got = await c.tokenBalances(addr(7), [{ address: token }]);
-  assert.deepEqual(got, { block: 90, blockHash: hash(90), timestamp: 1090, owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
+  assert.deepEqual(got, { block: 90, blockHash: hash(90), timestamp: 1090, head: false, atBase: true, owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
   // Only a part of the base in the release: no call can run.
   assert.deepEqual(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: trust(), readers: r }).tokenBalances(addr(7), [{ address: token }]), { noWholeBase: true });
   assert.equal(worlds[0].header.number, 90, 'the base\'s verified header');
@@ -915,6 +915,84 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const bare = readers({ log });
   bare.State1 = r.State1;
   assert.equal(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: bare }).tokenBalances(addr(7), []), null);
+});
+
+test('token balances: at the newest version with storage, else at the base', async () => {
+  const log = [];
+  const r = readers({ log });
+  let ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
+  // What the versions' slot reads do: null answers, else the failure's name.
+  let fails = null;
+  const account = { nonce: 1n, balance: 0n, storageRoot: hash(5), codeHash: hash(6) };
+  const read = (at) => async (a, slots, header) => {
+    log.push([at, header.number]);
+    if (at === 'storageAt' && fails) throw Object.assign(new Error('not there'), { name: fails });
+    return { block: header.number, account, slots: new Map(slots.map((s) => [s, at === 'storageAt' ? 8n : 7n])) };
+  };
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'flat' }; }
+    async ready() { log.push(['ready']); return ready; }
+    storage = read('storage');
+    storageAt = read('storageAt');
+  };
+  r.Blocks1.prototype.tips = async (t, count) => ({ headers: [103, 102, 101].slice(0, count).map((n) => header(n)), reaches: true });
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const worlds = [];
+  const word = (v) => '0x' + v.toString(16).padStart(64, '0');
+  const module = {
+    world(h) {
+      const w = {
+        number: h.number, closed: false,
+        async call(to, data, read) {
+          if (!data.startsWith('0x70a08231')) return { status: 'done', output: word(6n) };
+          const got = await read({ accounts: [], slots: [{ address: to, slot: hash(1) }], code: [] });
+          assert.equal(got.stateRoot, h.stateRoot, 'proved against the block read');
+          return { status: 'done', output: word(got.slots[0].value) };
+        },
+        close() { w.closed = true; },
+      };
+      worlds.push(w);
+      return w;
+    },
+  };
+  r.loadEvm = async () => module;
+  const t = trust();
+  t.synced.client = {};
+  let clock = 1000;
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
+  const get = async () => {
+    const x = await c.tokenBalances(addr(7), [{ address: addr(0x14) }]);
+    return { block: x.block, head: x.head, atBase: x.atBase, balance: x.tokens[0].balance };
+  };
+  // Above the finalized block (100), then below it.
+  assert.deepEqual(await get(), { block: 102, head: true, atBase: false, balance: 8n });
+  assert.deepEqual(await get(), { block: 102, head: true, atBase: false, balance: 8n });
+  assert.equal(worlds.length, 1, 'one world while the version is the same');
+  ready = { ...ready, block: 99, blockHash: hash(99) };
+  assert.deepEqual(await get(), { block: 99, head: false, atBase: false, balance: 8n });
+  assert.deepEqual(worlds.map((w) => [w.number, w.closed]), [[102, true], [99, false]], 'the older version\'s world is closed');
+  // The version's records are not on this node yet: the base, and the version again next time.
+  const atBase = { block: 90, head: false, atBase: true, balance: 7n };
+  fails = 'Missing';
+  assert.deepEqual(await get(), atBase);
+  fails = null;
+  assert.equal((await get()).block, 99);
+  assert.equal(worlds.length, 3, 'the base\'s world does not replace the version\'s');
+  // A version of accounts only: the base, and no version asked for within the minute.
+  fails = 'NoStorage';
+  assert.deepEqual(await get(), atBase);
+  fails = null;
+  const asked = log.filter((x) => x[0] === 'ready').length;
+  assert.deepEqual(await get(), atBase);
+  assert.equal(log.filter((x) => x[0] === 'ready').length, asked);
+  clock += 61;
+  assert.equal((await get()).block, 99);
+  // No ready record: the base.
+  ready = null;
+  assert.deepEqual(await get(), atBase);
+  c.dispose();
+  assert.ok(worlds.every((w) => w.closed));
 });
 
 test('ENS lookups: in the base\'s EVM world, the address in EIP-55 form, budgeted reads', async () => {

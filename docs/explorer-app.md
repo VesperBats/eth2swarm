@@ -42,8 +42,9 @@ the owner's request) on its own when it is drawn, and shows the tokens the addre
 with a box for any token's address, whose balance is shown even when zero (the owner's
 decisions, 2026-12-14). Each token's own `balanceOf` and
 `decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
-state1 at the base's block, labelled "as of block N" (current balances wait for storage
-slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
+state1 at the newest block with a stored version, a few blocks behind the head, when the
+follower publishes storage ([state1-storage.md](state1-storage.md)), and at the base's
+block otherwise (since 2026-12-25; until then always the base's), labelled "as of block N". No RPC, and no per-token code: a proxy runs its implementation. A release whose
 state1 names no whole base says it cannot run them (a call reads more accounts than the
 token's); one that lists a whole base reads them from it where the node has it
 (`Chain.wholeBase()`), and says so on a node that has only a part. The balance is proved; the token list is not a claim of what the address holds.
@@ -57,8 +58,8 @@ page shows it (the owner's request, 2026-12-18). The address page looks up its p
 on its own when it is drawn (the same request; until then on request). Both are Myotis's resolver walk (`myotis_evm::ens`, the
 owner's request to reuse Myotis's code: the registry, an ancestor's ENSIP-10 wildcard
 resolver, the resolver's `addr`; for a primary name the reverse record and its forward
-check) run in the browser's EVM over state proved from state1 at the base's block, as the
-token balances are ([wasm-evm.md](wasm-evm.md), *ENS names*), labelled "as of block N".
+check) run in the browser's EVM over state proved from state1 at the base's block, in the same
+EVM as the token balances ([wasm-evm.md](wasm-evm.md), *ENS names*), labelled "as of block N".
 ENSv2's names resolve through the wildcard resolver ENSv2 put on `eth`, as for any client
 that walks the registry. A name whose resolver answers through a CCIP-Read gateway
 (EIP-3668) is shown as off-chain, with the gateway's host, and nothing is fetched: the page
@@ -212,7 +213,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. `metamaskLink` and `isMobile`: the MetaMask app's link, offered on a phone with no wallet. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances and ENS lookups at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
 | `explorer/src/ens.mjs` | ENS names (*ENS names*): the normalized form of a name typed or linked (ENSIP-15, for ASCII names only), whether a primary name is its own normalized form, and which chains have names (`ensOn`, `ensRefusal`). |
-| `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`. |
+| `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`, or `.codeAt()` and `.storageAt()` at a version. |
 | `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; a block's time beside its number (`when`: an age within a day, else its date); role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |

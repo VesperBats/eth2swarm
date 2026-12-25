@@ -125,6 +125,17 @@ export function stateReader(state, header) {
   return make({ left: Infinity });
 }
 
+/**
+ * A state1 reader's versioned reads (`accountAt()`, `codeAt()`, `storageAt()`) under the
+ * names `stateReader` reads by, for a header above the base's block. A version without
+ * storage ends the list (`NoStorage`): the caller reads the base instead.
+ */
+export const atVersion = (state) => ({
+  account: (address, header) => state.accountAt(address, header),
+  code: (address, header) => state.codeAt(address, header),
+  storage: (address, slots, header) => state.storageAt(address, slots, header),
+});
+
 function reader(state, header, budget) {
   const outside = (a) => Object.assign(new Error(`the state data this explorer reads does not hold ${a}`), { name: 'Outside' });
   return async (needs) => {
@@ -176,7 +187,7 @@ function reader(state, header, budget) {
 }
 
 /** Failures that are not a token's own: the list stops, and the read throws them. */
-const NOT_THE_TOKEN = new Set(['Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
+const NOT_THE_TOKEN = new Set(['NoStorage', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
 
 function notTheToken(e) {
   return NOT_THE_TOKEN.has(e?.name) || e instanceof WebAssembly.RuntimeError || /trapped earlier/.test(e?.message ?? '');
@@ -184,7 +195,7 @@ function notTheToken(e) {
 
 /**
  * The balances of `holder` in `tokens` (`[{address, symbol?}]`) in `world` (an EVM world at
- * the base's block): `[{address, symbol, listed, decimals, balance, notes}]`. `symbol` is the
+ * the block read): `[{address, symbol, listed, decimals, balance, notes}]`. `symbol` is the
  * list's for a listed token (`listed` true), else what the contract answers (null when it
  * does not, or not as text the page shows); `decimals` as the token answers, or null;
  * `balance` a bigint; `notes` what of `decimals` and `symbol` could not be read (the balance
