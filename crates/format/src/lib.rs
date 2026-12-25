@@ -3,9 +3,11 @@
 //! file addresses, single owner chunks, the slice cover, state1's tries and slices, the
 //! beacon branches, the chain table, and the catalog with its feed updates and manifests.
 //!
-//! Publishers and readers share this crate. What a reader decides (which record to fetch
-//! next, what a light client or a proof makes trustworthy) is not here. It depends on no
-//! reader and not on Myotis, whose readers depend on it. It builds for
+//! Publishers and readers share this crate. It holds every check of bytes against a hash or
+//! root the caller already trusts, and every walk the format itself fixes (a trie's nodes, a
+//! manifest's), one node at a time without fetching. Which root to trust, which source to
+//! ask and which record of a dataset to read next is the reader's, and not here. It depends
+//! on no reader and not on Myotis, whose readers depend on it. It builds for
 //! `wasm32-unknown-unknown`.
 
 // Re-exported so dependents name the same `B256` and `Address` types, and the same block

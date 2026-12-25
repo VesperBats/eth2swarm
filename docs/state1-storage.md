@@ -2,10 +2,10 @@
 
 **Status: approved by the owner on 2026-12-11** (*Owner decisions*). The record codecs are
 built (`crates/format/src/state1/storage.rs`, PR 150), and so are the reader's slot and code
-proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`), and the
-browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
-slices' storage builder (`sslice.rs`) and the slot read at a version (`svread.rs`) are built
-in the verification core, tested on synthetic histories. The follower writes storage and code
+proofs on a base (`sproof.rs` beside it; `sread.rs`, and `SlotRead` and `CodeRead` in
+`step.rs`, in `crates/verify/src/state1/`), and the browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*). The
+slices' storage builder (`sslice.rs`, in `crates/format`) and the slot read at a version
+(`svread.rs`, in `crates/verify`) are built, tested on synthetic histories. The follower writes storage and code
 with `--storage-slices` (`src/state1/storage_slices.rs`, `storage_diff.rs`), from the block
 `state1-storage-backfill` brought its slices to. The step API and the browser read slots and
 code at a version too (`SlotRead::at_version`, `State1.storageAt()` and `State1.codeAt()`).
