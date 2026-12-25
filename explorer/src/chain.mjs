@@ -210,9 +210,11 @@ export class Chain {
     try {
       if (!head.ended) {
         const lc = await this.trust.refresh(this.now());
-        // Retired with its segment meanwhile (a new source): this read ends with it.
+        // Its segment is gone meanwhile (a new source, or disposed): this read ends with the
+        // head it holds, as nothing would retire another.
+        const gone = this.disposed || !this.segs.blocks1.includes(seg);
         const replaced = seg.head !== held;
-        if (replaced || (!head.retired && this.#outdated(head, lc) && !(head.until > this.now()))) {
+        if (!gone && (replaced || (this.#outdated(head, lc) && !(head.until > this.now())))) {
           const next = await (replaced ? seg.head ?? this.#findHead(seg) : this.#findHead(seg, head));
           next.uses++;
           this.#release(head);
@@ -948,7 +950,7 @@ export class Chain {
           // An older segment another node may have: the history ends above it here.
           if (i === 0 || e?.name !== 'Missing') throw e;
           // On this page: none of it newer than the page.
-          unread = { first: this.segs.addr1[0].first, last: before ? Math.min(seg.last, before.block) : seg.last };
+          unread = { first: this.segs.addr1[0].first, last: before ? Math.min(seg.last, before.slot ? before.block : before.block - 1) : seg.last };
           indexFirst ??= segs[i - 1].first;
           break;
         }
@@ -1478,12 +1480,11 @@ export class Chain {
       if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
       const gap = r.gaps.find((g) => g.first <= to && g.last >= from);
       if (gap && !waited) {
-        // An older index is being asked how far it goes by now: its answer first, once.
-        const asked = this.segs.addr1.map((seg) => seg.index?.reading).filter(Boolean);
-        if (asked.length) {
-          await Promise.all(asked);
-          return this.logs({ address, from, to }, true);
-        }
+        // An older index with a part of the gap may be being asked how far it goes by now, or
+        // have answered since this page was read: read once more if it covers more.
+        const parts = this.segs.addr1.filter((seg) => seg.last !== null && seg.last >= Math.max(gap.first, from) && (seg.first ?? 0) <= Math.min(gap.last, to));
+        await Promise.all(parts.map((seg) => seg.index?.reading));
+        if (parts.some((seg) => seg.index?.head.lastBlock >= Math.max(gap.first, seg.first ?? 0))) return this.logs({ address, from, to }, true);
       }
       if (gap) throw Object.assign(new Error(`the address index does not cover blocks ${gap.first} to ${gap.last}, and logs from ${from} to ${to} are asked for`), { name: 'OutOfWindow', firstBlock: gap.last + 1 });
       // The index may be behind the verified blocks: what it lacks would be missing unsaid.

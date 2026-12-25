@@ -782,6 +782,42 @@ test('segments: a node change during a read of an older segment drops its head o
   }
 });
 
+test('segments: a read that waits while another renews the head, then the node changes, keeps its own', async () => {
+  for (const change of ['setSource', 'dispose']) {
+    const r = segmentReaders([]);
+    const heads = [];
+    r.Blocks1.prototype._ended = async () => { throw Object.assign(named('Missing', 'no end'), { noEnd: true }); };
+    r.Blocks1.prototype._under = async function () {
+      const t = { reader: this, number: 100, hash: hash(100), drops: 0, summaries() {}, drop() { t.drops++; } };
+      heads.push(t);
+      return t;
+    };
+    const { header: read } = r.Blocks1.prototype;
+    r.Blocks1.prototype.header = async function (n, t) {
+      if (t.drops) throw named('VerifyError', 'no blocks1 Trusted');
+      return read.call(this, n, t);
+    };
+    let [epoch, finalizedSlot, gate] = [7, 107, null];
+    const lc = trust();
+    lc.refresh = async () => { await gate; return { epoch, state: { blockNumber: 100, finalizedSlot }, behind: false }; };
+    const c = new Chain({ e2s, src: {}, config: segConfig, trust: lc, readers: r });
+    await c.block(60);
+    [epoch, finalizedSlot] = [300, 8200];
+    let go;
+    gate = new Promise((ok) => { go = ok; });
+    const waiting = c.block(61);
+    await new Promise((ok) => setTimeout(ok, 0));
+    gate = null;
+    await c.block(62);
+    assert.equal(heads.length, 2);
+    c[change]({});
+    await new Promise((ok) => setTimeout(ok, 0));
+    go();
+    assert.equal((await waiting).header.number, 61, change);
+    assert.deepEqual(heads.map((t) => t.drops), [1, 1], change);
+  }
+});
+
 test('segments: a head made under a block behind the light client is taken again each epoch', async () => {
   const r = segmentReaders([]);
   const { trust: find } = r.Blocks1.prototype;
@@ -817,6 +853,7 @@ test('segments: an older index this node does not have ends the history there, w
   // And says so: this is no end of the history.
   assert.deepEqual([a.unread, b.unread, a.gaps], [{ first: 40, last: 88 }, { first: 40, last: 80 }, []], 'as far as the page reaches');
   await assert.rejects(c.logs({ address: addr(7), from: 60, to: 95 }), (e) => e.name === 'OutOfWindow' && e.firstBlock === 89 && /did not return .* up to 88/.test(e.message));
+  await assert.rejects(c.logs({ address: addr(7), from: 60, to: 70 }), (e) => /up to 70,/.test(e.message));
   r.Addr1.prototype.head = head;
   const whole = await c.addressEntries(addr(7), { limit: 10 });
   assert.deepEqual([whole.entries.length, whole.unread], [5, null], 'asked again on the next read');
@@ -869,6 +906,36 @@ test('segments: a partly covered older index is read again beside the reads, not
   epoch = 9;
   await gaps();
   assert.equal(asked, 2, 'whole: not asked any more');
+});
+
+test('segments: logs see an older index that grew while their page was read, and refuse a hole at once', async () => {
+  const r = segmentReaders([]);
+  let covered = 75;
+  let answer = null;
+  r.Addr1.prototype.head = async function () {
+    if (this.owner !== addr(0xa0)) return { firstBlock: 89, lastBlock: 100 };
+    await answer;
+    return { firstBlock: 40, lastBlock: covered };
+  };
+  r.Addr1.prototype.entries = async function () {
+    await new Promise((ok) => setTimeout(ok, 5));
+    return { entries: [], more: false, firstBlock: this.owner === addr(0xa0) ? 40 : 89 };
+  };
+  let epoch = 7;
+  const lc = trust();
+  const { refresh } = lc;
+  lc.refresh = async (...a) => ({ ...(await refresh.apply(lc, a)), epoch });
+  const make = (last) => new Chain({ e2s, src: {}, config: { ...segConfig, segments: { ...segConfig.segments, addr1: [{ owner: addr(0xa0), first: 40, last }, { owner: addr(0xa1), first: 89, last: null }] } }, trust: lc, readers: r });
+  const c = make(88);
+  await c.addressEntries(addr(7), { limit: 10 });
+  [epoch, covered] = [8, 88];
+  assert.deepEqual(await c.logs({ address: addr(7), from: 60, to: 95 }), []);
+  // Blocks 81 to 88 are in no segment: no answer about the older one changes that.
+  covered = 75;
+  const hole = make(80);
+  await hole.addressEntries(addr(7), { limit: 10 });
+  [epoch, answer] = [9, new Promise(() => {})];
+  await assert.rejects(hole.logs({ address: addr(7), from: 85, to: 100 }), { name: 'OutOfWindow' });
 });
 
 test('segments: a bad head record of a partly covered older index is said by the next read', async () => {
