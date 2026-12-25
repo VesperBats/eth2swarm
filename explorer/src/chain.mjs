@@ -11,6 +11,10 @@ import { atVersion, balances, notTheToken, stateReader } from './tokens.mjs';
 
 /** The token-balance reads one EVM world serves before a new one is made. */
 const WORLD_READS = 50;
+// How far behind the head a follower's newest version may be, in slots (a day): past it an
+// account is read at the base, as without a follower. Counted from the newest finalized
+// block where there is no head, so by the clock it can be more then.
+const MAX_BEHIND = 7200;
 /**
  * The most accounts, slots and code one ENS lookup may read, over all its rounds: a reverse
  * lookup with its forward check read 18 accounts, 56 slots and 15 contracts' code for the
@@ -148,6 +152,11 @@ export class Chain {
     this.state1 = this.readers.State1
       ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, notUntil: 0, noVersionsUntil: 0, noStorageUntil: 0 }))
       : [];
+    // Followers whose versions are read too (config.mjs, `state1Versions`): not read as
+    // bases.
+    this.versions = this.readers.State1
+      ? (this.config.state1Versions ?? []).map((owner) => ({ owner, nibble: null, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner }), there: null, notUntil: 0, noVersionsUntil: 0 }))
+      : [];
     // Whether the node has a base is asked of the node itself, past the cache, which keeps
     // what any node served (worker.mjs, cache.mjs `uncached`).
     this.probeSource = src?.uncached ?? src;
@@ -170,7 +179,7 @@ export class Chain {
   }
 
   #closeState1() {
-    for (const b of this.state1 ?? []) b.reader.close?.();
+    for (const b of [...(this.state1 ?? []), ...(this.versions ?? [])]) b.reader.close?.();
   }
 
   /** Frees what this chain holds in the module (a new light client replaces it). */
@@ -180,6 +189,7 @@ export class Chain {
     this.evmWorlds = {};
     this.#closeState1();
     this.state1 = [];
+    this.versions = [];
     this.#retireSegments();
     this.#retire(this.head);
     this.head = null;
@@ -1190,14 +1200,16 @@ export class Chain {
 
   /**
    * The address page's account from state1 (docs/wasm-readers.md, *state1*): at the newest
-   * block whose version is stored (a follower's ready record within 8 slots of the head),
+   * block whose version is stored by the base's follower or one of `state1Versions`: near the
+   * head (a ready record within 8 slots of it), else up to a day behind (`#versionSources`),
    * proved against that block's verified header, finalized or reached from the head by
    * parent hash; else at the base's block S, proved against S's verified header.
-   * `{block, blockHash, timestamp, account, head}` (`timestamp` the block's; `account` `{nonce, balance}` as bigints, or null:
+   * `{block, blockHash, timestamp, behind, account, head}` (`timestamp` the block's; `behind`
+   * how far the block is behind the head, in seconds, only for a version; `account` `{nonce, balance}` as bigints, or null:
    * proved absent; `head` true for a block above the newest finalized one), `{block,
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
-   * release names no state1. Each answer names the `owner` of the base it was read from
-   * (`#readBases`).
+   * release names no state1. Each answer names the `owner` of the base or
+   * the version it was read from (`#readBases`).
    */
   async balance(address, retried = 0) {
     const bases = this.state1;
@@ -1844,8 +1856,8 @@ export class Chain {
     // that had no ready record within the last minute, reads no version at all.
     const base = this.#baseBalance(b.reader, address);
     base.catch(() => {});
-    const v = await this.#versionBalance(b, address);
-    return { ...(v ?? (await base)), owner: b.owner };
+    const v = await this.#versionBalance(b, address, base);
+    return { owner: b.owner, ...(v ?? (await base)) };
   }
 
   async #baseBalance(state, address) {
@@ -1898,20 +1910,175 @@ export class Chain {
     return { header, head: n > finalized };
   }
 
-  // The account at the newest block with a stored version (`#versionHeader`), or null: no
-  // such block, or a version or record not there (the base is read then). A version's
-  // record that does not verify is thrown, as for the base.
-  async #versionBalance(b, address) {
-    const v = await this.#versionHeader(b);
-    if (!v) return null;
-    const { header, head } = v;
-    try {
-      const r = await b.reader.accountAt(address, header);
-      return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
-    } catch (e) {
-      if (e?.name === 'Missing') return null;
-      throw e;
+  // The followers to read a version from, each with its newest one, `{source, block}`: the
+  // base's own and the others (`versions`) with a ready record within 8 slots of
+  // `slot`, then those behind, the least far first. A source without any near is not asked
+  // again for a minute unless it is behind, one the node does not hold not for ten
+  // (`#hasBase`). One that cannot be read is asked again after 10 s.
+  async *#versionSources(b, slot) {
+    const rest = [];
+    const others = this.versions.filter((v) => v.owner !== b.owner);
+    for (const s of [b, ...others]) {
+      // All asked at once, as a node can take long to say no.
+      if (s === others[0]) for (const v of others) this.#hasBase(v);
+      if (s !== b && !(await this.#hasBase(s))) continue;
+      let near = null;
+      if (!(s.noVersionsUntil > this.now())) {
+        try {
+          near = await s.reader.ready(slot);
+          if (!near) s.noVersionsUntil = this.now() + 60;
+        } catch {
+          s.noVersionsUntil = this.now() + 10; // says nothing: soon asked again, but not by each read
+        }
+      }
+      if (near) yield { source: s, block: near.block };
+      else rest.push(s);
     }
+    const behind = await Promise.all(rest.map(async (source) => ({ source, block: (await this.#behind(source, slot))?.block })));
+    yield* behind.filter((x) => x.block !== undefined).sort((x, y) => y.block - x.block);
+  }
+
+  // `#readyBehind`, one search for all reads of a minute, and of ten where there is nothing.
+  #behind(s, slot) {
+    if (s.behind?.until > this.now()) return s.behind.ready;
+    const search = { until: Infinity };
+    const last = s.behind;
+    s.behind = search;
+    // What the last search found is where the next one begins. Every ten minutes one begins
+    // anew, for records past a gap (a block that got no version).
+    const isKnown = last?.found && last.anew > this.now() && slot - last.found.slot <= MAX_BEHIND;
+    search.anew = isKnown ? last.anew : this.now() + 600;
+    const run = isKnown ? this.#readyAfter(s, slot, last.found) : this.#readyBehind(s, slot);
+    search.ready = run.then(({ found, unsure }) => {
+      search.found = found;
+      search.until = this.now() + (found || unsure ? 60 : 600);
+      return found;
+    });
+    return search.ready;
+  }
+
+  // As `#readyBehind`, from a record found before: mostly nothing follows it, which is one
+  // round (past a gap only the next search anew looks), and else the newest is between the first that follows and the head.
+  async #readyAfter(s, slot, found) {
+    let next;
+    try {
+      next = await s.reader.ready(Math.min(slot, found.slot + 9));
+    } catch {
+      // A slot that cannot be read says nothing of those after it, and takes nothing away.
+      const anew = await this.#readyBehind(s, slot);
+      return anew.found?.slot > found.slot ? anew : { found, unsure: false };
+    }
+    if (!next || next.slot <= found.slot) return { found, unsure: false };
+    if (slot - next.slot <= 8) return { found: next, unsure: false }; // near the head by now
+    return { found: await this.#nearest(s, slot, next, 8, slot - next.slot), unsure: false };
+  }
+
+  // A ready record of a follower that fell behind or stopped, `{found, unsure}`: distances
+  // that double are asked at once, so nothing there costs one round, and the nearest that
+  // has one is halved (`#nearest`). That gives the newest one where the records have no gaps but missed
+  // slots; past a gap (a block that got no version) it may be an older one, whose block and
+  // time are shown all the same. A read that fails ends the search with what was found.
+  async #readyBehind(s, slot) {
+    const steps = [];
+    for (let d = 16; d < MAX_BEHIND; d *= 2) steps.push(d);
+    steps.push(MAX_BEHIND);
+    const asked = await Promise.allSettled(steps.map((d) => s.reader.ready(slot - d, 1)));
+    const i = asked.findIndex((x) => x.value);
+    if (i < 0) return { found: null, unsure: asked.some((x) => x.status === 'rejected') };
+    // One nearer that could not be read says nothing: looked for between it and the last without any.
+    const none = steps.slice(0, i).findLast((_, k) => asked[k].status === 'fulfilled') ?? 8;
+    return { found: await this.#nearest(s, slot, asked[i].value, none, steps[i]), unsure: false };
+  }
+
+  // The newest ready record between `none` slots before `slot`, where there is none, and
+  // `has`, where `found` is.
+  async #nearest(s, slot, found, none, has) {
+    try {
+      // `ready` looks back over 8 slots, so the last read finds the newest of nine.
+      while (has - none > 9) {
+        const mid = (has + none) >> 1;
+        const r = await s.reader.ready(slot - mid);
+        if (r) [found, has] = [r, mid];
+        else none = mid;
+      }
+      found = (await s.reader.ready(slot - none - 1)) ?? found;
+    } catch { /* what was found stands */ }
+    return found;
+  }
+
+  // The account at the newest block with a stored version, or null: no head dataset, no
+  // version (`#versionSources`) newer than the base, a ready record, header or version that
+  // cannot be read, a head that does not verify, or a version or record not there (the base is read then). `behind`: how
+  // much older than the head the block is, in seconds (than now, without a head). A record
+  // of the base's own follower that does not verify is thrown, as for the base; one of
+  // another follower leaves the read to the next.
+  async #versionBalance(b, address, base) {
+    // A part of a base never has versions (a follower starts from a whole base).
+    if (!this.headReader || typeof b.reader.ready !== 'function' || b.nibble !== null) return null;
+    const { genesisTime, secondsPerSlot } = this.e2s.chain(this.config.chain);
+    const handOn = (e) => {
+      if (e?.name === 'Replaced' || this.disposed) throw e;
+    };
+    let finalized, top, slot;
+    try {
+      // The light client synced first (`#use`): the head is read only from a synced one.
+      finalized = await this.#use(({ head }) => head.trusted.number);
+      top = await this.#optimistic().catch((e) => {
+        if (e?.name === 'VerifyError') throw e;
+        handOn(e);
+        return null; // not read, so as without one
+      });
+      if (top?.blockNumber == null) top = null;
+      // Without a head (its publisher is behind, or this node has none) the newest finalized
+      // block is the newest header there is: its slot from its time.
+      slot = top ? top.signatureSlot : Math.floor(((await this.#header(finalized)).timestamp - genesisTime) / secondsPerSlot);
+    } catch (e) {
+      // A head that does not verify, or no finalized header: the base, which needs neither.
+      handOn(e);
+      return null;
+    }
+    for await (const { source, block } of this.#versionSources(b, slot)) {
+      let header;
+      let n = Math.min(block, top?.blockNumber ?? finalized);
+      try {
+        // A tip is reached by parent hash, one read a block: no long way for a version
+        // that is behind (8 blocks at most), which is there at the finalized block too. So it is where a tip
+        // cannot be read.
+        if (n > finalized && top.blockNumber - n <= 8) {
+          const { headers } = await this.headReader.tips(top, top.blockNumber - n + 1, null).catch((e) => {
+            if (e?.name === 'VerifyError') throw e;
+            handOn(e);
+            return { headers: [] };
+          });
+          header = headers.find((x) => x.number === n);
+        }
+        if (!header) {
+          n = Math.min(n, finalized);
+          header = await this.#header(n);
+        }
+      } catch (e) {
+        handOn(e);
+        if (e?.name === 'VerifyError') return null;
+        continue;
+      }
+      let r;
+      try {
+        r = await source.reader.accountAt(address, header);
+      } catch (e) {
+        handOn(e);
+        if (source === b && e?.name === 'VerifyError') throw e;
+        if (e?.name !== 'Missing') console.warn(`state1 versions of ${source.owner}: ${e?.message ?? e}; the next answers`);
+        continue;
+      }
+      // Another follower may have stopped before this base's block.
+      if (source !== b) {
+        const at = await base.catch(() => null);
+        if (at && r.block <= at.block) continue;
+      }
+      const behind = Math.max(0, (top ? genesisTime + slot * secondsPerSlot : Math.floor(this.now())) - header.timestamp);
+      return { owner: source.owner, block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, behind, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
+    }
+    return null;
   }
 
   // A verified header alone, from the block cache or the segment that holds it.

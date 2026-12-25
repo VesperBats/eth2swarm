@@ -139,6 +139,11 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   for an address the next bases do not hold. With more than one base, the balance names
   the key whose base proved it. `Chain.wholeBase()` gives the first whole base the node has,
   for reads that need every account.
+- **Versions of another follower** (`state1Versions`, a list of owners, optional): read
+  where the base's own follower has no ready record within 8 slots of the head, as nodes
+  may hold different followers' versions. If none is that near, the one least far behind is
+  read, up to a day; without a head on the node, from the newest finalized block. The
+  answer names the owner, and its block and time are to be shown.
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md); verified from Swarm's postage records when
   the release names them, 2026-12-09, [lc1-postage.md](lc1-postage.md)): for each postage

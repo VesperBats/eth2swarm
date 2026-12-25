@@ -136,6 +136,11 @@ test('config', () => {
   const two = parseConfig(s1([W, { owner: A, nibble: 0 }]));
   assert.deepEqual(two.state1Sources, [{ owner: W, nibble: null }, { owner: A.toLowerCase(), nibble: 0 }]);
   assert.equal(two.owners.state1, W, 'the first base\'s owner');
+  assert.deepEqual(parseConfig(s1(A)).state1Versions, []);
+  const versions = (v) => parseConfig(JSON.stringify({ ...JSON.parse(s1(A)), state1Versions: v })).state1Versions;
+  assert.deepEqual(versions([W, W.toUpperCase().replace('0X', '0x')]), [W], 'each once');
+  assert.throws(() => versions(W), /state1Versions/);
+  assert.throws(() => versions(['0x12']), /state1Versions/);
   assert.deepEqual(parseConfig(s1(A)).state1Sources, [{ owner: A.toLowerCase(), nibble: null }]);
   assert.throws(() => parseConfig(s1([])), /no base/);
   assert.throws(() => parseConfig(s1([W, '0x1'])), /owner/);
