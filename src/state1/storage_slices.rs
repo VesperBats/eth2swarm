@@ -290,7 +290,8 @@ impl StorageSlices {
         let new = self.state.notes_handed && self.state.merged == self.state.base;
         ensure!(
             new || self.state.like.is_some(),
-            "{} was begun by other switches: start over in a new directory",
+            "{} was begun without the follower's switches, or by an older build: start over in a \
+             new directory",
             self.dir.display()
         );
         ensure!(
