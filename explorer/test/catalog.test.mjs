@@ -68,6 +68,14 @@ test('a readable retiring entry stands in for a live one this version cannot rea
     range('tx1', 5, 0, 1000, 'ended'), range('tx1', 6, 0, 2000, 'retiring'), next('tx1', { first: 1500, last: null })));
   assert.deepEqual(tie.state1Sources.map((e) => e.owner), [o(6), o(5)]);
   assert.deepEqual(tie.segments.tx1, [{ owner: o(5), first: 0, last: 1000 }, { owner: o(6), first: 1001, last: 2000 }]);
+  // A retiring one whose batch has run out takes no range from a paid one.
+  const late = withCatalog(config(), catalog(
+    { ...range('tx1', 5, 0, 2000, 'retiring'), paidUntil: '2027-01-01' }, { ...range('tx1', 6, 0, 3000, 'retiring'), paidUntil: '2027-02-01' },
+    next('tx1', { first: 1500, last: null })), Date.parse('2027-01-10') / 1000);
+  assert.deepEqual(late.segments.tx1, [{ owner: o(6), first: 0, last: 3000 }]);
+  // A finished blocks1 stays, whatever else retires.
+  assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 0, 500, 'retiring'))).segments.blocks1,
+    [{ owner: o(5), first: 0, last: 1000 }]);
   // blocks1 with a live entry of a status not known, which the reader skips.
   assert.deepEqual(withCatalog(config(), catalog(range('blocks1', 5, 0, 1000, 'ended'), range('blocks1', 6, 500, 2000, 'retiring'))).segments.blocks1,
     [{ owner: o(5), first: 0, last: 499 }, { owner: o(6), first: 500, last: 2000 }]);

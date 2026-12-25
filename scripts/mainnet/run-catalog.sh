@@ -3,7 +3,8 @@
 # software"), from the files in DIR: key (mode 600, the feed's own), list.json, batch (the
 # feed's batch ID) and state/ (every update written: back it up, the feed cannot go on
 # without it). Safe to run daily: nothing is written while the newest update is current.
-# With MAIL_TO set, a run that fails is mailed (MAIL_FROM, MAIL_CMD: as batch-alert.py).
+# With MAIL_TO set, a run that fails is mailed (MAIL_FROM, MAIL_CMD: as batch-alert.py);
+# one that is stopped is not: the next goes on from the saved update.
 # The feed's first run, by hand: run-catalog.sh --first
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,7 +22,6 @@ ended() {
   } | ${MAIL_CMD:-sendmail -t -i} || true
 }
 trap ended EXIT
-trap 'exit 143' TERM
 cd "$DIR"
 ETH2SWARM_KEY="$(tr -d '\n' < key)" "$HERE/target/release/ethswarm" --bee "$BEE" \
   catalog publish list.json --state state --batch "$(tr -d '\n' < batch)" --check-bee "$CHECK_BEE" "$@"

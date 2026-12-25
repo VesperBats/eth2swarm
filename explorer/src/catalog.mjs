@@ -13,7 +13,7 @@ export const HOURLY_S = 3600;
 // this version cannot read, the retiring one it replaces in its place: the one that reaches
 // furthest, past every ended one, while its batch lasts. Without one the dataset has no entry:
 // its ended ones alone would show an ended dataset where the shipped owner may still be read.
-// blocks1 without any live entry the same, unless it only has ended ones.
+// blocks1 without any live entry the same, unless its ended ones reach furthest.
 function readable(catalog, { chain, anchor }, now) {
   const today = new Date(now * 1000).toISOString().slice(0, 10); // as `paidUntil`
   const end = (e) => e.last ?? Infinity;
@@ -22,12 +22,16 @@ function readable(catalog, { chain, anchor }, now) {
     const unread = catalog.datasets.some((e) => e.chain === chain && e.dataset === d && e.status === 'live' && e.unknownKinds.length);
     if (list.some((e) => e.status === 'live') || (!unread && d !== 'blocks1')) return list;
     const ended = list.filter((e) => e.status === 'ended');
-    const old = list
-      .filter((e) => e.status === 'retiring' && (e.paidUntil ?? today) >= today && ended.every((o) => end(o) <= end(e))
-        && (d !== 'lc1' || e.firstPeriod <= anchor.period))
+    const paid = (e) => (e.paidUntil ?? today) >= today;
+    const past = list.filter((e) => e.status === 'retiring' && ended.every((o) => end(o) <= end(e)));
+    const old = past
+      .filter((e) => paid(e) && (d !== 'lc1' || e.firstPeriod <= anchor.period))
       .reduce((a, e) => (a && (end(a) - end(e) || (a.base ?? 0) - (e.base ?? 0)) >= 0 ? a : e), null);
-    if (!old) return unread || list.length > ended.length ? [] : list;
-    if (d === 'tx1' || d === 'addr1') return list; // where both hold a block, the ended one
+    if (!old) return unread || past.length ? [] : list;
+    if (d === 'tx1' || d === 'addr1') {
+      // Where both hold a block, the ended one.
+      return [...ended, old, ...list.filter((e) => e !== old && e.status === 'retiring' && paid(e))];
+    }
     return [{ ...old, status: 'live' }, ...list.filter((e) => e !== old)];
   });
   return { ...catalog, datasets };
