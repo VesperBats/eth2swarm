@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 
 const END: u32 = u32::MAX;
 
+/// Asked again and again by a long run: its error ends it.
+pub type Check<'a> = &'a dyn Fn() -> Result<()>;
+
 /// A stream of (depth, position) references.
 type RefStream<'a> = Box<dyn Iterator<Item = Result<((u8, u32), B256)>> + 'a>;
 
@@ -127,8 +130,9 @@ impl Sidecar {
         Ok(())
     }
 
-    /// Opens a sidecar after one pass over it: its checksum and its layout.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens a sidecar after one pass over it: its checksum and its layout. `check` is asked
+    /// as it goes, and its error ends the pass (a large one takes a minute).
+    pub fn open(path: &Path, check: Check) -> Result<Self> {
         let f = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         let len = f.metadata()?.len();
         ensure!(len >= 36, "{} is cut", path.display());
@@ -140,6 +144,7 @@ impl Sidecar {
         let mut buf = [0u8; 8];
         // The buckets' headers, to find the references; every byte into the checksum.
         while refs_at.is_none() {
+            check()?;
             ensure!(body >= at + 4, "{} is cut", path.display());
             r.read_exact(&mut buf[..4])?;
             h.update(&buf[..4]);
@@ -175,6 +180,7 @@ impl Sidecar {
         let mut rest = (&mut r).take(body - refs_at);
         let mut chunk = vec![0u8; 1 << 16];
         loop {
+            check()?;
             let k = rest.read(&mut chunk)?;
             if k == 0 {
                 break;

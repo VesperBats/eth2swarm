@@ -14,6 +14,7 @@ pub mod follow_run;
 #[cfg(test)]
 mod follow_tests;
 pub mod get;
+pub mod merging;
 #[cfg(test)]
 mod node_fixture;
 pub mod rpc_source;

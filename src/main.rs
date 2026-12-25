@@ -546,6 +546,12 @@ enum Command {
         /// Records uploaded in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
+        /// Records a second sent of a large merge, which runs beside the head: below what the
+        /// node (or, with --out, the uploader) takes, so that new blocks do not wait behind
+        /// them. 0: as fast as they are made, as always while the head has to wait for the
+        /// merge.
+        #[arg(long, default_value_t = 100)]
+        merge_rate: u32,
     },
     /// Read an account from a published state1 base, proved against the state root of the
     /// base block's header (from --rpc, verified against the hash the origin names).
@@ -1741,6 +1747,7 @@ async fn main() -> Result<()> {
             batch,
             out,
             concurrency,
+            merge_rate,
         } => {
             // One follower per working copy: two would write its files from diverging states.
             // The lock lives to the end of this arm, the whole run.
@@ -1843,7 +1850,7 @@ async fn main() -> Result<()> {
             }
             tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
-                state1::follow_run::run(&work, copy, slices, src, &mut o, stop)
+                state1::follow_run::run(&work, copy, slices, src, &mut o, merge_rate, stop)
             })
             .await??;
         }

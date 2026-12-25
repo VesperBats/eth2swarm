@@ -6,6 +6,7 @@
 
 use super::follow::{Follower, Header, Out, Source};
 use super::follow_tests::{MemCopy, Records};
+use super::merging::Pace;
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
@@ -27,6 +28,8 @@ use ethswarm_verify::state1::vread::OpenVersion;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const CHAIN: u64 = 1;
 const S: u64 = 64;
@@ -126,6 +129,8 @@ struct Chain {
     lag: u64,
     tries: Option<Tries>,
     codes: Vec<(B256, Vec<u8>)>,
+    /// The node does not answer.
+    down: bool,
 }
 
 impl Chain {
@@ -194,9 +199,11 @@ impl Chain {
 
 impl Source for Chain {
     fn finalized(&mut self) -> Result<u64> {
+        ensure!(!self.down, "the node is down");
         Ok(self.tip().saturating_sub(self.lag).max(S))
     }
     fn head(&mut self) -> Result<u64> {
+        ensure!(!self.down, "the node is down");
         Ok(self.tip())
     }
     fn header(&mut self, n: u64) -> Result<Header> {
@@ -308,6 +315,7 @@ impl Setup {
                 blocks: vec![],
                 lag: 70,
                 tries: Some(Tries::with_slices(store).unwrap()),
+                down: false,
                 codes: vec![],
             },
             out,
@@ -547,6 +555,105 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     }
 }
 
+/// While the merge at block 256 (level 7) is held back, the head goes on: its blocks are
+/// published and read, through a reorganization, and none is finalized. A stop in the middle
+/// loses no more than the merge, which is made again with the same bytes; then the blocks
+/// that became final meanwhile are, and the slice takes its halves' place.
+#[test]
+fn the_head_goes_on_while_a_merge_runs() {
+    let mut t = Setup::new("beside");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    // The merge's first record waits, and a step next to not at all.
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    let merge = 256;
+    t.grow(merge + 70, "");
+    let to_tip = |t: &mut Setup, f: &mut Follower<MemCopy>| {
+        let mut idle = 0;
+        // Steps at the tip while the merge waits: a few, to see it stay.
+        while idle < 5 {
+            assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+            idle = if f.tip().1 == t.chain.blocks.last().unwrap().header.hash
+                && f.merging().is_some()
+            {
+                idle + 1
+            } else {
+                0
+            };
+        }
+    };
+    to_tip(&mut t, &mut f);
+    assert_eq!(f.merging().unwrap().0, merge);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 70));
+    t.grow(merge + 100, "");
+    to_tip(&mut t, &mut f);
+    t.chain.blocks.truncate((merge + 95 - S) as usize);
+    t.grow(merge + 140, "fork");
+    to_tip(&mut t, &mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
+    assert!(!f.state.stored.contains_key(&(7, merge)));
+    assert_eq!(f.state.merged, merge - 1);
+    for n in [
+        merge,
+        merge + 1,
+        merge + 71,
+        merge + 96,
+        merge + 128,
+        merge + 140,
+    ] {
+        t.check(n);
+    }
+
+    // A stop: the merge's thread ends with the follower, and the directories are free.
+    let copy = f.copy.clone();
+    drop(f);
+    assert_eq!(Arc::strong_count(&copy), 1);
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    to_tip(&mut t, &mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 140));
+
+    // The node fails: the merge stays, and so do the blocks above it.
+    t.chain.down = true;
+    for _ in 0..5 {
+        assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+    }
+    assert_eq!((f.merging().unwrap().0, f.tip().0), (merge, merge + 140));
+    t.chain.down = false;
+
+    // The chain's head too far above the copy: the head waits, so the merge goes out at once.
+    f.max_above = 141;
+    t.grow(merge + 141, "fork");
+    to_tip(&mut t, &mut f);
+    assert_eq!(f.tip().0, merge + 141);
+    t.grow(merge + 142, "fork");
+
+    // The merge let go: it ends, and the blocks final by now are finalized one by one while
+    // new blocks still come first.
+    while f.merging().is_some() {
+        assert_eq!(f.tip().0, merge + 141);
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!((f.copy.block.0, f.tip().0), (merge, merge + 141));
+    assert_eq!(f.state.merged, merge);
+    assert!(f.state.stored[&(7, merge)].m7.is_some());
+    for i in 1..=10 {
+        t.grow(merge + 141 + i, "fork");
+        for _ in 0..2 {
+            assert!(f.step(&mut t.chain, &mut t.out).unwrap());
+        }
+        assert_eq!(f.tip().0, merge + 141 + i);
+        assert_eq!(f.copy.block.0, merge + i);
+    }
+    t.run(&mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (merge + 81, merge + 151));
+    for n in [merge, merge + 64, merge + 100, merge + 141, merge + 151] {
+        t.check(n);
+    }
+}
+
 /// The diff of a head block, as the follower holds it.
 fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff {
     t.chain.tries.as_ref().unwrap().diff(&h.hash).unwrap()
@@ -609,6 +716,72 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     // The head blocks it had published keep their versions, without storage.
     for n in [171, 180, 200] {
         t.check(S + n);
+    }
+}
+
+/// A follower far behind the chain when a merge begins adds no block beside it, though it
+/// holds hardly any, and a node that stops answering then does not end the merge.
+#[test]
+fn far_behind_the_chain_the_head_waits_for_a_merge() {
+    let mut t = Setup::new("behind");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    f.max_above = 70;
+    let merge = 256;
+    t.grow(merge + 71, "");
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    let tip = f.tip().0;
+    assert!(tip < merge + 5, "{tip}");
+    t.chain.down = true;
+    while f.merging().is_some() {
+        assert_eq!(f.tip().0, tip);
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!(f.state.merged, merge);
+    assert!(f.step(&mut t.chain, &mut t.out).is_err());
+    t.chain.down = false;
+    t.run(&mut f);
+    assert_eq!(f.tip().0, merge + 71);
+    t.check(merge + 71);
+}
+
+/// An accounts-only follower stopped in the middle of a merge, then taken over with storage:
+/// the slices the merge replaces have none, so no version is written until it is done.
+#[test]
+fn storage_taken_over_in_the_middle_of_a_merge_waits_for_it() {
+    let mut t = Setup::new("takeover-merge");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
+    f.pace = Pace::held();
+    f.turn = Duration::from_millis(1);
+    t.grow(326, "");
+    while f.merging().is_none() {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+    }
+    assert_eq!((f.copy.block.0, f.state.merged), (256, 255));
+    let copy = f.copy.clone();
+    drop(f);
+
+    let mut side = t.side("slices");
+    let other = store(&t.dir.join("b.redb"), &t.chain.base);
+    t.backfill(&other, &mut side, 256);
+    t.chain.tries = Some(Tries::with_slices(other).unwrap());
+    let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    // The head waits, so the pace does not hold the merge back.
+    f.pace = Pace::held();
+    while f.state.merged < 256 {
+        f.step(&mut t.chain, &mut t.out).unwrap();
+        assert!(f.head.is_empty());
+    }
+    t.grow(330, "");
+    t.run(&mut f);
+    assert_eq!((f.copy.block.0, f.tip().0), (260, 330));
+    for n in [327, 330] {
+        t.check(n);
     }
 }
 
