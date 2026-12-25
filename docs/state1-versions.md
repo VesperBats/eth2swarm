@@ -207,7 +207,7 @@ below, this section holds:
     hold more records than needed and read the same: one cover may name slices of both, and
     the reader did not change. The reader of webapp 0.4.0, built from its tag, read slices of
     the new rule and of both mixed (2026-12-25: 72 versions of the test histories, 1,980
-    reads, all right); 0.2.0 and 0.3.0 walk an account by the same code.
+    reads, all right); 0.1.0 to 0.3.0 walk an account by the same code.
   - **Changing the rule.** A publisher keeps the rule before until it is started with
     `--reuse-held-nodes` (`state1-follow`, `state1-storage-backfill`; the owner's order,
     2026-12-24: readers of both first, publishing later). The block it holds from is found,
@@ -227,11 +227,11 @@ below, this section holds:
   whether they hold a record at the child's path. Each is followed from its own top node
   down its own nodes and masks to that path, whether or not it holds the node the walk is
   at: a slice may write an extension or a branch above a subtree that an older source holds
-  below nodes of other shapes (*Changing the rule*). The newest that holds the child must
+  below nodes of other shapes (*Below the cut*). The newest that holds the child must
   hold the node its parent names (its hash, or its accounts rebuilt), and an older one is
   asked only when the newer ones do not hold it. So a walk usually takes one record a level,
-  and below a subtree that a slice left out also the records that slice holds on the way to
-  it.
+  and at a subtree that a slice left out also those that the older sources hold on their own
+  way to it.
 - **Tested** (`state1::vtests`): synthetic histories of 6 to 8 blocks after a base, slices
   built from every aligned pair of states, and versions of every block read under three
   tilings each (every merge stored, every merge pending, one merge pending): buckets that

@@ -705,7 +705,7 @@ fn a_follower_reuses_held_nodes_only_when_told_and_never_for_a_sent_slice() {
         };
         let push = |chain: &mut Chain, to: u64| {
             while chain.tip() < to {
-                let on = chain.tip() % 2 == 0;
+                let on = chain.tip().is_multiple_of(2);
                 // No two blocks with one state root: a version is found by it.
                 let other = (ground[7], Some(account(100 + chain.tip())));
                 chain.push(vec![(toggled, on.then(|| account(7))), other], "");

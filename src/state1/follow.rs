@@ -24,8 +24,9 @@
 //! before it), its merges (`merged` lags the copy by at most one block), the head above the
 //! copy (rebuilt from the source). Slices, merges and crowns come out the same from the same
 //! blocks and the same switch blocks (`cheapest_from` and `reuse_from`, kept in this
-//! directory); version and ready records do not (a version's cover depends on the merges stored by then), so their
-//! bytes are kept in `follow.json` before they are sent, and sent again as kept.
+//! directory); version and ready records do not (a version's cover depends on the merges
+//! stored by then), so their bytes are kept in `follow.json` before they are sent, and sent
+//! again as kept.
 
 use super::code_stage::code_objects;
 use super::disk::Disk;
