@@ -168,12 +168,8 @@ export const INDEX_LATE = 256;
 export function indexReach(a, balances) {
   if (a.indexLast === null) return null;
   const reach = `This list reaches block ${count(a.indexLast)}`;
-  // Its end counts once that block is final here; until then it grows as an open index does.
-  if (a.indexEnd !== null && a.finalNumber >= a.indexEnd) {
-    return a.indexLast < a.indexEnd
-      ? { text: `${reach}. The index is not complete: transactions in blocks ${count(a.indexLast + 1)} to ${count(a.indexEnd)} are missing here.`, late: true }
-      : { text: `${reach}, where this address index ends.`, late: false };
-  }
+  // Short of its end, it is read as an open index is: still growing, or late.
+  if (a.indexEnd !== null && a.indexLast >= a.indexEnd) return { text: `${reach}, where this address index ends.`, late: false };
   const behind = a.finalNumber - a.indexLast;
   if (behind > INDEX_LATE) {
     return { text: `${reach}, ${count(behind)} blocks behind the finalized block. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };

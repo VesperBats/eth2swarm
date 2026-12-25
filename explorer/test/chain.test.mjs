@@ -933,9 +933,9 @@ test('the address page says how far its list reaches, and when the index is late
   assert.equal(stale.late, true);
   assert.doesNotMatch(stale.text, /minutes/, 'no usual delay while the light client is behind');
   assert.deepEqual(indexReach(page({ indexEnd: 26710015, finalNumber: 26720000 })), { text: "This list reaches block 26,710,015, where this address index ends.", late: false });
-  const part = indexReach(page({ indexEnd: 26710100, finalNumber: 26710200 }));
-  assert.deepEqual([part.late, /blocks 26,710,016 to 26,710,100 are missing here/.test(part.text)], [true, true]);
-  assert.deepEqual(indexReach(page({ indexEnd: 26710100 }), true), usual, 'an end that is not final yet is not missing');
+  assert.match(indexReach(page({ indexEnd: 26710015, finalNumber: 26710000, lcBehind: true })).text, /index ends\.$/, 'whatever the light client has');
+  assert.deepEqual(indexReach(page({ indexEnd: 26710100 }), true), usual, 'short of its end: still growing');
+  assert.deepEqual(indexReach(page({ indexEnd: 26710100, finalNumber: 26710015 + INDEX_LATE + 1 })), late, 'or late');
   assert.equal(indexReach(page({ indexLast: null })), null);
 });
 
