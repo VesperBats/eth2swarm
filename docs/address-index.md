@@ -955,13 +955,15 @@ once all of that is stored; and after the newest block, the optimistic record th
 it. So:
 
 - **everything an anchor names exists;**
+- the publisher asks its node once for a block below the head, for at most five seconds;
 - an anchor may be missing: where the publisher starts, or could not read or build a piece.
   That never holds the head back. Only a put that Bee refuses does, as for a tip record: the
   block is published again, unchanged.
 
 An anchor always names all of its 512 blocks. A publisher that starts, or stopped for long,
 first publishes the groups below the head that are missing, two per block, and no anchor until
-they are there (about 7 minutes from nothing). It needs only blocks and receipts from
+they are there (about 7 minutes from nothing). So does one started with another batch once the node no longer
+has the batch before it, whose pieces are gone. It needs only blocks and receipts from
 its node.
 
 ### Reading

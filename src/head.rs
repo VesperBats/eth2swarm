@@ -67,6 +67,9 @@ const BELOW_FINAL: u64 = 128;
 /// The most blocks one step walks below a head, or catches up from below.
 const MAX_WALK: u64 = 384;
 
+/// How long the tip index waits for a block below the head.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How often the light client may be started again after an update it cannot check.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
 
@@ -242,8 +245,9 @@ struct Tip {
     receipts: Vec<u8>,
     /// What its files were stored with.
     codec: Compression,
-    /// For the tip index: an error here costs the block its index, not its tip record.
-    indexed: Result<Indexed>,
+    /// For the tip index, when it is published: an error here costs the block its index, not
+    /// its tip record.
+    indexed: Option<Result<Indexed>>,
 }
 
 /// Where a step reads blocks: the execution node (tests: a made-up chain).
@@ -274,7 +278,10 @@ struct TipIo<'a, B, O>(&'a B, &'a O);
 
 impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
     async fn read(&self, number: u64, hash: B256) -> Result<Option<Indexed>> {
-        self.0.indexed(number, hash).await
+        // The head waits for this: one answer, not the retries of an import.
+        tokio::time::timeout(READ_TIMEOUT, self.0.indexed(number, hash))
+            .await
+            .with_context(|| format!("block {number}: no answer within {READ_TIMEOUT:?}"))?
     }
 
     async fn put(&self, objects: Vec<Object>) -> Result<()> {
@@ -295,12 +302,16 @@ fn indexed(
     })
 }
 
-struct Node<'a, P>(&'a P);
+struct Node<'a, P> {
+    provider: &'a P,
+    /// Whether the tip index is published: a tip then carries what it holds of the block.
+    index: bool,
+}
 
 impl<P: Provider> Blocks for Node<'_, P> {
     async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>> {
         Ok(self
-            .0
+            .provider
             .get_block_by_number(BlockNumberOrTag::Number(n))
             .await
             .with_context(|| format!("querying block {n}"))?
@@ -308,7 +319,7 @@ impl<P: Provider> Blocks for Node<'_, P> {
     }
 
     async fn tip(&self, number: u64, hash: B256, codec: Compression) -> Result<Option<Tip>> {
-        let provider = self.0;
+        let provider = self.provider;
         // A block the node no longer has (it rewound since the walk): not yet, no error.
         if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
             return Ok(None);
@@ -323,13 +334,14 @@ impl<P: Provider> Blocks for Node<'_, P> {
             .await
             .with_context(|| format!("querying receipts of block {number}"))?
             .with_context(|| format!("no receipts for block {number}"))?;
-        let index = indexed(&b, &rs);
-        let rs: Vec<_> = rs
+        let answer = rs;
+        let rs: Vec<_> = answer
             .iter()
             .map(|r| r.inner.clone().into_primitives_receipt())
             .collect();
         // The root check, as blocks1's publisher does for a final block.
         receipts::check(&b.header, &rs)?;
+        let index = self.index.then(|| indexed(&b, &answer));
         let (body, body_codec) = pack(codec, alloy::rlp::encode(&b.body))?;
         let (receipts, receipts_codec) = pack(codec, receipts::encode(&rs))?;
         Ok(Some(Tip {
@@ -357,7 +369,7 @@ impl<P: Provider> Blocks for Node<'_, P> {
         if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
             return Ok(None);
         }
-        let b = crate::addr::fetch::fetch_full_block(self.0, number).await?;
+        let b = crate::addr::fetch::fetch_full_block(self.provider, number).await?;
         if b.block.hash != hash {
             return Ok(None);
         }
@@ -491,6 +503,14 @@ pub async fn cli<P: Provider + Clone + 'static>(
         state.codec = c;
     }
     state.index = args.addr_tip;
+    if state.index {
+        // The pieces on a batch that ended are gone: an anchor must not name them.
+        let gone = match state.addr_tip.other_batch(batch) {
+            Some(old) => bee.batch(&old).await?.is_none(),
+            None => false,
+        };
+        state.addr_tip.use_batch(batch, gone);
+    }
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
@@ -501,7 +521,10 @@ pub async fn cli<P: Provider + Clone + 'static>(
     let mut tries = Tries::default();
     let mut tick = tokio::time::interval(args.poll);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let blocks = Node(provider);
+    let blocks = Node {
+        provider,
+        index: state.index,
+    };
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -777,7 +800,7 @@ async fn put_tip(
     mut t: Tip,
 ) -> Result<()> {
     let (number, hash, codec) = (t.number, t.hash, t.codec);
-    let index = std::mem::replace(&mut t.indexed, Err(anyhow::anyhow!("taken")));
+    let index = t.indexed.take();
     if !state.putting.contains(&(hash, codec)) {
         let was = (state.putting.clone(), state.writes_ahead);
         state.putting.push((hash, codec));
@@ -794,14 +817,13 @@ async fn put_tip(
     }
     out.put_tip(state.chain_id, t).await?;
     // Before the block counts as published: a failed put is made again with it, unchanged.
-    if state.index {
-        match index {
-            Ok(b) => {
-                let io = TipIo(blocks, out);
-                state.addr_tip.block(&io, state.chain_id, hash, b).await?;
-            }
-            Err(e) => tracing::warn!("head: block {number} gets no tip index: {e:#}"),
+    match index.filter(|_| state.index) {
+        Some(Ok(b)) => {
+            let io = TipIo(blocks, out);
+            state.addr_tip.block(&io, state.chain_id, hash, b).await?;
         }
+        Some(Err(e)) => tracing::warn!("head: block {number} gets no tip index: {e:#}"),
+        None => {}
     }
     state.putting.retain(|(h, _)| *h != hash);
     state.tips.push_back((number, hash));
@@ -946,7 +968,7 @@ mod tests {
                 body: Vec::new(),
                 receipts: Vec::new(),
                 codec,
-                indexed: Ok(self.indexed(n, hash).await?.unwrap()),
+                indexed: Some(Ok(self.indexed(n, hash).await?.unwrap())),
             }))
         }
         async fn indexed(&self, n: u64, hash: B256) -> Result<Option<Indexed>> {
@@ -1457,8 +1479,8 @@ mod tests {
                 _ => {}
             }
         }
-        // 64 groups below, two a block, from block 996 on.
-        assert!((1026..=1030).contains(&first.unwrap()), "{first:?}");
+        // Blocks 996 to 1025: two groups below each, and the four that end in between.
+        assert_eq!(first, Some(1025));
         // A restart goes on at once: what was published is saved.
         let mut state = load(&d).unwrap().unwrap();
         state.index = true;

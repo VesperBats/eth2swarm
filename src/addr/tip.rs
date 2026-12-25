@@ -19,11 +19,12 @@ use super::slice::{bucket_of, fingerprint};
 use crate::sink::Object;
 use crate::swarm::file::file_reference;
 
-/// The blocks below the newest one whose pieces the publisher remembers: what an anchor names,
+/// The blocks below the newest one whose groups the publisher remembers: what an anchor names,
 /// with room for reorgs.
 const REMEMBER: u64 = 2 * ANCHOR_GROUPS * GROUP_BLOCKS;
 
-/// The blocks whose appearances are kept in memory: the open group, with room for reorgs.
+/// The same for single blocks, of which an anchor names those of the open group, and for the
+/// appearances kept in memory.
 const KEEP: u64 = 4 * GROUP_BLOCKS;
 
 /// Groups built below the published ones per block, when an anchor's are not there yet (the
@@ -165,6 +166,9 @@ pub struct Published {
     blocks: BTreeMap<B256, Done>,
     #[serde(default)]
     groups: BTreeMap<B256, Done>,
+    /// The batch they were stamped with last.
+    #[serde(default)]
+    batch: Option<B256>,
     /// Blocks read, by hash; not saved.
     #[serde(skip)]
     read: BTreeMap<B256, Indexed>,
@@ -187,6 +191,21 @@ enum Stop {
 }
 
 impl Published {
+    /// The batch the last pieces were stamped with, if it is not `batch`.
+    pub fn other_batch(&self, batch: B256) -> Option<B256> {
+        self.batch.filter(|b| *b != batch)
+    }
+
+    /// From now on the pieces are stamped with `batch`; `gone`: those published before are not
+    /// there any more, and are published again.
+    pub fn use_batch(&mut self, batch: B256, gone: bool) {
+        if gone {
+            self.blocks.clear();
+            self.groups.clear();
+        }
+        self.batch = Some(batch);
+    }
+
     /// Publishes the pieces that end at block `b` (hash `hash`), those below it that its
     /// anchor needs and nothing has published yet ([`BACKFILL`] groups at most), and then its
     /// anchor. `false`: no anchor, as something it names is not there yet. An error only for
@@ -203,9 +222,8 @@ impl Published {
         self.read.insert(hash, b);
         let done = self.publish(io, chain_id, number, hash).await;
         self.read.retain(|_, b| b.number + KEEP > number);
-        for map in [&mut self.blocks, &mut self.groups] {
-            map.retain(|_, p| p.last + REMEMBER > number);
-        }
+        self.blocks.retain(|_, p| p.last + KEEP > number);
+        self.groups.retain(|_, p| p.last + REMEMBER > number);
         match done {
             Ok(anchored) => Ok(anchored),
             Err(Stop::Put(e)) => Err(e.context(format!("the tip index of block {number}"))),
@@ -330,5 +348,111 @@ impl Published {
             self.groups.insert(hash, done);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::detect::role;
+    use super::*;
+    use alloy::primitives::{Address, keccak256};
+    use ethswarm_verify::addr::read::BucketHit;
+
+    /// A group with an address spilled to a file of several pages and a paged bucket, read
+    /// back by the reader's functions.
+    #[test]
+    fn a_spilled_address_and_a_paged_bucket_read_back() {
+        let hash = B256::repeat_byte(9);
+        let app = |block, slot, address| Appearance {
+            block,
+            slot,
+            address,
+            roles: role::TO,
+        };
+        let busy = Address::repeat_byte(0xb5);
+        let mut apps: Vec<_> = (0..3000)
+            .map(|i| app(1000 + i / 400, (i % 400) as u32 + 1, busy))
+            .collect();
+        // As many addresses as fill one bucket past a chunk, by their hash: of any bucket
+        // count up to 16, bucket 0.
+        let many: Vec<Address> = (0..20_000u64)
+            .map(|i| Address::from_word(keccak256(i.to_be_bytes())))
+            .filter(|a| keccak256(a)[0] < 8)
+            .take(420)
+            .collect();
+        assert_eq!(many.len(), 420);
+        apps.extend(many.iter().map(|a| app(1003, 7, *a)));
+        let built = build(1, GROUP_LEVEL, 1007, &hash, &apps).unwrap();
+        let piece = Piece {
+            level: GROUP_LEVEL,
+            last: 1007,
+            hash,
+            buckets: built.buckets,
+        };
+        let file = |r: &B256| {
+            built.objects.iter().find_map(|o| match o {
+                Object::File { reference, data } if reference == r => Some(data),
+                _ => None,
+            })
+        };
+        let read = |a: &Address| {
+            let id = bucket_id(1, TIP_ROLES, GROUP_LEVEL, &hash, bucket(&piece, a));
+            let payload = built.objects.iter().find_map(|o| match o {
+                Object::Soc {
+                    identifier,
+                    payload,
+                } if *identifier == id => Some(payload),
+                _ => None,
+            });
+            match bucket_records(payload.unwrap(), TIP_ROLES, &piece, a).unwrap() {
+                BucketHit::Records(r) => (r, false),
+                BucketHit::Paged {
+                    count, pages_ref, ..
+                } => (
+                    paged_records(&piece, file(&pages_ref).unwrap(), count, a).unwrap(),
+                    true,
+                ),
+            }
+        };
+        let (records, _) = read(&busy);
+        let Entries::Spilled { count, spill_ref } = records[0].entries else {
+            panic!("busy is spilled")
+        };
+        let spill = file(&spill_ref).unwrap();
+        assert!(spill.len() > PAGE_SIZE);
+        let entries = spilled(&piece, spill, count).unwrap();
+        assert_eq!(entries.len(), 3000);
+        assert_eq!((entries[401].block, entries[401].slot), (1001, 2));
+        let mut paged = 0;
+        for a in &many {
+            let (records, p) = read(a);
+            paged += p as usize;
+            let want = Entry {
+                block: 1003,
+                slot: 7,
+                roles: role::TO,
+            };
+            assert_eq!(records[0].entries, Entries::Inline(vec![want]));
+        }
+        assert_eq!(paged, 420);
+    }
+
+    #[test]
+    fn a_batch_that_is_gone_takes_its_pieces_along() {
+        let (a, b) = (B256::repeat_byte(1), B256::repeat_byte(2));
+        let mut p = Published::default();
+        assert_eq!(p.other_batch(a), None);
+        p.use_batch(a, false);
+        let done = Done {
+            last: 7,
+            below: B256::ZERO,
+            buckets: 1,
+        };
+        p.groups.insert(a, done);
+        assert_eq!((p.other_batch(a), p.other_batch(b)), (None, Some(a)));
+        p.use_batch(b, false);
+        assert_eq!(p.groups.len(), 1);
+        p.use_batch(a, true);
+        assert!(p.groups.is_empty());
     }
 }
