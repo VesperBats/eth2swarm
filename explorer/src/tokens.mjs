@@ -188,7 +188,7 @@ function reader(state, header, budget) {
 /** Failures that are not a token's own: the list stops, and the read throws them. */
 const NOT_THE_TOKEN = new Set(['NoStorage', 'Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
 
-function notTheToken(e) {
+export function notTheToken(e) {
   return NOT_THE_TOKEN.has(e?.name) || e instanceof WebAssembly.RuntimeError || /trapped earlier/.test(e?.message ?? '');
 }
 

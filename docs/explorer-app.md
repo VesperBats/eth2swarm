@@ -44,7 +44,9 @@ decisions, 2026-12-14). Each token's own `balanceOf` and
 `decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
 state1 at the newest block with a stored version, a few blocks behind the head, when the
 follower publishes storage ([state1-storage.md](state1-storage.md)), and at the base's
-block otherwise (since 2026-12-25; until then always the base's), labelled "as of block N". No RPC, and no per-token code: a proxy runs its implementation. A release whose
+block otherwise (since 2026-12-25; until then always the base's), labelled "as of block N". A token whose state that version
+does not give (not on the node, or not verified) is read at the base's block and says so
+in its row; when the first token's is not given, the whole list is. No RPC, and no per-token code: a proxy runs its implementation. A release whose
 state1 names no whole base says it cannot run them (a call reads more accounts than the
 token's); one that lists a whole base reads them from it where the node has it
 (`Chain.wholeBase()`), and says so on a node that has only a part. The balance is proved; the token list is not a claim of what the address holds.

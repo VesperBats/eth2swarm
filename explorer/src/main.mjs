@@ -1444,7 +1444,7 @@ function tokenSection(address, seq) {
     const at = ['As of block ', blockAt(r.block, r.timestamp), r.atBase ? ', the state1 base' : r.head ? ' (not final yet)' : '', ', verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root.',
       r.atBase ? ' Not the current balance: no newer contract storage could be read and verified from this node, so a transfer since then does not show here.' : ''];
     if (!shown.length) {
-      const gotten = r.tokens.filter((t) => !t.missing);
+      const gotten = r.tokens.filter((t) => !t.missing && !t.older);
       if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
     } else {
       body.append(
@@ -1462,6 +1462,9 @@ function tokenSection(address, seq) {
                 t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
             h('td', {}, addrLink(t.address)))))))));
     }
+    // Read at the base only, and none held there: not said of the newer block.
+    const none = nonZero ? r.tokens.filter((t) => t.older && t.balance === 0n) : [];
+    if (none.length) body.append(h('p', { class: 'muted' }, `${none.map((t) => t.symbol).join(', ')}: none as of block `, blockAt(none[0].older.block, none[0].older.timestamp), ', the state1 base; newer storage could not be read and verified.'));
     if (missing) body.append(h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`));
   };
   const add = async () => {

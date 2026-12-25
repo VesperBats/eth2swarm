@@ -7,7 +7,7 @@
 // what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
-import { atVersion, balances, stateReader } from './tokens.mjs';
+import { atVersion, balances, notTheToken, stateReader } from './tokens.mjs';
 
 /** The token-balance reads one EVM world serves before a new one is made. */
 const WORLD_READS = 50;
@@ -1065,14 +1065,14 @@ export class Chain {
       }
       const unread = r.tokens.flatMap((t, i) => (t.unread ? [i] : []));
       if (unread.length) {
-        // Those from the base, each with its block; a base that fails leaves them as they are.
+        // Those from the base, each with its block; a base not there leaves them as they are.
         try {
           const old = await atBase(unread.map((i) => tokens[i]));
           old.tokens.forEach((t, k) => {
             if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp } };
           });
         } catch (e) {
-          if (this.disposed || bases !== this.state1 || e instanceof WebAssembly.RuntimeError) throw e;
+          if (this.disposed || bases !== this.state1 || notTheToken(e)) throw e;
         }
       }
       return { ...r, head: v.head, atBase: false };

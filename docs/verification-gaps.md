@@ -123,11 +123,11 @@ not follow the chain. The page names the block. Whether a newer version was with
 provable: an older one is shown, labelled with its block.
 
 Token balances are read the same way where the follower publishes storage with its versions
-([state1-storage.md](state1-storage.md)), and at the base block otherwise; the page says
-which. ENS records are read at the base block only, and the page names it.
+([state1-storage.md](state1-storage.md)), and at the base block otherwise, one token of a
+list included; the page says which. ENS records are read at the base block only, and the page names it.
 
 Token balances (mainnet's release reads a whole base with storage since 2026-12-22): every account, slot and
-code a token's call reads is proved against the state root of the block shown, and the balance
+code a token's call reads is proved against the state root of the block shown for it, and the balance
 is what the EVM shipped with the release computes from them ([wasm-evm.md](wasm-evm.md)).
 Not proved: that the token list is complete for an address (the release ships the list),
 and the symbol and decimals, which are what the contract says of itself. A pasted

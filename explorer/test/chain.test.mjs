@@ -984,10 +984,9 @@ test('token balances: at the newest version with storage, else at the base', asy
   fails = 'Missing';
   const two = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
   assert.deepEqual([two.block, ...two.tokens.map((x) => [x.balance, x.older])], [99, [8n, undefined], [7n, { block: 90, timestamp: 1090 }]]);
-  // The base fails too: the version's balances stand.
+  // The node refuses the base's reads: its failure is thrown, as from any read.
   baseFails = true;
-  const half = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
-  assert.deepEqual([half.block, half.tokens[0].balance, half.tokens[1].missing], [99, 8n, true]);
+  await assert.rejects(c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]), { name: 'Unavailable' });
   baseFails = false;
   only = null;
   // Any other failure is the token's own, at the version.
