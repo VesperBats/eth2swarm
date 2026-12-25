@@ -423,8 +423,8 @@ const ops = {
   },
 
   /** An address's primary ENS name, with its forward check, at state1's base block (`Chain.ens`). */
-  ensName({ address }) {
-    return onChain((c) => c.ens({ address }));
+  ensName({ address, atBase = false }) {
+    return onChain((c) => c.ens({ address }, { atBase }));
   },
 
   /**
@@ -443,11 +443,11 @@ const ops = {
   /**
    * Settles the block that all of the RPC subset's state is read at from now on, also after a
    * new light client: the newest version with contract storage (`Chain.newestState`, by reading
-   * `probes`), or without `probes` or such a version the base. As `baseBlock`, with
+   * `slots` of `probes`), or without `probes` or such a version the base. As `baseBlock`, with
    * `base` (the base's `{block, timestamp}`) and `atBase`: null at a version, else why the
    * base, `{name, message}`.
    */
-  stateBlock({ probes = [] } = {}) {
+  stateBlock({ probes = [], slots } = {}) {
     return onChain(async (c) => {
       const use = (at) => {
         state.stateAt = c.stateAt = at;
@@ -457,7 +457,7 @@ const ops = {
       if (!found || found.noWholeBase) return found;
       const base = { block: found.block, timestamp: found.timestamp };
       if (!probes.length) return { ...found, base, atBase: { name: 'Asked', message: 'asked for' } };
-      const { atBase, block, blockHash, timestamp, follower } = await c.newestState(probes);
+      const { atBase, block, blockHash, timestamp, follower } = await c.newestState(probes, slots);
       if (atBase) return { ...found, base, atBase };
       use({ block, blockHash, follower });
       return { ...found, block, blockHash, timestamp, base, atBase: null };

@@ -2581,6 +2581,7 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   const contract = { nonce: 1n, balance: 5n, storageRoot: hash(5), codeHash: hash(6) };
   let ready = { [own]: 99, [other]: 98 };
   const fails = {};
+  let baseCode = new Uint8Array([1]);
   const fail = (name, where) => Object.assign(new Error(`${where}: not there`), { name });
   r.State1 = class {
     constructor(e2s, src, { owner }) { this.owner = owner; }
@@ -2595,7 +2596,7 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
     }
     async account(a, h) { return this.#read('account', h, { account: { ...contract, balance: 1n } }); }
     async storage(a, slots, h) { return { block: h.number, account: contract, slots: new Map(slots.map((s) => [s, 7n])) }; }
-    async code(a, h) { return { block: h.number, account: contract, code: new Uint8Array([1]) }; }
+    async code(a, h) { return { block: h.number, account: contract, code: baseCode }; }
     async accountAt(a, h) { return this.#read('accountAt', h, { account: contract }); }
     async codeAt(a, h) { return this.#read('codeAt', h, { account: contract, code: new Uint8Array([2]) }); }
     async storageAt(a, slots, h) {
@@ -2639,7 +2640,14 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, '0x61'), { result: '0x08' });
   assert.equal((await ask('eth_call', { to, data: '0x01' }, '0x5a')).error.code, -32001, 'another block, though the base\'s');
   assert.deepEqual(await ask('eth_getBalance', to, 'latest'), { result: '0x5' });
-  assert.deepEqual(await ask('eth_getCode', to, 'latest'), { result: '0x02' });
+  assert.deepEqual(await ask('eth_getCode', to, 'latest'), { result: '0x01' }, 'the base has it: it cannot change');
+  for (const lacks of [new Uint8Array(), null, new Uint8Array([0xef, 0x01, 0x00, 9])]) {
+    baseCode = lacks;
+    assert.deepEqual(await ask('eth_getCode', to, 'latest'), { result: '0x02' }, 'none then, or a delegation, which can change');
+  }
+  const asked = log.filter(([what]) => what === 'storageAt').length;
+  assert.deepEqual(await ask('eth_getStorageAt', to, '0x1', 'latest'), { result: hash(8) });
+  assert.equal(log.filter(([what]) => what === 'storageAt').length, asked, 'proved once');
   assert.deepEqual(await ask('eth_getStorageAt', to, '0x1', 'latest'), { result: hash(8) });
   assert.equal((await c.call({ to, data: '0x01' }, { atBase: true })).output, '0x07', 'asked for the base');
 
