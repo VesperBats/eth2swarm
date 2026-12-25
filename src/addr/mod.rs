@@ -15,6 +15,8 @@ pub mod slice;
 pub mod stamps;
 pub mod stats;
 pub mod tip;
+#[cfg(test)]
+mod tip_fixture;
 pub mod trace_index;
 #[cfg(test)]
 mod vectors;
