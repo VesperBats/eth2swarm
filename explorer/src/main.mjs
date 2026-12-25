@@ -1424,13 +1424,15 @@ function tokenSection(address, seq) {
   };
   // `tokens` read into `body`; `nonZero`: the fixed list, read on its own, shows only the
   // tokens the address holds (the owner's request, 2026-12-18), a pasted one always.
-  // `current` false: at the base block only.
+  // `current` false: at the base block only. True when it read the newest block's.
   const read = async (tokens, body, nonZero, current = true) => {
     clear(body);
     body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), `Running balanceOf for ${tokens.length === 1 ? 'the token' : `${tokens.length} tokens`} in the browser, over state proved from state1…`));
     let r;
     try {
       r = await askx('tokenBalances', { address, tokens, current });
+      // Moved off Freedom's node meanwhile (`ask`): no budget to spare.
+      if (r?.atBase === 'Asked' && app.node?.kind !== 'freedom') r = await askx('tokenBalances', { address, tokens });
     } catch (e) {
       clear(body);
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
@@ -1445,7 +1447,7 @@ function tokenSection(address, seq) {
     const at = ['As of block ', blockAt(r.block, r.timestamp), r.atBase ? ', the state1 base' : r.head ? ' (not final yet)' : '', ', verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root.',
       r.atBase ? h('span', r.atBase === 'VerifyError' ? { class: 'warn' } : {}, ` Not the current balance: ${{
         Asked: 'reading the newest block takes far more of Freedom\'s read budget, so it waits for your request',
-        NoVersion: 'this node gave no newer block whose state is published',
+        NoVersion: 'no newer block whose state is published could be read from this node',
         NoStorage: 'contract storage is published for that block only',
         Missing: 'the newer contract storage is not readable from this node yet',
         VerifyError: 'this node served newer contract storage that does not verify',
@@ -1474,9 +1476,20 @@ function tokenSection(address, seq) {
     const none = nonZero ? r.tokens.filter((t) => t.older && t.balance === 0n) : [];
     for (const t of none) body.append(h('p', { class: t.older.why === 'VerifyError' ? 'warn' : 'muted' }, `${t.symbol}: none as of block `, blockAt(t.older.block, t.older.timestamp), `, the state1 base; ${olderWhy(t.older)}.`));
     if (r.atBase === 'Asked') {
-      body.append(h('p', {}, h('button', { type: 'button', onclick: () => read(tokens, body, nonZero) }, 'Read the current balances'), h('span', { class: 'muted' }, ' About 3,000 small reads for the whole list: several minutes in Freedom Browser.')));
+      // The base's stay until the newest are read, and the button comes back if they are not.
+      const ask = () => {
+        const out = h('div', {});
+        const p = h('p', {}, h('button', { type: 'button', onclick: async () => {
+          p.replaceWith(out);
+          if (await read(tokens, out, nonZero)) body.replaceChildren(out);
+          else body.append(ask());
+        } }, 'Read the current balances'), h('span', { class: 'muted' }, ' About 3,000 small reads for the whole list: several minutes in Freedom Browser.'));
+        return p;
+      };
+      body.append(ask());
     }
     if (missing) body.append(h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`));
+    return !r.atBase;
   };
   const add = async () => {
     let a;

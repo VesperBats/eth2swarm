@@ -925,12 +925,12 @@ test('token balances: at the newest version with storage, else at the base', asy
   let fails = null;
   // The one token they fail for, or all.
   let only = null;
-  let baseFails = false;
+  let baseFails = null;
   const account = { nonce: 1n, balance: 0n, storageRoot: hash(5), codeHash: hash(6) };
   const read = (at) => async (a, slots, header) => {
     log.push([at, header.number]);
     if (at === 'storageAt' && fails && (!only || a === only)) throw Object.assign(new Error('not there'), { name: fails });
-    if (at === 'storage' && baseFails) throw Object.assign(new Error('too many requests'), { name: 'Unavailable' });
+    if (at === 'storage' && baseFails) throw Object.assign(new Error('too many requests'), { name: baseFails });
     return { block: header.number, account, slots: new Map(slots.map((s) => [s, at === 'storageAt' ? 8n : 7n])) };
   };
   r.State1 = class {
@@ -985,9 +985,14 @@ test('token balances: at the newest version with storage, else at the base', asy
   const two = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
   assert.deepEqual([two.block, ...two.tokens.map((x) => [x.balance, x.older])], [99, [8n, undefined], [7n, { block: 90, timestamp: 1090, why: 'Missing' }]]);
   // The node refuses the base's reads: its failure is thrown, as from any read.
-  baseFails = true;
+  baseFails = 'Unavailable';
   await assert.rejects(c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]), { name: 'Unavailable' });
-  baseFails = false;
+  // A base whose record is not there either, or does not verify: the version's balances stand.
+  for (baseFails of ['Missing', 'VerifyError']) {
+    const half = await c.tokenBalances(addr(7), [{ address: addr(0x14) }, { address: addr(0x15) }]);
+    assert.deepEqual([half.block, half.tokens[0].balance, half.tokens[1].missing, half.tokens[1].older], [99, 8n, true, undefined]);
+  }
+  baseFails = null;
   only = null;
   // Any other failure is the token's own, at the version.
   fails = 'OverBudget';

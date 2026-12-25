@@ -1055,8 +1055,8 @@ export class Chain {
       const v = tokens.length ? await this.#versionHeader(b) : null;
       if (!v) return atBase(tokens, 'NoVersion');
       // A record that does not verify is never dropped unsaid (docs/wasm-readers.md, *Errors*).
-      const said = (t) => {
-        if (t.unread === 'VerifyError') console.warn(`token ${t.address} at block ${v.header.number}: ${t.error}`);
+      const said = (t, block = v.header.number) => {
+        if (t.unread === 'VerifyError') console.warn(`token ${t.address} at block ${block}: ${t.error}`);
       };
       let r;
       try {
@@ -1081,10 +1081,12 @@ export class Chain {
         try {
           const old = await atBase(unread.map((i) => tokens[i]), 'Unread');
           old.tokens.forEach((t, k) => {
+            said(t, old.block);
             if (!t.error) r.tokens[unread[k]] = { ...t, older: { block: old.block, timestamp: old.timestamp, why: r.tokens[unread[k]].unread } };
           });
         } catch (e) {
-          if (this.disposed || bases !== this.state1 || notTheToken(e)) throw e;
+          if (this.disposed || bases !== this.state1 || notTheToken(e) || notARecords(e)) throw e;
+          console.warn(`the base's token balances: ${e.message}`);
         }
       }
       return { ...r, head: v.head, atBase: null };
@@ -1323,6 +1325,7 @@ export class Chain {
       // The head, a ready record or a header that cannot be read: the base, which never
       // needed them. A replaced light client is handed on.
       if (e?.name === 'Replaced' || this.disposed) throw e;
+      if (e?.name === 'VerifyError') console.warn(`the newest version: ${e.message}`);
       return null;
     }
     return { header, head: n > finalized };
