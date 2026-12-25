@@ -162,19 +162,23 @@ export const INDEX_LATE = 256;
 /**
  * How far the newest page of `a` (`Chain.addressEntries`) reaches: `{text, late}`, or null
  * when no index was read. The balances on that page can be of a block newer than the list's
- * last one, so they can already count a transaction that the list does not show yet. A
- * closed index promises nothing newer; blocks missing before its end are `indexNote`'s.
+ * last one, so they can already count a transaction that the list does not show yet
+ * (`balances`: the page shows them).
  */
-export function indexReach(a) {
+export function indexReach(a, balances) {
   if (a.indexLast === null) return null;
   const reach = `This list reaches block ${count(a.indexLast)}`;
-  if (a.closed) return { text: `${reach}.`, late: false };
+  if (a.indexEnd !== null) {
+    return a.indexLast < a.indexEnd
+      ? { text: `${reach}. The index is not complete: transactions in blocks ${count(a.indexLast + 1)} to ${count(a.indexEnd)} are missing here.`, late: true }
+      : { text: `${reach}, where this release's address index ends.`, late: false };
+  }
   const behind = a.finalNumber - a.indexLast;
   if (behind > INDEX_LATE) {
     return { text: `${reach}, ${count(behind)} blocks behind the finalized block. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
   }
   if (a.lcBehind) return { text: `${reach}. The light client has not verified a recent finalized block, so newer transactions can be missing here.`, late: true };
-  return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then. A balance on this page can already include it.`, late: false };
+  return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balances ? ' The balances above can already include it.' : ''}`, late: false };
 }
 
 /** Why an address page of `a` has no row; `before`: it is a page of older appearances. */

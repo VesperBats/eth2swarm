@@ -950,16 +950,16 @@ export class Chain {
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, unread,
-   * blocksFirst, trustedNumber, finalNumber, closed, lcBehind}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * blocksFirst, trustedNumber, finalNumber, indexEnd, lcBehind}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
    * `{first, last}`, on this page that no index covers: at an end of a segment
    * whose index does not hold all of it, or between two segments. `unread` the blocks,
    * `{first, last}`, of the older segments whose index the node did not return, or null: the
    * history goes on there, but not in this answer, and another try or node may have it.
    * `finalNumber`: the light client's finalized block, which blocks1 can lag behind
-   * (`trustedNumber` where its header names no number). `closed`: the index gets no newer
-   * blocks than its end, as the window ended or the release names the index's last block.
-   * `lcBehind`: that finalized block is itself old (nothing newer verified).
+   * (`trustedNumber` where its header names no number). `indexEnd`: the block the index
+   * ends at for good, as the release names it or the window ended there, else null.
+   * `lcBehind`: that finalized block is itself old (no finality record of late verified).
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -1043,8 +1043,8 @@ export class Chain {
         blocksFirst: firstBlock,
         trustedNumber: top,
         finalNumber: lc.state.blockNumber ?? top,
-        closed: Boolean(b.ended) || segs[0].last !== null,
-        lcBehind: Boolean(lc.behind || lc.refreshError),
+        indexEnd: segs[0].last ?? (b.ended ? top : null),
+        lcBehind: Boolean(lc.behind),
       };
     });
   }
