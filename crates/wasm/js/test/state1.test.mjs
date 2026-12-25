@@ -673,17 +673,15 @@ test('versions: slots and code at each block, proved against its header', async 
   state.close();
 });
 
-test('versions: slots take the round trips the format names', async () => {
-  // Every request made before the network answers belongs to one round trip.
-  const { state, blocks, trusted } = await setup('mainnet');
-  const { address, slots } = meta.vault;
+/** Counts `state`'s round trips: every request made before the network answers belongs to one. */
+function counted(state) {
   const src = state.src;
-  let rounds = 0;
+  const count = { rounds: 0 };
   let trip = null;
   state.src = {
     chunk: async (...args) => {
       trip ??= new Promise((done) => {
-        rounds++;
+        count.rounds++;
         setTimeout(() => {
           trip = null;
           done();
@@ -693,12 +691,89 @@ test('versions: slots take the round trips the format names', async () => {
       return src.chunk(...args);
     },
   };
+  return count;
+}
+
+test('versions: a small code is read from its record (kind 43) or from the slices (kind 49)', async () => {
+  const { state, blocks, trusted } = await setup('mainnet');
+  const count = counted(state);
+  const [one, many] = meta.delegated;
+  const at = async (address, block) => {
+    const header = await blocks.header(block, trusted);
+    count.rounds = 0;
+    return state.codeAt(address, header);
+  };
+  for (const n of [one.block, one.block + 1, many.block]) {
+    assert.equal(hex((await at(one.address, n)).code), one.code, `at ${n}`);
+  }
+  // Kind 43: the version record, the account's records, the code record.
+  assert.equal(hex((await at(one.address, one.block)).code), one.code);
+  assert.equal(count.rounds, 3);
+  // Kind 49, among 401 codes: the slices' roots with the account's records, then a leaf.
+  assert.equal(hex((await at(many.address, many.block)).code), many.code);
+  assert.equal(count.rounds, 3);
+  // Before the block it had none.
+  assert.equal((await at(many.address, one.block)).code.length, 0);
+  assert.equal(count.rounds, 2);
+  // At kind 49 the roots come with the account's records: one without code takes no more.
+  const plain = meta.accounts.find((a) => a.base === 'mainnet');
+  assert.equal((await at(plain.address, many.block)).code.length, 0);
+  assert.equal(count.rounds, 2);
+  // A longer code is not in the slices: its record, then its chunks.
+  assert.equal(hex((await at(meta.vault.address, many.block)).code), meta.vault.code);
+  state.close();
+});
+
+test('versions: a changed or missing small-code record fails the read', async () => {
+  const [, many] = meta.delegated;
+  const seen = [];
+  const whole = await setup('mainnet', { seen });
+  const header = await whole.blocks.header(many.block, whole.trusted);
+  await whole.state.accountAt(many.address, header);
+  const before = new Set(seen);
+  await whole.state.codeAt(many.address, header);
+  // Its code record is asked for beside the leaf, and is not there: the read did not need it.
+  const asked = [...new Set(seen)].filter((a) => !before.has(a));
+  const own = asked.filter((a) => chunks.has(a));
+  assert.equal(asked.length, own.length + 1);
+  assert.ok(own.length >= 2, 'a root and a leaf');
+  whole.state.close();
+  for (const a of own) {
+    for (const [opts, error] of [
+      [{ tamper: [a] }, VerifyError],
+      [{ drop: [a] }, Missing],
+    ]) {
+      const { state, blocks, trusted } = await setup('mainnet', opts);
+      const read = async () => state.codeAt(many.address, await blocks.header(many.block, trusted));
+      await assert.rejects(read(), error);
+      state.close();
+    }
+  }
+});
+
+test('versions: signed small-code records that do not fit together end the read, with over', async () => {
+  const [, many] = meta.delegated;
+  const { state, blocks, trusted } = await setup('mainnet', { owner: meta.forged.companion });
+  const header = await blocks.header(many.block, trusted);
+  assert.notEqual((await state.accountAt(many.address, header)).account, null);
+  await assert.rejects(state.codeAt(many.address, header), (e) => {
+    assert.ok(e instanceof VerifyError, String(e));
+    assert.equal(e.over, true);
+    return true;
+  });
+  state.close();
+});
+
+test('versions: slots take the round trips the format names', async () => {
+  const { state, blocks, trusted } = await setup('mainnet');
+  const { address, slots } = meta.vault;
+  const count = counted(state);
   const taken = [];
   for (let i = 2; i < slots.length; i++) {
     const header = await blocks.header(meta.mainnetAt + i, trusted);
-    rounds = 0;
+    count.rounds = 0;
     await state.storageAt(address, [1, 2, 3, 4].map(word), header);
-    taken.push(rounds);
+    taken.push(count.rounds);
   }
   // The version record, then the account's records with the storage's first: all that a small
   // contract needs. The last version makes it large: its own records are a third round trip.

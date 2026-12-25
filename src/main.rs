@@ -540,6 +540,11 @@ enum Command {
         /// brought to the working copy's block, with the database it worked on as --storage.
         #[arg(long)]
         storage_slices: Option<std::path::PathBuf>,
+        /// Pack the small codes into the slices from the first block above the working copy
+        /// on (docs/state1-storage.md, *Small codes*), for good: a later run goes on so
+        /// without it. Only once a released reader takes version records of kind 49.
+        #[arg(long, requires = "storage_slices")]
+        pack_small_codes: bool,
         /// The storage database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
@@ -1763,6 +1768,7 @@ async fn main() -> Result<()> {
             geth,
             storage,
             storage_slices,
+            pack_small_codes,
             cache_mib,
             key,
             batch,
@@ -1870,18 +1876,14 @@ async fn main() -> Result<()> {
                     );
                 });
             }
+            let switches = state1::follow_run::Switches {
+                pack_codes: pack_small_codes,
+                cheapest_counts: cheapest_chunk_counts,
+                reuse_held_nodes,
+            };
             tokio::task::spawn_blocking(move || {
                 let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
-                state1::follow_run::run(
-                    &work,
-                    copy,
-                    slices,
-                    src,
-                    &mut o,
-                    cheapest_chunk_counts,
-                    reuse_held_nodes,
-                    stop,
-                )
+                state1::follow_run::run(&work, copy, slices, src, &mut o, switches, stop)
             })
             .await??;
         }

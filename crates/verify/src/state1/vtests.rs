@@ -735,6 +735,7 @@ fn a_kind_43_version_reads_accounts_as_kind_35_does() {
     let v43 = crate::state1::storage::StorageVersion {
         version: v35,
         m7: vec![3],
+        codes_from: None,
     }
     .encode()
     .unwrap();

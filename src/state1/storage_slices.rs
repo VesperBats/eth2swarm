@@ -1,7 +1,7 @@
 //! The storage side of the slices (docs/state1-storage.md, *Slices*), shared by the follower
-//! ([`super::follow`]) and the backfill of the blocks before it: section 7 and the contract
-//! sections of every aligned slice, from the blocks' storage diffs
-//! ([`super::storage_diff`]) and the storage database at the slice's last block.
+//! ([`super::follow`]) and the backfill of the blocks before it: section 7, the contract
+//! sections and section 8 (the small codes) of every aligned slice, from the blocks' storage
+//! diffs and small codes ([`super::storage_diff`]) and the storage database at the slice's last block.
 //!
 //! It follows the account side's rules: slices of levels 0 to [`HEAD_LEVELS`] are built from
 //! the blocks' diffs, those above merged from their halves when their last block is final.
@@ -13,11 +13,12 @@
 
 use super::follow::{HEAD_LEVELS, fits, read_at};
 use super::storage_backfill::in_cover;
-use super::storage_diff::{self as sd, ContractDiff, DiffFile, StorageDiff, Stream};
+use super::storage_diff::{self as sd, CodeStream, ContractDiff, DiffFile, Kept, Stream};
 use crate::addr::export::DirLock;
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
+use ethswarm_verify::state1::codes::section8;
 use ethswarm_verify::state1::records::Cut;
 use ethswarm_verify::state1::slice::Rules;
 use ethswarm_verify::state1::sslice::{EndState, Entry, Form, SliceOf, contract_change, section7};
@@ -45,8 +46,8 @@ pub struct Built {
     pub m7: u32,
 }
 
-/// `slices.json`. A field this build does not know is refused: it may name a switch the
-/// slices sent from here went by.
+/// `slices.json`. A field this build does not know is refused, here and in [`Built`]: it may
+/// name a switch the slices sent from here went by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
@@ -58,6 +59,10 @@ struct State {
     hash: Option<B256>,
     /// The stored slices up to it that no stored slice above holds.
     slices: Vec<Built>,
+    /// The first block whose small codes go into the slices ([`StorageSlices::pack_from`]);
+    /// none before the switch, when every code gets a code record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codes_from: Option<u64>,
     /// In a backfill, the first block whose slices take their chunk counts by
     /// `Search::Cheapest` ([`StorageSlices::take_cheapest_counts`]); a follower goes by its
     /// own, but for the blocks up to `handed`.
@@ -77,7 +82,7 @@ pub struct StorageSlices {
     dir: PathBuf,
     state: State,
     /// The last finalized blocks' diffs, oldest first, at most `2^HEAD_LEVELS`.
-    window: VecDeque<(u64, StorageDiff)>,
+    window: VecDeque<(u64, Kept)>,
     _lock: DirLock,
 }
 
@@ -112,6 +117,7 @@ impl StorageSlices {
                 merged: base,
                 hash: None,
                 slices: vec![],
+                codes_from: None,
                 cheapest_from: None,
                 reuse_from: None,
                 handed: None,
@@ -143,6 +149,31 @@ impl StorageSlices {
     /// The final block whose slices are all stored, and its hash (none at the base).
     pub fn merged(&self) -> (u64, Option<B256>) {
         (self.state.merged, self.state.hash)
+    }
+
+    /// The first block whose small codes go into the slices, once they are packed.
+    pub fn codes_from(&self) -> Option<u64> {
+        self.state.codes_from
+    }
+
+    /// Packs the small codes from block `n` on, which no slice stored so far may reach, unless
+    /// they are packed already. Kept for good: the slices from there on have section 8.
+    pub fn pack_from(&mut self, n: u64) -> Result<()> {
+        if self.state.codes_from.is_some() {
+            return Ok(());
+        }
+        ensure!(
+            n > self.state.merged,
+            "state1 storage: small codes from block {n} on, after the slices up to block {}",
+            self.state.merged
+        );
+        self.state.codes_from = Some(n);
+        self.save()
+    }
+
+    /// The codes a diff file gets: none at all before the switch.
+    fn packed<'a>(&self, codes: CodeStream<'a>) -> Option<CodeStream<'a>> {
+        self.state.codes_from.map(|_| codes)
     }
 
     /// Takes the chunk counts of a backfill's slices by `Search::Cheapest` from the block
@@ -252,12 +283,16 @@ impl StorageSlices {
 
     /// Keeps the diff of block `n`, about to be final: called before the storage database
     /// takes the block, whose start state is gone after it.
-    pub fn keep(&self, n: u64, diff: &StorageDiff) -> Result<()> {
-        sd::write(&self.diff_path(n), sd::stream(diff))
+    pub fn keep(&self, n: u64, diff: &Kept) -> Result<()> {
+        sd::write(
+            &self.diff_path(n),
+            sd::stream(&diff.storage),
+            self.packed(sd::code_stream(&diff.codes)),
+        )
     }
 
     /// The diff kept for block `n`.
-    pub fn kept(&self, n: u64) -> Result<StorageDiff> {
+    pub fn kept(&self, n: u64) -> Result<Kept> {
         sd::read(&self.diff_path(n))
     }
 
@@ -272,12 +307,12 @@ impl StorageSlices {
         last: u64,
         hash: &B256,
         rules: Rules,
-        head: &[(u64, &StorageDiff)],
+        head: &[(u64, &Kept)],
         end: &dyn EndState,
         sink: &mut Sink,
     ) -> Result<u32> {
         let first = last + 1 - (1 << level);
-        let range: Vec<(u64, &StorageDiff)> = self
+        let range: Vec<(u64, &Kept)> = self
             .window
             .iter()
             .map(|(n, d)| (*n, d))
@@ -288,20 +323,24 @@ impl StorageSlices {
             range.iter().map(|(n, _)| *n).eq(first..=last),
             "state1 storage: diffs missing among blocks {first} to {last}"
         );
-        let diff = sd::union(range.into_iter().map(|(_, d)| d));
-        self.build(cut, level, hash, rules, sd::stream(&diff), end, sink)
+        let diff = sd::union(range.iter().map(|(_, d)| &d.storage));
+        let codes = sd::union_codes(range.iter().map(|(_, d)| &d.codes));
+        let (diffs, codes) = (sd::stream(&diff), sd::code_stream(&codes));
+        self.build(cut, (level, last), hash, rules, diffs, codes, end, sink)
     }
 
-    /// Writes one slice's contract sections and section 7. The entries of section 7, which
-    /// is written last and reads them twice, wait in a file.
+    /// Writes one slice's section 8 (once the small codes are packed), contract sections and
+    /// section 7. The entries of section 7, which is written last and reads them twice, wait
+    /// in a file.
     #[allow(clippy::too_many_arguments)]
     fn build(
         &self,
         cut: Cut,
-        level: u8,
+        (level, last): (u8, u64),
         hash: &B256,
         rules: Rules,
         diffs: Stream,
+        codes: CodeStream,
         end: &dyn EndState,
         sink: &mut Sink,
     ) -> Result<u32> {
@@ -312,6 +351,9 @@ impl StorageSlices {
             hash,
             rules,
         };
+        if self.state.codes_from.is_some_and(|n| n <= last) {
+            section8(self.state.chain, level, hash, codes, sink)?;
+        }
         let path = self.dir.join("entries.tmp");
         let mut spool = BufWriter::with_capacity(
             1 << 20,
@@ -364,13 +406,16 @@ impl StorageSlices {
         self.window.retain(|(b, _)| *b > low);
         let k0 = 1u64 << HEAD_LEVELS;
         if fits(n, s, HEAD_LEVELS) && fits(read_at(HEAD_LEVELS, n), s, HEAD_LEVELS + 1) {
-            let diff = sd::union(
-                self.window
-                    .iter()
-                    .filter(|(b, _)| *b > n - k0)
-                    .map(|(_, d)| d),
-            );
-            sd::write(&self.side_path(HEAD_LEVELS, n), sd::stream(&diff))?;
+            let range = || {
+                let last = self.window.iter().filter(|(b, _)| *b > n - k0);
+                last.map(|(_, d)| d)
+            };
+            let codes = sd::union_codes(range().map(|d| &d.codes));
+            sd::write(
+                &self.side_path(HEAD_LEVELS, n),
+                sd::stream(&sd::union(range().map(|d| &d.storage))),
+                self.packed(sd::code_stream(&codes)),
+            )?;
         }
         let top = top_level(n, s);
         for level in HEAD_LEVELS + 1..=top.unwrap_or(0) {
@@ -380,6 +425,7 @@ impl StorageSlices {
             sd::write(
                 &self.side_path(level, n),
                 sd::merged(older.contracts(), newer.contracts()),
+                self.packed(sd::merged_codes(older.codes(), newer.codes())),
             )?;
         }
         if let Some(level) = top {
@@ -393,7 +439,16 @@ impl StorageSlices {
                 }
             } else if emit(level) {
                 let all = DiffFile::open(&self.side_path(level, n))?;
-                Some(self.build(cut, level, &hash, rules, all.contracts(), end, sink)?)
+                Some(self.build(
+                    cut,
+                    (level, n),
+                    &hash,
+                    rules,
+                    all.contracts(),
+                    all.codes(),
+                    end,
+                    sink,
+                )?)
             } else {
                 None
             };

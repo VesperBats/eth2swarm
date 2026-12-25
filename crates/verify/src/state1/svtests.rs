@@ -296,7 +296,13 @@ impl History {
             cut: self.cut,
             cover,
         };
-        let rec = StorageVersion { version, m7 }.encode().unwrap();
+        let rec = StorageVersion {
+            version,
+            m7,
+            codes_from: None,
+        }
+        .encode()
+        .unwrap();
         self.records
             .insert(versions::id::version(CHAIN, &root(n)), rec);
         OpenVersion::open(CHAIN, root(n), &mut |id| self.fetch(id)).unwrap()
@@ -1417,6 +1423,7 @@ fn a_cover_as_long_as_its_version_allows_and_no_longer() {
             true => StorageVersion {
                 version: version(n),
                 m7: vec![1; n],
+                codes_from: None,
             }
             .encode(),
             false => version(n).encode(),

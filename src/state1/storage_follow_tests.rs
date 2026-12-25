@@ -9,7 +9,9 @@ use super::follow_tests::{MemCopy, Records};
 use super::storage::{Changes, ContractChange, Store};
 use super::storage_backfill::Slices;
 use super::storage_base::{base_objects, bits_for, bits_of, entry_len, record};
-use super::storage_diff::{ContractDiff, StorageDiff, block_diff, merged, stream, union};
+use super::storage_diff::{
+    self as sd, Codes, ContractDiff, DiffFile, Kept, StorageDiff, block_diff, merged, stream, union,
+};
 use super::storage_replay::{Fetched, Hook};
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
@@ -21,6 +23,7 @@ use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
 use ethswarm_verify::state1::records::Cut;
 use ethswarm_verify::state1::slice::{Reuse, Rules, Search};
+use ethswarm_verify::state1::sread::Code;
 use ethswarm_verify::state1::sslice::Form;
 use ethswarm_verify::state1::testkit::{self, upper};
 use ethswarm_verify::state1::trie::streamed_root;
@@ -456,7 +459,18 @@ impl Setup {
             // The code, once a block brought it.
             if !self.chain.base.contains_key(&i) {
                 let id = ethswarm_verify::state1::storage::id::code(CHAIN, &a.code_hash);
-                assert!(self.out.0.contains_key(&id), "the code of contract {i}");
+                let got = v.code(&a, &mut fetch).unwrap();
+                // Packed from the start, only the one of 9,000 bytes has a record.
+                let has = self.out.0.contains_key(&id);
+                match v.codes_from {
+                    None => assert!(has, "contract {i}"),
+                    Some(from) if from == S + 1 => assert_eq!(has, i == 3, "contract {i}"),
+                    Some(_) => {}
+                }
+                match got {
+                    Code::Inline(c) => assert_eq!(c, code(i), "contract {i} at {n}"),
+                    _ => assert_eq!(i, 3, "the code of contract {i} at {n}"),
+                }
             }
         }
     }
@@ -532,9 +546,11 @@ fn the_follower_publishes_storage_through_reorgs_finality_and_a_stop() {
     let copy = f.copy;
     let next = t.chain.blocks[60].header.clone();
     assert_eq!(next.number, copy.block.0 + 1);
-    t.side("slices")
-        .keep(next.number, f_diff(&t, &next))
-        .unwrap();
+    let kept = Kept {
+        storage: f_diff(&t, &next).clone(),
+        codes: small(&t.chain.blocks[60].codes),
+    };
+    t.side("slices").keep(next.number, &kept).unwrap();
     t.chain
         .tries
         .as_mut()
@@ -649,6 +665,215 @@ fn a_backfill_reuses_held_nodes_from_the_block_after_the_next() {
     assert_eq!(side.rules_of(S + 152, own).reuse, Reuse::SameParent);
 }
 
+fn small(codes: &[(B256, Vec<u8>)]) -> Codes {
+    let small = codes.iter().filter(|(_, c)| c.len() <= 255);
+    small.cloned().collect()
+}
+
+/// Many small codes in one block, as one transaction with a list of EIP-7702 delegations
+/// makes them: the follower stores them in proportion to their bytes, not one by one.
+#[test]
+fn many_small_codes_in_a_block_cost_their_bytes() {
+    let mut t = Setup::new("delegations");
+    let dir = t.dir.join("work");
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    t.grow(S + 1, "");
+    t.run(&mut f);
+    let mut cost = |t: &mut Setup, codes: Vec<(B256, Vec<u8>)>| {
+        let before = t.out.0.len();
+        let to = t.chain.tip() + 2;
+        t.grow(to, "");
+        t.chain.blocks[(to - 1 - S - 1) as usize].codes = codes;
+        t.run(&mut f);
+        t.out.0.len() - before
+    };
+    let plain = cost(&mut t, vec![]);
+    let codes: Vec<(B256, Vec<u8>)> = (0..1000u64)
+        .map(|i| {
+            let target = keccak256(i.to_be_bytes());
+            let code = [&[0xef, 1, 0], &target[..20]].concat();
+            (keccak256(&code), code)
+        })
+        .collect();
+    let many = cost(&mut t, codes.clone());
+    // 170 to a leaf: 6 leaves, and an index in place of the empty root, in the one slice that
+    // ends at the block. A code record each took 1,000 more.
+    assert_eq!(many, plain + 6);
+    // Each is found, at the block and after merges.
+    let at = t.chain.tip() - 1;
+    t.grow(at + 200, "");
+    while f.step(&mut t.chain, &mut t.out).unwrap() {}
+    for n in [at, at + 1, at + 9, at + 200] {
+        t.check(n);
+        let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
+        let mut fetch = |id: B256| t.out.0.get(&id).cloned().ok_or_else(|| anyhow!("no {id}"));
+        let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+        for (h, c) in codes.iter().step_by(37) {
+            let a = Account {
+                code_hash: *h,
+                ..account(0, &Slots::new(), 1)
+            };
+            assert_eq!(v.code(&a, &mut fetch).unwrap(), Code::Inline(c.clone()));
+        }
+    }
+}
+
+/// A diff file gives back its contracts and its codes, and merged codes are those of both.
+#[test]
+fn a_diff_file_holds_the_small_codes_too() {
+    let t = Setup::new("codes-file");
+    let some = |r: std::ops::Range<u8>| -> Codes {
+        r.map(|i| vec![i; i as usize + 1])
+            .map(|c| (keccak256(&c), c))
+            .collect()
+    };
+    let contract = ContractDiff {
+        start: Form::Small,
+        end: Form::Large(8),
+        gone: false,
+        slots: [(B256::repeat_byte(1), (U256::ZERO, U256::from(7)))].into(),
+    };
+    let storage = StorageDiff::from([(B256::repeat_byte(2), contract)]);
+    let path = t.dir.join("one");
+    // The last one, with both, is changed below.
+    for (storage, codes) in [
+        (storage.clone(), some(0..255)),
+        (StorageDiff::new(), Codes::new()),
+        (StorageDiff::new(), some(3..5)),
+        (storage, some(3..5)),
+    ] {
+        let kept = Kept { storage, codes };
+        sd::write(
+            &path,
+            stream(&kept.storage),
+            Some(sd::code_stream(&kept.codes)),
+        )
+        .unwrap();
+        assert_eq!(sd::read(&path).unwrap(), kept);
+        // The file from before the codes, which has none and starts with a contract or 0.
+        let old = t.dir.join("old");
+        sd::write(&old, stream(&kept.storage), None).unwrap();
+        assert!(std::fs::read(&old).unwrap()[0] < 2);
+        let read = sd::read(&old).unwrap();
+        assert_eq!((read.storage, read.codes), (kept.storage, Codes::new()));
+    }
+    let (a, b) = (some(0..90), some(40..200));
+    let both: Codes = sd::merged_codes(sd::code_stream(&a), sd::code_stream(&b))
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(both, some(0..200));
+    assert_eq!(both, sd::union_codes([&a, &b]));
+    // One changed byte, the offset's among them, is refused.
+    let good = std::fs::read(&path).unwrap();
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i] ^= 1;
+        std::fs::write(&path, bad).unwrap();
+        assert!(DiffFile::open(&path).is_err(), "byte {i}");
+    }
+}
+
+/// The switch: a follower that wrote a record for every code goes on packing them, from the
+/// first block above its copy on, over the slices it had. Nothing is stored twice (the sink
+/// refuses other bytes under one identifier), and codes of both times are read.
+#[test]
+fn a_follower_goes_on_packing_codes_where_it_stood() {
+    let mut t = Setup::new("switch");
+    let dir = t.dir.join("work");
+    let small_code = |n: u64| {
+        let c = [&[0xef, 1, 0], &keccak256(n.to_be_bytes())[..20]].concat();
+        (keccak256(&c), c)
+    };
+    // Each block brings a small code of its own.
+    let grow = |t: &mut Setup, to: u64, tag: &str| {
+        while t.chain.tip() < to {
+            let n = t.chain.tip() + 1;
+            t.grow(n, tag);
+            t.chain.blocks.last_mut().unwrap().codes.push(small_code(n));
+        }
+    };
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    grow(&mut t, S + 135, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 65);
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    // The blocks it had sent, a fork of the last, and on until merges hold both times.
+    t.chain.blocks.truncate(133);
+    grow(&mut t, S + 330, "fork");
+    t.run(&mut f);
+    assert!(f.state.stored.contains_key(&(7, 256)));
+    // Another start, without the option, goes on so.
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    grow(&mut t, S + 340, "");
+    t.run(&mut f);
+    let switch = S + 66;
+    let read = |t: &Setup, n: u64, from: Option<u64>| {
+        t.check(n);
+        let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
+        let mut fetch = |id: B256| {
+            let rec = t.out.0.get(&id).cloned();
+            rec.ok_or_else(|| anyhow!("no {id}"))
+        };
+        let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+        assert_eq!(v.codes_from, from, "block {n}");
+        let some = (S + 1..=n).step_by(7);
+        for b in some.chain([switch - 1, switch, n]).filter(|b| *b <= n) {
+            let (h, c) = small_code(b);
+            let a = Account {
+                code_hash: h,
+                ..account(0, &Slots::new(), 1)
+            };
+            let got = v.code(&a, &mut fetch);
+            let got = got.unwrap_or_else(|e| panic!("the code of {b} at {n}: {e:#}"));
+            assert_eq!(got, Code::Inline(c));
+        }
+    };
+    // The versions sent before the switch keep their bytes, those of the fork's two blocks
+    // too, whose states are the ones sent.
+    for n in [S + 60, S + 100, S + 134] {
+        read(&t, n, None);
+    }
+    for n in [S + 136, S + 200, S + 330, S + 340] {
+        read(&t, n, Some(switch));
+    }
+    // One of a block after the switch that was not sent before it has no record.
+    let id = |n| ethswarm_verify::state1::storage::id::code(CHAIN, &small_code(n).0);
+    assert!(t.out.0.contains_key(&id(S + 135)));
+    assert!(!t.out.0.contains_key(&id(S + 136)));
+    // Slices made again know nothing of the switch, and another one is refused while head
+    // slices of the first can be built again.
+    let mut again = t.side("again");
+    let other = store(&t.dir.join("again.redb"), &t.chain.base);
+    let copy = f.copy;
+    let end = copy.block.0;
+    t.backfill(&other, &mut again, end);
+    let mut f = Follower::open(&dir, copy, Some(again), &mut t.out).unwrap();
+    let e = format!("{:#}", f.pack_codes().expect_err("refused"));
+    assert!(
+        e.contains(&format!("until block {} is final", S + 341)),
+        "{e}"
+    );
+    // It goes on in the old format until then, and packs again.
+    grow(&mut t, S + 411, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 341);
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("again")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    grow(&mut t, S + 420, "");
+    t.run(&mut f);
+    read(&t, S + 340, Some(switch));
+    read(&t, S + 411, None);
+    read(&t, S + 420, Some(S + 342));
+}
+
 /// The storage slices take the cheapest chunk counts with the accounts': from the block a
 /// follower, or a backfill, was told at, the ones before it as they were sent.
 #[test]
@@ -719,7 +944,18 @@ fn f_diff<'a>(t: &'a Setup, h: &Header) -> &'a super::storage_diff::StorageDiff 
 /// goes on with storage: every new version can be read, slots and all.
 #[test]
 fn an_account_follower_takes_storage_over_from_a_backfill() {
-    let mut t = Setup::new("takeover");
+    take_over("takeover", false);
+}
+
+/// The same with the small codes packed from the first block on, by the backfill too, and a
+/// follower that takes the cheapest chunk counts and reuses held nodes besides.
+#[test]
+fn a_backfill_packs_small_codes_too() {
+    take_over("takeover-packed", true);
+}
+
+fn take_over(name: &str, pack: bool) {
+    let mut t = Setup::new(name);
     let dir = t.dir.join("work");
     let mut f = Follower::open(&dir, t.copy(), None, &mut t.out).unwrap();
     t.grow(S + 170, "");
@@ -753,6 +989,9 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     let copy = early.copy;
 
     let mut side = t.side("slices");
+    if pack {
+        side.pack_from(S + 1).unwrap();
+    }
     let other = store(&t.dir.join("b.redb"), &t.chain.base);
     // In two runs, the second to a later block.
     t.backfill(&other, &mut side, S + 63);
@@ -767,12 +1006,29 @@ fn an_account_follower_takes_storage_over_from_a_backfill() {
     assert!(side.missing(S + 90).is_some());
     t.chain.tries = Some(Tries::with_slices(other).unwrap());
     let mut f = Follower::open(&dir, copy, Some(side), &mut t.out).unwrap();
+    if pack {
+        // All format changes at once.
+        f.take_cheapest_counts().unwrap();
+        f.reuse_held_nodes().unwrap();
+    }
     t.grow(S + 200, "");
     t.run(&mut f);
     // The head blocks it had published keep their versions, without storage.
     for n in [171, 180, 200] {
         t.check(S + n);
     }
+    let state = std::fs::read_to_string(t.dir.join("slices/slices.json")).unwrap();
+    assert_eq!(state.contains("codes_from"), pack);
+    // Slices with a mark this build does not know are not gone on from.
+    let path = t.dir.join("other");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("slices.json"),
+        state.replacen('{', "{\"format\":1,", 1),
+    )
+    .unwrap();
+    let e = StorageSlices::open(&path, CHAIN, S).err().expect("refused");
+    assert!(format!("{e:#}").contains("format"), "{e:#}");
 }
 
 /// The block after a backfill's last, whose slices a stop may have cut, is sent by a follower

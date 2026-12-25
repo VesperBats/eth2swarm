@@ -32,13 +32,14 @@ use super::code_stage::code_objects;
 use super::disk::Disk;
 use super::sidecar::{self, Sidecar};
 use super::storage_backfill::in_cover;
-use super::storage_diff::StorageDiff;
+use super::storage_diff::Kept;
 use super::storage_slices::StorageSlices;
 use super::storage_tries::Tries;
 use super::work::{BlockDiff, Buckets, Edit, Refs, View, cover, range_changes};
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::state1::codes::is_packed;
 use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
 use ethswarm_verify::state1::slice::{self, Rules};
 use ethswarm_verify::state1::storage::StorageVersion;
@@ -188,6 +189,9 @@ pub struct FollowState {
     /// that changes nothing has the same root, and gets these bytes.
     #[serde(default)]
     pub finalized_version: Option<(B256, Vec<u8>)>,
+    /// The highest block whose slice was built with the small codes packed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed_to: Option<u64>,
     /// The first block whose slices take their chunk counts by [`slice::Search::Cheapest`], once
     /// [`Follower::take_cheapest_counts`] was asked for; those before it, and all without it,
     /// by [`slice::Search::FirstFit`]. A slice sent again after a restart must be the same bytes, so
@@ -249,10 +253,10 @@ pub struct Follower<C: WorkCopy> {
     /// The last block a run before this one may have sent a slice for ([`sent_to`]).
     sent_to: u64,
     /// The storage side, if this follower publishes storage: its slices, and the storage
-    /// diffs of the blocks in `head`.
+    /// diffs and small codes of the blocks in `head`.
     pub(super) storage: Option<StorageSlices>,
-    storage_head: Vec<StorageDiff>,
-    /// The codes stored in this run: many contracts share one.
+    storage_head: Vec<Kept>,
+    /// The codes given a record in this run: many contracts share one.
     codes: std::collections::HashSet<B256>,
 }
 
@@ -335,6 +339,41 @@ impl<C: WorkCopy> Follower<C> {
             out.put_record(versions::id::ready(f.copy.chain(), *slot), r.clone())?;
         }
         Ok(f)
+    }
+
+    /// Packs the small codes into the slices from the first block above the copy on, for good
+    /// (docs/state1-storage.md, *Small codes*): called before the first step. The head blocks
+    /// are built again after a start, so their slices get section 8; the versions kept of
+    /// them say nothing of it, and their codes have the records the run before stored, if
+    /// that one published storage. After one of accounts only, a small code of theirs is
+    /// missing at those versions.
+    ///
+    /// Refused over slices that know of no switch (made again after one) up to the last block
+    /// sent with packed codes: the head slices sent then would get other codes.
+    pub fn pack_codes(&mut self) -> Result<()> {
+        ensure!(
+            self.head.is_empty(),
+            "state1 follow: head blocks before the switch"
+        );
+        let from = self.copy.block().0 + 1;
+        if self
+            .storage
+            .as_ref()
+            .is_some_and(|s| s.codes_from().is_none())
+            && let Some(to) = self.state.packed_to
+        {
+            // One block more: a stop can come between its slice and `follow.json`.
+            ensure!(
+                from > to + 1,
+                "state1 follow: small codes were packed up to block {to}, and the slices \
+                 directory does not say so (made again since?). Follow without packing them \
+                 until block {} is final, then start packing again",
+                to + 1
+            );
+        }
+        let side = self.storage.as_mut();
+        side.context("state1 follow: small codes are packed with the storage slices")?
+            .pack_from(from)
     }
 
     /// Removes the sidecars no merge after `merged` reads: a newer half (its last block a
@@ -517,15 +556,26 @@ impl<C: WorkCopy> Follower<C> {
         let changes = view.resolve(&edits)?;
         let d = view.apply(h.number, h.hash, h.parent, h.state_root, &changes)?;
         let n = h.number;
+        let codes_from = self.storage.as_ref().and_then(|s| s.codes_from());
+        let packed = codes_from.is_some_and(|from| from <= n);
         if let Some(side) = &self.storage {
             let tries = src.tries().context("state1 follow: no storage tries")?;
-            self.storage_head.push(match tries.diff(&h.hash) {
+            let storage = match tries.diff(&h.hash) {
                 Some(d) => d.clone(),
                 // The storage database's own block: a stop came before the copy took it.
-                None => side.kept(n)?,
+                None => side.kept(n)?.storage,
+            };
+            // Once they are packed the small codes go into the slices, each other one below.
+            let small = codes.iter().filter(|(_, c)| packed && is_packed(c));
+            self.storage_head.push(Kept {
+                storage,
+                codes: small.cloned().collect(),
             });
         }
         self.head.push(d);
+        if packed {
+            self.state.packed_to = self.state.packed_to.max(Some(n));
+        }
         let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
         // Only the highest slice that ends here: a lower one lies inside it, and no cover
         // reaches it (aligned slices nest).
@@ -541,7 +591,7 @@ impl<C: WorkCopy> Follower<C> {
             let m7 = match &mut self.storage {
                 None => None,
                 Some(side) => {
-                    let above: Vec<(u64, &StorageDiff)> = self
+                    let above: Vec<(u64, &Kept)> = self
                         .head
                         .iter()
                         .map(|d| d.number)
@@ -574,7 +624,7 @@ impl<C: WorkCopy> Follower<C> {
         }
         if self.storage.is_some() {
             for (hash, code) in codes {
-                if !self.codes.insert(hash) {
+                if (packed && is_packed(&code)) || !self.codes.insert(hash) {
                     continue;
                 }
                 let ((id, rec), chunks) = code_objects(chain, &hash, &code)?;
@@ -699,7 +749,12 @@ impl<C: WorkCopy> Follower<C> {
                 .collect(),
         };
         match m7 {
-            Some(m7) => StorageVersion { version, m7 }.encode(),
+            Some(m7) => StorageVersion {
+                version,
+                m7,
+                codes_from: self.storage.as_ref().and_then(|s| s.codes_from()),
+            }
+            .encode(),
             None => version.encode(),
         }
         .map(Some)
