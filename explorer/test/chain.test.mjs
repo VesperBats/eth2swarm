@@ -664,6 +664,51 @@ test('segments: an address\'s history runs from the live index into the old one'
   assert.equal(v.block, 60);
 });
 
+test('segments: an index that reaches below its segment gives nothing of the next one\'s', async () => {
+  // The live index holds 60 and 45 too, below its segment's first block.
+  const r = segmentReaders([]);
+  const all = [99, 95, 80, 60, 45].map((block) => ({ block, slot: 1, roles: 0x40 }));
+  r.Addr1.prototype.head = async (n) => ({ firstBlock: 40, lastBlock: n });
+  r.Addr1.prototype.entries = async function (a, head, { before, limit }) {
+    const list = all.filter((e) => e.block <= head.lastBlock && (!before || e.block < before.block));
+    return { entries: list.slice(0, limit), more: list.length > limit, firstBlock: 40 };
+  };
+  const config = { ...segConfig, segments: { ...segConfig.segments, addr1: segConfig.segments.addr1.map((g, i) => (i ? { ...g, first: 70 } : { ...g, last: 69 })) } };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  for (const limit of [2, 3, 4, 10]) {
+    const seen = [];
+    for (let before = null, more = true; more && seen.length < 9; ) {
+      const p = await c.addressEntries(addr(7), { before, limit });
+      seen.push(...p.entries.map((e) => e.block));
+      more = p.more;
+      before = p.entries.at(-1);
+    }
+    assert.deepEqual(seen, [99, 95, 80, 60, 45], `pages of ${limit}`);
+  }
+});
+
+test('segments: an older index that reaches above its segment starts at its cut', async () => {
+  // The older index was written in one build: its first head reaches past any block asked for.
+  const r = segmentReaders([]);
+  const blocks = { [addr(0xa0)]: [92, 91, 80, 60, 45], [addr(0xa1)]: [99, 95, 92, 91] };
+  r.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: 100 }; };
+  r.Addr1.prototype.entries = async function (a, head, { before, limit }) {
+    const list = blocks[this.owner].map((block) => ({ block, slot: 1, roles: 0x40 })).filter((e) => !before || e.block < before.block);
+    return { entries: list.slice(0, limit), more: list.length > limit, firstBlock: 40 };
+  };
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: r });
+  for (const limit of [1, 2, 3, 10]) {
+    const seen = [];
+    for (let before = null, more = true; more && seen.length < 12; ) {
+      const p = await c.addressEntries(addr(7), { before, limit });
+      seen.push(...p.entries.map((e) => e.block));
+      more = p.more;
+      before = p.entries.at(-1);
+    }
+    assert.deepEqual(seen, [99, 95, 92, 91, 80, 60, 45], `pages of ${limit}`);
+  }
+});
+
 test('a transaction by its place, from the segment that holds its block', async () => {
   const log = [];
   const r = segmentReaders(log);

@@ -50,6 +50,8 @@ function parseSegments(k, list) {
  * `funding`, optional: the release's postage batches whose funding the settings show
  * (`parseFunding` in funding.mjs), or null; a list that does not parse is no throw but
  * `funding` null and `fundingError` its reason (null otherwise), shown in the settings.
+ * `catalog`, optional: the owner of the catalog feed (docs/catalog-feed.md) whose entries
+ * replace the owners here (catalog.mjs); these are then the shipped copy. Null: none is read.
  * Throws on anything else.
  */
 export function parseConfig(text, base = globalThis.location?.href) {
@@ -87,6 +89,8 @@ export function parseConfig(text, base = globalThis.location?.href) {
     if (SEGMENTED.includes(d) && !segments[d]) segments[d] = [];
   }
   if (c.release !== undefined && typeof c.release !== 'string') throw new Error('config: release is not a string');
+  const catalog = c.catalog ?? null;
+  if (catalog !== null && !(typeof catalog === 'string' && OWNER.test(catalog))) throw new Error('config: catalog: not an owner address');
   let node = null;
   if (c.node !== undefined && c.node !== null) {
     const path = typeof c.node === 'string' && c.node.startsWith('/') && !c.node.startsWith('//');
@@ -105,6 +109,7 @@ export function parseConfig(text, base = globalThis.location?.href) {
     state1Sources,
     release: c.release ?? null,
     node,
+    catalog: catalog && catalog.toLowerCase(),
     ...funding(c.funding),
   };
 }

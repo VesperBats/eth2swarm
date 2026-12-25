@@ -216,6 +216,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/cache.mjs` | What the worker read, kept between the readers and the source: a SOC one of the release's owners signed, a file-tree chunk or a file that checks against its address, never a miss. 100 MB in IndexedDB (a database of its own, least recently used out first) with 24 MB in memory in front; memory alone under `/bzz/`. The readers check every answer again, so a kept one costs no trust (the plan's *Caching in IndexedDB*: one LRU in place of its earlier `headers`, `summaries`, `files`, `index` and `heads` stores, owner's decision, 2026-12-07, PR 113). Reads of one address made together share one request. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
+| `explorer/src/catalog.mjs` | The catalog's owners in the config (*The catalog*): segments that do not overlap, state1's bases newest first, and when the feed is read again. |
 | `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, the worker's verified read of the release's postage records (`provenFunding`, docs/lc1-postage.md) or `eth_call`s of PostageStamp on Gnosis Chain through the RPC the visitor chose, their own or the release's public ones in turn (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
 | `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. `metamaskLink` and `isMobile`: the MetaMask app's link, offered on a phone with no wallet. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances at the newest version with storage or the base block, and ENS lookups at the base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
@@ -304,6 +305,28 @@ footer. A Freedom without a chunk read method (`4200` on `swarm_readChunk` or
 node moved to as well. A node chosen in the settings or accepted from a link is used only once it answers
 `GET /health`, asked from the main thread, where Chrome shows its Local Network Access
 prompt.
+
+## The catalog
+
+A config with `catalog`, the owner of a catalog feed ([catalog-feed.md](catalog-feed.md)),
+takes the datasets' owners from that feed; those under `owners` are then the shipped copy. No
+shipped config names one yet, and without it nothing is read.
+
+The worker starts with the catalog this browser kept, or the shipped owners, and reads the
+feed beside the pages, which never wait for it: at start when the last read is a day old,
+then daily, and when a page's records are missing, at most once an hour. If it names other
+owners, the readers start over on them (the light client only if lc1's owner changed, from
+the anchor in use) and the page is drawn again. A dataset the catalog has no readable
+entry for, or a `live` one that needs a newer release and no `retiring` one to stand in,
+keeps its shipped owner. A `retiring` entry past its `paidUntil` is not used. lc1's entry
+is the one that reaches back to the release's anchor, whichever checkpoint is in use: the
+settings look for checkpoints under one lc1 owner. A new lc1 that starts later therefore
+needs a release with a later anchor. Of blocks1, only `ended` entries make older segments:
+they are read from the end record, which the others lack. The settings say which update is
+in use, why the last read failed, and which datasets need a newer release.
+
+**The anchor is never taken from it**: whoever holds the feed's key could then forge the
+chain (catalog-feed.md, *Trust*).
 
 ## Older segments
 

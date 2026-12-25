@@ -991,7 +991,9 @@ export class Chain {
         if (seg.last !== null && head.lastBlock < seg.last) gaps.push({ first: head.lastBlock + 1, last: seg.last });
         if (seg.first !== null && head.firstBlock > seg.first) gaps.push({ first: seg.first, last: head.firstBlock - 1 });
         // `before` in a newer segment: this one from its newest entry.
-        const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
+        // An index may reach above its segment too, where a newer one is preferred: from there.
+        const from = before && (seg.last === null || before.block <= seg.last) ? before
+          : seg.last !== null && head.lastBlock > seg.last ? { block: seg.last + 1, slot: 0 } : null;
         // Below what this segment's index covers: nothing of it on this page.
         if (from && from.block < head.firstBlock) {
           indexFirst = head.firstBlock;
@@ -1006,12 +1008,15 @@ export class Chain {
           more = true;
           break;
         }
-        found.push(...r.entries);
+        // An index may reach below its segment (config.mjs, catalog.mjs): from there on the
+        // next segment answers.
+        const own = r.entries.filter((e) => seg.first === null || e.block >= seg.first);
+        const rest = r.more && own.length === r.entries.length;
+        found.push(...own);
         if (Number.isInteger(r.roles)) indexRoles = (indexRoles ?? 0xff) & r.roles;
         indexFirst = r.firstBlock;
-        if (r.more) more = true;
-        else if (found.length >= limit && i < segs.length - 1) more = true;
-        if (r.more) break;
+        if (rest || (found.length >= limit && i < segs.length - 1)) more = true;
+        if (rest) break;
       }
       if (!unread) indexFirst = this.segs.addr1[0].first ?? indexFirst;
       else more = false;

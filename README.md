@@ -63,6 +63,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   (feeds included), written with `ethswarm site-publish` (`bzz-copy` can copy one from a Bee
   node, which the project's Wasp no longer takes); see
   [docs/wasp.md](docs/wasp.md).
+- `ethswarm catalog` — builds, checks and publishes the catalog feed, a JSON file that tells
+  any app where the datasets are ([docs/catalog-feed.md](docs/catalog-feed.md)).
 - `ethswarm site-publish` — uploads a website chunk by chunk with a manifest built on the
   client, to Wasp or Bee under the same reference, and points a feed at it (the webapp's staging
   releases on Wasp); see [docs/wasp.md](docs/wasp.md), *Publishing a site*.

@@ -26,7 +26,9 @@ import { parseRelease, releaseText, commitUrl } from './version.mjs';
 import { feedbackUrl, hideHostText, lightClientText, nodeKey, nodeNamed, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
 
 const app = {
-  config: null,
+  config: null, // the release's (index.html), its owners those of the catalog in use (catalog.mjs)
+  shippedLc1: null, // the release's lc1 owner, which a kept checkpoint is filed under
+  catalog: null, // what the worker says of the catalog feed (catalog.mjs, `catalogInfo`)
   worker: null,
   workerUrl: null, // the worker's module, asked again when the worker did not load
   reloading: false, // releaseGone is loading the page once more
@@ -258,6 +260,15 @@ function onWorkerMessage(event) {
       app.synced = { id: m.id, from: m.from, period: m.period };
     }
     for (const fn of app.watchers) fn(app.activity);
+  } else if (m?.type === 'event' && m.name === 'catalog') {
+    app.catalog = m.info;
+    // Other owners than the page was drawn from: drawn again from theirs, but for a page
+    // that reads no dataset and may hold what the user is typing.
+    if (m.config) {
+      app.config = { ...app.config, ...m.config };
+      app.resync.bump();
+      if (app.ready && !['settings', 'verification'].includes(parseRoute(location.hash).page)) render();
+    }
   } else if (m?.type === 'event' && m.name === 'usage') {
     showUsage(m);
   } else if (m?.type === 'event' && m.name === 'budget') {
@@ -589,9 +600,25 @@ const storage = () => {
   }
 };
 
+// The settings' lines on the catalog feed (docs/explorer-app.md, *The catalog*): where the
+// owners in use come from. Nothing for a release that names no catalog.
+function catalogSettings() {
+  if (!app.config.catalog) return [];
+  const c = app.catalog;
+  const day = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+  return [
+    h('h2', {}, 'Where the data is'),
+    c?.index == null
+      ? h('p', {}, 'The addresses that publish the datasets are the ones this release ships: the catalog feed has not been read yet.')
+      : h('p', {}, `The addresses that publish the datasets come from the catalog feed: update ${c.index}, made on ${day(c.updated)}. It says where to look; the data itself is verified as before.`),
+    c?.error ? h('p', { class: 'muted' }, `The last try to read it failed: ${shownAsData(c.error, 200)}`) : null,
+    c?.newer?.length ? h('p', { class: 'warn' }, `A newer release of the explorer is needed to read all of ${c.newer.join(', ')}.`) : null,
+  ];
+}
+
 // A checkpoint the user set in the settings and asked this browser to keep: per chain and
 // lc1 owner. Never on an origin shared with other Swarm sites, which keeps nothing.
-const anchorKey = () => `e2s-anchor:${app.config.chain}:${app.config.owners.lc1}`;
+const anchorKey = () => `e2s-anchor:${app.config.chain}:${app.shippedLc1}`;
 function rememberedAnchor() {
   if (sharedOrigin(location)) return null;
   try {
@@ -2138,6 +2165,7 @@ const pages = {
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
+      ...catalogSettings(),
       h('h2', {}, 'This release'),
       h('p', {}, releaseLine(), '. Name it when you report a problem.'),
       sharedOrigin(location)
@@ -2460,6 +2488,7 @@ async function start() {
   setupFeedback();
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
+    app.shippedLc1 = app.config.owners.lc1;
   } catch (e) {
     app.error = e;
     render();
@@ -2494,6 +2523,8 @@ async function start() {
     verifier.start();
     const r = await call('init', { config: app.config, node: node.kind === 'freedom' ? { ...node, connected: app.freedomConnected } : node, shared: sharedOrigin(location) });
     app.chain = r.chain;
+    app.config = { ...app.config, ...r.config };
+    app.catalog = r.catalog;
     app.node = { ...node, name: r.node.name };
     verifier.done();
     app.persistent = r.persistent;
