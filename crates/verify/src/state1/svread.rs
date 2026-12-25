@@ -10,7 +10,8 @@
 //! its sections. Below a split bucket the walk goes through node records, each checked
 //! against the reference its parent holds.
 //!
-//! Code is looked for in each slice's section 8, the small codes ([`super::codes`]), then
+//! Code is looked for in each slice's section 8, the small codes ([`super::codes`]), if the
+//! version is of kind 49, then
 //! in its code record, which is found by the code hash alone ([`super::sread::code`]).
 
 use super::account::Account;
@@ -224,8 +225,17 @@ impl OpenVersion {
         out
     }
 
+    /// How many slices of the cover, from the newest on, have section 8.
+    pub fn code_slices(&self) -> usize {
+        let Some(from) = self.codes_from else {
+            return 0;
+        };
+        let cover = self.version.cover.iter();
+        cover.take_while(|e| e.last >= from).count()
+    }
+
     /// The code `code_hash` in section 8 of slice `i` of the cover, newest first: `None` when
-    /// the slice does not have it, and for a version without storage. The caller checks a
+    /// the slice does not have it, or has no section 8 ([`Self::code_slices`]). The caller checks a
     /// code against its hash as it is found by it ([`super::codes::find`]).
     pub fn small_code(
         &self,
@@ -233,12 +243,10 @@ impl OpenVersion {
         code_hash: &B256,
         fetch: &mut Fetch,
     ) -> Result<Option<Vec<u8>>> {
-        if self.m7.is_none() {
+        if i >= self.code_slices() {
             return Ok(None);
         }
-        let Some(e) = self.version.cover.get(i) else {
-            return Ok(None);
-        };
+        let e = &self.version.cover[i];
         super::codes::find(self.chain, e.level, &e.hash, code_hash, fetch)
     }
 
@@ -248,7 +256,7 @@ impl OpenVersion {
     /// version publishes storage; one the base's accounts had has a record.
     pub fn code(&self, account: &Account, fetch: &mut Fetch) -> Result<super::sread::Code> {
         if let Some(h) = super::sproof::code_needed(account) {
-            for i in 0..self.version.cover.len() {
+            for i in 0..self.code_slices() {
                 if let Some(c) = self.small_code(i, &h, fetch)? {
                     return Ok(super::sread::Code::Inline(c));
                 }
@@ -257,14 +265,12 @@ impl OpenVersion {
         super::sread::code(self.chain, account, fetch)
     }
 
-    /// The root of every slice's section 8, newest first: what a read of a code at this
-    /// version starts with, whatever the code. Empty for a version without storage.
+    /// The root of each section 8 of the cover, newest first: what a read of a code at this
+    /// version starts with, whatever the code. Empty for a version that is not of kind 49.
     pub fn code_wave(&self) -> Vec<B256> {
-        if self.m7.is_none() {
-            return vec![];
-        }
-        let cover = self.version.cover.iter();
+        let cover = &self.version.cover[..self.code_slices()];
         cover
+            .iter()
             .map(|e| super::codes::id::root(self.chain, e.level, &e.hash))
             .collect()
     }

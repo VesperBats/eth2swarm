@@ -470,6 +470,7 @@ mod tests {
                 cover,
             },
             m7: Some(vec![1; slices.len()]),
+            codes_from: Some(101 - slices.len() as u64),
         };
         (v, recs)
     }
@@ -528,6 +529,24 @@ mod tests {
         recs.insert(storage::id::code(1, &h), rec);
         assert_eq!(step(&v, &recs, h), (Code::Inline(long), 1));
         assert_eq!(step(&v, &recs, EMPTY_CODE), (Code::Empty, 0));
+        // A version of kind 43: every code has a record, and no slice is asked.
+        let old = OpenVersion {
+            codes_from: None,
+            ..v.clone()
+        };
+        assert!(old.code_wave().is_empty());
+        let (h, c) = slices[0].iter().next().unwrap();
+        let rec = CodeRec::Inline(c.clone()).encode().unwrap();
+        let mut all = BTreeMap::from([(storage::id::code(1, h), rec)]);
+        assert_eq!(step(&old, &all, *h), (Code::Inline(c.clone()), 1));
+        // Packed from the newest slice's block on: that one alone is searched.
+        let since = OpenVersion {
+            codes_from: Some(100),
+            ..v
+        };
+        assert_eq!(since.code_wave(), [id::root(1, 0, &B256::repeat_byte(1))]);
+        all.extend(recs);
+        assert_eq!(step(&since, &all, *h).0, Code::Inline(c.clone()));
     }
 
     #[test]

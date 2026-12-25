@@ -694,7 +694,7 @@ function counted(state) {
   return count;
 }
 
-test('versions: a small code is read from the slices, with no code record', async () => {
+test('versions: a small code is read from its record (kind 43) or from the slices (kind 49)', async () => {
   const { state, blocks, trusted } = await setup('mainnet');
   const count = counted(state);
   const [one, many] = meta.delegated;
@@ -703,13 +703,13 @@ test('versions: a small code is read from the slices, with no code record', asyn
     count.rounds = 0;
     return state.codeAt(address, header);
   };
-  // The version record, then the account's records with each slice's root.
   for (const n of [one.block, one.block + 1, many.block]) {
     assert.equal(hex((await at(one.address, n)).code), one.code, `at ${n}`);
   }
+  // Kind 43: the version record, the account's records, the code record.
   assert.equal(hex((await at(one.address, one.block)).code), one.code);
-  assert.equal(count.rounds, 2);
-  // Among 401 codes: a leaf below the root.
+  assert.equal(count.rounds, 3);
+  // Kind 49, among 401 codes: the slices' roots with the account's records, then a leaf.
   assert.equal(hex((await at(many.address, many.block)).code), many.code);
   assert.equal(count.rounds, 3);
   // Before the block it had none, and the account without one is not looked for.

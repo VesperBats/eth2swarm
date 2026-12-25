@@ -27,7 +27,7 @@ use ethswarm_verify::state1::codes::is_packed;
 use ethswarm_verify::state1::sslice::{ContractDelta, Form, SlotDelta};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// A contract's storage before and after a range of blocks.
@@ -297,13 +297,16 @@ pub fn merged_codes<'a>(older: CodeStream<'a>, newer: CodeStream<'a>) -> CodeStr
     }))
 }
 
-// A diff file: contracts by account key, each `1 ‖ key ‖ start ‖ end ‖ gone ‖ u32 count`
+// A diff file: a 2 if small codes are in it (a file from before they were packed has no such
+// byte, and none), then contracts by account key, each `1 ‖ key ‖ start ‖ end ‖ gone ‖ u32 count`
 // and its slots (`key ‖ length ‖ value` twice over, before and after), ended by a 0 byte,
-// then the small codes by hash, each `length ‖ code`, ended by a 0 byte, the u64 offset of
-// the first of them, and the keccak256 of everything before. A form is `b`, or 0xff for
+// then, in one with small codes, those by hash, each `length ‖ code`, ended by a 0 byte, the u64 offset of
+// the first of them; then the keccak256 of everything before. A form is `b`, or 0xff for
 // small.
 
 const SMALL: u8 = 0xff;
+/// The first byte of a file with small codes: a contract's is 1, the end mark's 0.
+const WITH_CODES: u8 = 2;
 
 struct Hashing<W> {
     io: W,
@@ -397,16 +400,20 @@ fn read_contract(r: &mut impl Read) -> Result<Option<(B256, ContractDiff)>> {
     )))
 }
 
-/// Writes a diff file, to a temporary name renamed when whole.
-pub fn write(path: &Path, contracts: Stream, codes: CodeStream) -> Result<()> {
+/// Writes a diff file, to a temporary name renamed when whole. With no `codes` it is of the
+/// form from before they were packed, which an older build reads too.
+pub fn write(path: &Path, contracts: Stream, codes: Option<CodeStream>) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let f = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut w = Hashing {
         io: BufWriter::with_capacity(1 << 20, f),
         h: alloy::primitives::Keccak256::new(),
     };
+    if codes.is_some() {
+        w.write_all(&[WITH_CODES])?;
+    }
     let mut last = None;
-    let mut offset = 1u64;
+    let mut offset = 2u64;
     for c in contracts {
         let (k, c) = c?;
         ensure!(
@@ -419,20 +426,22 @@ pub fn write(path: &Path, contracts: Stream, codes: CodeStream) -> Result<()> {
         w.write_all(&b)?;
     }
     w.write_all(&[0])?;
-    let mut last = None;
-    for c in codes {
-        let (h, code) = c?;
-        ensure!(
-            last.is_none_or(|l| l < h),
-            "small codes out of order at {h}"
-        );
-        ensure!(is_packed(&code), "code {h} is not a small one");
-        last = Some(h);
-        w.write_all(&[u8::try_from(code.len())?])?;
-        w.write_all(&code)?;
+    if let Some(codes) = codes {
+        let mut last = None;
+        for c in codes {
+            let (h, code) = c?;
+            ensure!(
+                last.is_none_or(|l| l < h),
+                "small codes out of order at {h}"
+            );
+            ensure!(is_packed(&code), "code {h} is not a small one");
+            last = Some(h);
+            w.write_all(&[u8::try_from(code.len())?])?;
+            w.write_all(&code)?;
+        }
+        w.write_all(&[0])?;
+        w.write_all(&offset.to_be_bytes())?;
     }
-    w.write_all(&[0])?;
-    w.write_all(&offset.to_be_bytes())?;
     let Hashing { mut io, h } = w;
     io.write_all(h.finalize().as_slice())?;
     let f = io.into_inner().map_err(|e| e.into_error())?;
@@ -459,8 +468,8 @@ fn read_code(r: &mut impl Read) -> Result<Option<(B256, Vec<u8>)>> {
 /// A diff file, read as streams.
 pub struct DiffFile {
     path: PathBuf,
-    /// Where the small codes begin.
-    codes: u64,
+    /// Where the small codes begin; `None` in a file from before they were packed.
+    codes: Option<u64>,
 }
 
 impl DiffFile {
@@ -468,19 +477,28 @@ impl DiffFile {
     pub fn open(path: &Path) -> Result<Self> {
         let f = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         let size = f.metadata()?.len();
-        ensure!(size >= 42, "{} is cut", path.display());
+        ensure!(size >= 33, "{} is cut", path.display());
         let mut r = BufReader::with_capacity(1 << 20, f);
         let mut h = alloy::primitives::Keccak256::new();
         let mut buf = vec![0u8; 1 << 16];
-        let mut left = size - 40;
+        let first = r.fill_buf()?[0];
+        let with_codes = first == WITH_CODES;
+        let tail = if with_codes { 40 } else { 32 };
+        ensure!(size > tail, "{} is cut", path.display());
+        let mut left = size - tail;
         while left > 0 {
             let n = left.min(buf.len() as u64) as usize;
             r.read_exact(&mut buf[..n])?;
             h.update(&buf[..n]);
             left -= n as u64;
         }
-        let codes = read_array::<8>(&mut r)?;
-        h.update(codes);
+        let codes = if with_codes {
+            let at = read_array::<8>(&mut r)?;
+            h.update(at);
+            Some(u64::from_be_bytes(at))
+        } else {
+            None
+        };
         ensure!(
             h.finalize().0 == read_array::<32>(&mut r)?,
             "{} does not match its checksum",
@@ -488,7 +506,7 @@ impl DiffFile {
         );
         Ok(Self {
             path: path.to_path_buf(),
-            codes: u64::from_be_bytes(codes),
+            codes,
         })
     }
 
@@ -519,11 +537,14 @@ impl DiffFile {
     }
 
     pub fn contracts(&self) -> Stream<'_> {
-        self.items(0, read_contract)
+        self.items(self.codes.map_or(0, |_| 1), read_contract)
     }
 
     pub fn codes(&self) -> CodeStream<'_> {
-        self.items(self.codes, read_code)
+        match self.codes {
+            Some(at) => self.items(at, read_code),
+            None => Box::new(std::iter::empty()),
+        }
     }
 }
 

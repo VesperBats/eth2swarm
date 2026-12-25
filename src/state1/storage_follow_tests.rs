@@ -411,6 +411,7 @@ impl Setup {
                 .ok_or_else(|| anyhow!("no record {id}"))
         };
         let v = OpenVersion::open(CHAIN, b.header.state_root, &mut fetch).unwrap();
+        let packed = v.codes_from.is_some();
         for i in 0..8 {
             let got = v.account(&key(i), &mut fetch).unwrap();
             let want = b.state.get(&i).map(|s| account(i, s, n));
@@ -432,8 +433,10 @@ impl Setup {
             if !self.chain.base.contains_key(&i) {
                 let id = ethswarm_verify::state1::storage::id::code(CHAIN, &a.code_hash);
                 let got = v.code(&a, &mut fetch).unwrap();
-                // The one of 9,000 bytes has a record, the others are in the slices.
-                assert_eq!(self.out.0.contains_key(&id), i == 3, "contract {i}");
+                // Packed, only the one of 9,000 bytes has a record.
+                if !packed {
+                    assert!(self.out.0.contains_key(&id), "contract {i}");
+                }
                 match got {
                     Code::Inline(c) => assert_eq!(c, code(i), "contract {i} at {n}"),
                     _ => assert_eq!(i, 3, "the code of contract {i} at {n}"),
@@ -570,6 +573,7 @@ fn many_small_codes_in_a_block_cost_their_bytes() {
     let mut t = Setup::new("delegations");
     let dir = t.dir.join("work");
     let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
     t.grow(S + 1, "");
     t.run(&mut f);
     let mut cost = |t: &mut Setup, codes: Vec<(B256, Vec<u8>)>| {
@@ -634,8 +638,19 @@ fn a_diff_file_holds_the_small_codes_too() {
         (StorageDiff::new(), Codes::new()),
     ] {
         let kept = Kept { storage, codes };
-        sd::write(&path, stream(&kept.storage), sd::code_stream(&kept.codes)).unwrap();
+        sd::write(
+            &path,
+            stream(&kept.storage),
+            Some(sd::code_stream(&kept.codes)),
+        )
+        .unwrap();
         assert_eq!(sd::read(&path).unwrap(), kept);
+        // The file from before the codes, which has none and starts with a contract or 0.
+        let old = t.dir.join("old");
+        sd::write(&old, stream(&kept.storage), None).unwrap();
+        assert!(std::fs::read(&old).unwrap()[0] < 2);
+        let read = sd::read(&old).unwrap();
+        assert_eq!((read.storage, read.codes), (kept.storage, Codes::new()));
     }
     let (a, b) = (some(0..90), some(40..200));
     let both: Codes = sd::merged_codes(sd::code_stream(&a), sd::code_stream(&b))
@@ -653,19 +668,75 @@ fn a_diff_file_holds_the_small_codes_too() {
     }
 }
 
-/// Slices made before the small codes were packed are not gone on from.
+/// The switch: a follower that wrote a record for every code goes on packing them, from the
+/// first block above its copy on, over the slices it had. Nothing is stored twice (the sink
+/// refuses other bytes under one identifier), and codes of both times are read.
 #[test]
-fn slices_of_the_old_format_are_refused() {
-    let t = Setup::new("old");
-    drop(t.side("slices"));
-    let rest = format!(r#""chain":{CHAIN},"base":{S},"merged":{S},"hash":null,"slices":[]}}"#);
-    for (format, says) in [("", "start over"), (r#""format":99,"#, "newer version")] {
-        let state = format!("{{{format}{rest}");
-        std::fs::write(t.dir.join("slices").join("slices.json"), state).unwrap();
-        let e = StorageSlices::open(&t.dir.join("slices"), CHAIN, S).err();
-        let e = format!("{:#}", e.expect("refused"));
-        assert!(e.contains(says), "{e}");
+fn a_follower_goes_on_packing_codes_where_it_stood() {
+    let mut t = Setup::new("switch");
+    let dir = t.dir.join("work");
+    let small_code = |n: u64| {
+        let c = [&[0xef, 1, 0], &keccak256(n.to_be_bytes())[..20]].concat();
+        (keccak256(&c), c)
+    };
+    // Each block brings a small code of its own.
+    let grow = |t: &mut Setup, to: u64, tag: &str| {
+        while t.chain.tip() < to {
+            let n = t.chain.tip() + 1;
+            t.grow(n, tag);
+            t.chain.blocks.last_mut().unwrap().codes.push(small_code(n));
+        }
+    };
+    let mut f = Follower::open(&dir, t.copy(), Some(t.side("slices")), &mut t.out).unwrap();
+    grow(&mut t, S + 135, "");
+    t.run(&mut f);
+    assert_eq!(f.copy.block.0, S + 65);
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    f.pack_codes().unwrap();
+    // The blocks it had sent, a fork of the last, and on until merges hold both times.
+    t.chain.blocks.truncate(133);
+    grow(&mut t, S + 330, "fork");
+    t.run(&mut f);
+    assert!(f.state.stored.contains_key(&(7, 256)));
+    // Another start, without the option, goes on so.
+    drop(f.storage);
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, Some(t.side("slices")), &mut t.out).unwrap();
+    grow(&mut t, S + 340, "");
+    t.run(&mut f);
+    let switch = S + 66;
+    for n in [S + 60, S + 100, S + 134, S + 136, S + 200, S + 330, S + 340] {
+        t.check(n);
+        let root = t.chain.blocks[(n - S - 1) as usize].header.state_root;
+        let mut fetch = |id: B256| {
+            let rec = t.out.0.get(&id).cloned();
+            rec.ok_or_else(|| anyhow!("no {id}"))
+        };
+        let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+        // The versions sent before the switch keep their bytes, those of the fork's two blocks
+        // too, whose states are the ones sent.
+        let from = (n > S + 135).then_some(switch);
+        assert_eq!(v.codes_from, from, "block {n}");
+        for b in (S + 1..=n).step_by(7).chain([switch - 1, switch, n]) {
+            if b > n {
+                continue;
+            }
+            let (h, c) = small_code(b);
+            let a = Account {
+                code_hash: h,
+                ..account(0, &Slots::new(), 1)
+            };
+            let got = v.code(&a, &mut fetch);
+            let got = got.unwrap_or_else(|e| panic!("the code of {b} at {n}: {e:#}"));
+            assert_eq!(got, Code::Inline(c));
+        }
     }
+    // One of a block after the switch that was not sent before it has no record.
+    let id = |n| ethswarm_verify::state1::storage::id::code(CHAIN, &small_code(n).0);
+    assert!(t.out.0.contains_key(&id(S + 135)));
+    assert!(!t.out.0.contains_key(&id(S + 136)));
 }
 
 /// The diff of a head block, as the follower holds it.

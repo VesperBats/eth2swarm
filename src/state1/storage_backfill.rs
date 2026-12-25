@@ -7,8 +7,8 @@
 //! [`StorageSlices`] merges the blocks' diffs as the follower does. Only the slices that the
 //! cover of the last block (`to`) names are written: the versions before it are published
 //! without storage and stay so, and a slice inside another of that cover is never read. The
-//! codes the blocks brought are written too: the small ones in the slices, a longer one as a
-//! code record.
+//! codes the blocks brought are written too: each as a code record, or a small one in
+//! the slices where a follower has begun to pack those ([`StorageSlices::pack_from`]).
 //!
 //! **Resuming** (the job rule, `.claude/agent/long-jobs.md`). The database and `slices.json`
 //! each name the block they are at. The database may be behind (a commit that was not
@@ -127,8 +127,9 @@ impl Slices<'_> {
         if block.number <= self.side.merged().0 {
             return Ok(());
         }
+        let packed = self.side.codes_from().is_some_and(|n| n <= block.number);
         for (hash, code) in &block.codes {
-            if is_packed(code) {
+            if packed && is_packed(code) {
                 kept.codes.insert(*hash, code.clone());
             } else if self.codes.insert(*hash) {
                 let ((id, rec), chunks) = code_objects(self.chain, hash, code)?;

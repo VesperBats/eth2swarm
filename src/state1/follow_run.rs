@@ -116,16 +116,20 @@ impl Out for SinkOut {
 }
 
 /// Follows until `stop` is set, polling the source every two seconds when it has nothing
-/// new.
+/// new. With `pack_codes` it packs the small codes from here on ([`Follower::pack_codes`]).
 pub fn run(
     dir: &Path,
     copy: Disk,
     storage: Option<StorageSlices>,
+    pack_codes: bool,
     mut src: RpcSource,
     out: &mut SinkOut,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut f = Follower::open(dir, copy, storage, out)?;
+    if pack_codes {
+        f.pack_codes()?;
+    }
     let mut report = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if !f.step(&mut src, out)? {

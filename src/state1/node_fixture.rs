@@ -29,8 +29,11 @@
 //! large one. A slot read of it at the second is stored once more under an owner of its own,
 //! signed, with another value in the companion. The first version publishes
 //! accounts only (kind 35), the others storage too (kind 43, [`with_storage`]). The second
-//! of the blocks delegates an account (EIP-7702), and the fourth another beside 400 more
-//! delegations, so that the small codes of the slices that hold it take an index and leaves.
+//! of the blocks delegates an account (EIP-7702), whose code has a code record there (kind
+//! 43); the version of the fourth packs those from the third block on into the slices (kind
+//! 49), and
+//! another account is delegated in it beside 400 more delegations, so that they take an
+//! index and leaves.
 //!
 //! Format: as `src/tx/node_fixture.rs`: `count (u32 LE)`, then per chunk `address ‖ length
 //! (u32 LE) ‖ wire`, then `length (u32 LE) ‖` JSON with the owners, the blocks' hashes and
@@ -173,18 +176,23 @@ fn delegation(target: &Address) -> Vec<u8> {
     [&[0xef, 0x01, 0x00], target.as_slice()].concat()
 }
 
+/// The block after the mainnet base's from which the small codes are packed.
+const PACKED_FROM: u64 = 3;
+
 /// Makes the version record `rec` one that publishes storage: section 7 of every slice of
 /// its cover, for the contract `key` with the slots `states` (by key, from the base's block
-/// on), into `records`; the slices of the other contracts say nothing. And section 8, of
-/// `codes`, the small codes each block brought.
+/// on), into `records`; the slices of the other contracts say nothing. The small codes
+/// each block brought, `codes`, go into section 8 (kind 49) or, not `packed`, get a code
+/// record each (kind 43).
 fn with_storage(
     records: &mut BTreeMap<B256, Vec<u8>>,
     rec: &[u8],
     key: B256,
     states: &[Slots],
     codes: &[(u64, Vec<u8>)],
+    packed: bool,
 ) -> Vec<u8> {
-    let (version, _) = decode_any_version(rec).unwrap();
+    let (version, ..) = decode_any_version(rec).unwrap();
     let mut m7 = Vec::new();
     for e in &version.cover {
         let of = SliceOf {
@@ -219,9 +227,17 @@ fn with_storage(
         let here: BTreeMap<B256, Vec<u8>> = codes
             .iter()
             .filter(|(n, _)| *n <= e.last && *n > e.last - (1 << e.level))
+            .filter(|(n, _)| !packed || *n >= MAINNET_AT + PACKED_FROM)
             .map(|(_, c)| (keccak256(c), c.clone()))
             .collect();
-        section8(1, e.level, &e.hash, here.into_iter().map(Ok), &mut sink).unwrap();
+        if packed && e.last >= MAINNET_AT + PACKED_FROM {
+            section8(1, e.level, &e.hash, here.into_iter().map(Ok), &mut sink).unwrap();
+        } else if !packed {
+            for (hash, code) in &here {
+                let ((id, rec), _) = code_objects(1, hash, code).unwrap();
+                sink(id, rec).unwrap();
+            }
+        }
         let change = contract_change(of, &delta, &WholeEnd(end), &mut sink).unwrap();
         m7.push(
             section7(
@@ -235,7 +251,13 @@ fn with_storage(
             .unwrap(),
         );
     }
-    StorageVersion { version, m7 }.encode().unwrap()
+    StorageVersion {
+        version,
+        m7,
+        codes_from: packed.then_some(MAINNET_AT + PACKED_FROM),
+    }
+    .encode()
+    .unwrap()
 }
 
 fn fixture() -> Vec<u8> {
@@ -466,7 +488,10 @@ fn fixture() -> Vec<u8> {
         // A block that changes nothing has the version of the one before it.
         let rec = follow[&id].clone();
         if decode_any_version(&rec).unwrap().1.is_none() {
-            let rec = with_storage(&mut follow, &rec, key(&vault), &states, &small_codes);
+            // The last version is of the format with packed codes, those before are not.
+            let packed = n == MAINNET_AT + 4;
+            let vault = key(&vault);
+            let rec = with_storage(&mut follow, &rec, vault, &states, &small_codes, packed);
             follow.insert(id, rec);
         }
     }

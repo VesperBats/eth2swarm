@@ -304,6 +304,21 @@ impl<C: WorkCopy> Follower<C> {
         Ok(f)
     }
 
+    /// Packs the small codes into the slices from the first block above the copy on, for good
+    /// (docs/state1-storage.md, *Small codes*): called before the first step. The head blocks
+    /// are built again after a start, so their slices get section 8; the versions kept of
+    /// them say nothing of it, and their codes have the records the run before stored.
+    pub fn pack_codes(&mut self) -> Result<()> {
+        ensure!(
+            self.head.is_empty(),
+            "state1 follow: head blocks before the switch"
+        );
+        let from = self.copy.block().0 + 1;
+        let side = self.storage.as_mut();
+        side.context("state1 follow: small codes are packed with the storage slices")?
+            .pack_from(from)
+    }
+
     /// Removes the sidecars no merge after `merged` reads: a newer half (its last block a
     /// multiple of 2^(level+1)) or an older one whose merge 2^level blocks on is done, any at
     /// or above MAX_LEVEL, and a half-written `.tmp` a stop left. Left by a stop between a
@@ -452,6 +467,8 @@ impl<C: WorkCopy> Follower<C> {
         let changes = view.resolve(&edits)?;
         let d = view.apply(h.number, h.hash, h.parent, h.state_root, &changes)?;
         let n = h.number;
+        let codes_from = self.storage.as_ref().and_then(|s| s.codes_from());
+        let packed = codes_from.is_some_and(|from| from <= n);
         if let Some(side) = &self.storage {
             let tries = src.tries().context("state1 follow: no storage tries")?;
             let storage = match tries.diff(&h.hash) {
@@ -459,8 +476,8 @@ impl<C: WorkCopy> Follower<C> {
                 // The storage database's own block: a stop came before the copy took it.
                 None => side.kept(n)?.storage,
             };
-            // The small codes go into the slices, each longer one below.
-            let small = codes.iter().filter(|(_, c)| is_packed(c));
+            // Once they are packed the small codes go into the slices, each other one below.
+            let small = codes.iter().filter(|(_, c)| packed && is_packed(c));
             self.storage_head.push(Kept {
                 storage,
                 codes: small.cloned().collect(),
@@ -507,7 +524,7 @@ impl<C: WorkCopy> Follower<C> {
         }
         if self.storage.is_some() {
             for (hash, code) in codes {
-                if is_packed(&code) || !self.codes.insert(hash) {
+                if (packed && is_packed(&code)) || !self.codes.insert(hash) {
                     continue;
                 }
                 let ((id, rec), chunks) = code_objects(chain, &hash, &code)?;
@@ -632,7 +649,12 @@ impl<C: WorkCopy> Follower<C> {
                 .collect(),
         };
         match m7 {
-            Some(m7) => StorageVersion { version, m7 }.encode(),
+            Some(m7) => StorageVersion {
+                version,
+                m7,
+                codes_from: self.storage.as_ref().and_then(|s| s.codes_from()),
+            }
+            .encode(),
             None => version.encode(),
         }
         .map(Some)

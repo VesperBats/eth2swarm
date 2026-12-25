@@ -322,12 +322,14 @@ impl VersionRead {
     /// ([`SlotRead::at_version`]).
     pub fn version(&self) -> Option<OpenVersion> {
         let id = super::versions::id::version(self.chain, &self.state_root);
-        let (version, m7) = super::versions::decode_any_version(self.fed.records.get(&id)?).ok()?;
+        let rec = self.fed.records.get(&id)?;
+        let (version, m7, codes_from) = super::versions::decode_any_version(rec).ok()?;
         Some(OpenVersion {
             chain: self.chain,
             state_root: self.state_root,
             version,
             m7,
+            codes_from,
         })
     }
 
@@ -456,8 +458,8 @@ impl SlotRead {
 }
 
 /// Reading the code of an account proven at the base or at a version, step by step. Its code
-/// record alone names it ([`sread::code`]); at a version that publishes storage the slices'
-/// small codes are searched before it, newest slice first ([`OpenVersion::code`]).
+/// record alone names it ([`sread::code`]); at a version whose slices have the small codes
+/// (kind 49) those are searched before it, newest slice first ([`OpenVersion::code`]).
 #[derive(Debug, Clone)]
 pub struct CodeRead {
     chain: u64,
@@ -499,9 +501,7 @@ impl CodeRead {
     /// The slices of the cover left to search for the code, newest first.
     fn slices(&self) -> impl Iterator<Item = usize> + '_ {
         let n = match &self.version {
-            Some(v) if v.m7.is_some() && code_needed(&self.account).is_some() => {
-                v.version.cover.len()
-            }
+            Some(v) if code_needed(&self.account).is_some() => v.code_slices(),
             _ => 0,
         };
         (0..n).filter(|i| !self.without.contains(i))
@@ -555,7 +555,7 @@ impl CodeRead {
     /// slice's root ([`OpenVersion::code_wave`]). Below the roots the code record is among
     /// them: most codes are not in the slices and have one, so it does not cost those a round
     /// trip after the search. It need not be there, and may not be asked for. Empty at the
-    /// base, at a version without storage, and once the search is over: the code record, if
+    /// base, at a version whose slices have no small codes, and once the search is over: the code record, if
     /// there is one, follows.
     pub fn wave(&self) -> Vec<B256> {
         match self.search(&self.fed) {

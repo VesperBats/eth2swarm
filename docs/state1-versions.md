@@ -72,7 +72,7 @@ below, this section holds:
   lc1's postage record, 32 and 33 are logs1's, and 34 is reserved by lc1's fill record
   (PR 139, not merged yet: whichever of the two merges second checks the numbering again). The record
   below the cut of a slice is a kind of its own, 37. `ReadyRecord` keeps 30. Part 0 of a
-  chunk in parts is `SliceMoreRecord`, kind 47 (*Chunk parts*; 38 to 45 and 48 are storage's,
+  chunk in parts is `SliceMoreRecord`, kind 47 (*Chunk parts*; 38 to 45, 48 and 49 are storage's,
   46 lc1's batch list).
 - **Slices are aligned to absolute block numbers** (as state-on-swarm.md has it), not to
   `S`: a level-`k` slice holds the `2^k` blocks that end at a multiple of `2^k`. The cover
