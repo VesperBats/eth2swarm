@@ -433,10 +433,11 @@ writes the old one (kind 43, every code a record) until it is told to pack:
    for one it cannot read. webapp-v0.5.0 and older refuse a version of kind 49, account reads
    included.
 2. Where a catalog is published ([catalog-feed.md](catalog-feed.md)), list every kind the
-   follower will write in its state1 entry, 48 and 49 included, and wait two days after
-   the published update reads back: readers fetch the feed once a day. A reader that does not know
-   them then sees that it needs a newer version. (The explorer says so too, but may go on
-   reading the owner it shipped with, and fails on a kind it does not read.)
+   follower will write in its state1 entry, 48 and 49 included, at least two days
+   before the first such record, counted from when the update reads back: readers fetch the
+   feed once a day. A reader that does not know them then sees that it needs a newer version.
+   (The explorer says so too, but may go on reading the owner it shipped with, and fails on a
+   kind it does not read.)
 3. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
    for good: a later start goes on so without the option. It refuses, and keeps nothing,
@@ -549,8 +550,7 @@ reads only, since `version:<R>` is written once.
 As built, `ethswarm state1-storage-backfill --db <copy at the base block> --slices <dir>
 --base <S> --to <n>`: it lists the forms at the base block, replays to `n` and writes the
 slices of the cover of `n` only (a slice inside another is never read), with the codes
-of the blocks. Where a catalog is published, it lists the new kinds first (*Both formats, and the switch*, step 2).
-The switch: stop the account follower at its finalized block `n`, run the
+of the blocks. The switch: stop the account follower at its finalized block `n`, run the
 backfill to that `n` (it goes on from an earlier run, so the bulk is done while the follower
 runs), upload the backfill's export (`addr-upload`) to the follower's node and check it is
 stored (a version is sent only after everything it names), then start the follower with the
