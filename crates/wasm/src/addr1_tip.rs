@@ -159,7 +159,7 @@ pub unsafe extern "C" fn addr1_tip_pages(
         // SAFETY: the caller's inputs.
         let a = unsafe { address(address_ptr) }?;
         let p = piece(level, last, 1)?;
-        let r = tip::paged_records(&p, unsafe { input(ptr, len) }, count, pages, &a)?;
+        let r = tip::paged_records(TIP_ROLES, &p, unsafe { input(ptr, len) }, count, pages, &a)?;
         json_out(records_json(&r))
     })())
 }
@@ -180,7 +180,7 @@ pub unsafe extern "C" fn addr1_tip_spilled(
     finish((|| {
         let p = piece(level, last, 1)?;
         // SAFETY: the caller's input.
-        let e = tip::spilled(&p, unsafe { input(ptr, len) }, count)?;
+        let e = tip::spilled(TIP_ROLES, &p, unsafe { input(ptr, len) }, count)?;
         json_out(entries_json(&e))
     })())
 }

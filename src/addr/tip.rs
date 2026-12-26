@@ -206,7 +206,7 @@ enum Stop {
     Put(anyhow::Error),
     /// This block gets no anchor (yet).
     Skip(anyhow::Error),
-    /// The same, while the node is left alone: the reason was logged then.
+    /// The same, while the node is left alone: the reason is logged once.
     Wait,
 }
 
@@ -354,9 +354,11 @@ impl Published {
                         Ok(Some(b)) => e.insert(b),
                         Ok(None) => {
                             self.quiet = Some(Instant::now() + PAUSE);
-                            return Err(Stop::Skip(anyhow::anyhow!(
-                                "block {n} {h} below it is not read yet"
-                            )));
+                            // As designed while a slow node fills the index: no warning.
+                            tracing::info!(
+                                "head: the tip index waits for block {n} {h}, not read yet"
+                            );
+                            return Err(Stop::Wait);
                         }
                         Err(why) => {
                             self.quiet = Some(Instant::now() + QUIET);
@@ -449,7 +451,15 @@ mod tests {
                     pages,
                     pages_ref,
                 } => (
-                    paged_records(&piece, file(&pages_ref).unwrap(), count, pages, a).unwrap(),
+                    paged_records(
+                        TIP_ROLES,
+                        &piece,
+                        file(&pages_ref).unwrap(),
+                        count,
+                        pages,
+                        a,
+                    )
+                    .unwrap(),
                     true,
                 ),
             }
@@ -460,7 +470,7 @@ mod tests {
         };
         let spill = file(&spill_ref).unwrap();
         assert!(spill.len() > PAGE_SIZE);
-        let entries = spilled(&piece, spill, count).unwrap();
+        let entries = spilled(TIP_ROLES, &piece, spill, count).unwrap();
         assert_eq!(entries.len(), 3000);
         assert_eq!((entries[401].block, entries[401].slot), (1001, 2));
         let mut paged = 0;

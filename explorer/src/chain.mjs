@@ -53,9 +53,12 @@ export function notARecords(e) {
 export const BLOCK_CACHE = 16;
 /** The most head blocks a block page walks down from the head for (`#headBlock`). */
 export const TIP_WALK_MAX = 256;
-/** Blocks from the head down whose tip index anchor is asked for (`addressHead`). */
-const ANCHOR_TRIES = 4;
-/** Entries of `addressHead` whose headers are read ahead: a first screen of rows. */
+/**
+ * Blocks from the head down whose tip index anchor is asked for (`addressHead`): after a read
+ * that failed, the publisher leaves its node alone for a minute, five blocks.
+ */
+const ANCHOR_TRIES = 8;
+/** Entries of `addressHead` whose headers are read ahead at once: the rows a page draws at once. */
 const READ_AHEAD = 25;
 /** Answers of `addressHead` whose headers wait to be read ahead: pages opened one after another. */
 const AHEAD_KEPT = 4;
@@ -157,7 +160,7 @@ export class Chain {
     // addr1's tip index: the blocks not final yet, by the head's publisher.
     this.addrTip = this.headReader && this.addr1 && this.config.addrTip && this.readers.Addr1Tip
       ? new this.readers.Addr1Tip(this.e2s, src, { chainId: chain, owner: owners.head }) : null;
-    this.ahead = new Map(); // address and head → reads the headers `addressHead`'s first screen of rows needs
+    this.ahead = new Map(); // address and head → reads the headers the rows near a block need (`addressHead`)
     this.tipFiles = new Map(); // block hash → its body and receipts being read, or read
     this.#retire(this.head);
     this.head = null;
@@ -690,7 +693,7 @@ export class Chain {
    * `movement` find an entry's block by parent hash, so that a reorg since does not make a
    * claim wrong; `signed` the newest signed head's block (null where its header names none), `slot`
    * and `participants` its signature's. `listed`: the role bits of the entries that will be
-   * shown (their headers are read ahead once the first of them is checked). Null when the
+   * shown (their headers are read ahead, 25 rows' at a time, once one of them is checked). Null when the
    * release names no tip index or no head is within reach; `Missing` when the node returns no
    * index for the newest blocks; `NoDataset` when the release names one that cannot be read.
    */
@@ -723,11 +726,17 @@ export class Chain {
       const trusted = b.trusted.number;
       const final = Math.max(trusted, lc.state.blockNumber ?? trusted);
       const entries = got.entries.map(({ block, slot, roles }) => ({ block, slot, roles, state: block > final ? 'head' : 'claim', ...(block > trusted ? { from } : {}) }));
-      const ahead = entries.filter((e) => e.roles & listed).slice(0, READ_AHEAD).filter((e) => e.from && got.block - e.block < TIP_WALK_MAX).at(-1);
-      if (ahead && this.headReader === headReader) {
+      const rows = entries.filter((e) => e.roles & listed && e.from && got.block - e.block < TIP_WALK_MAX);
+      if (rows.length && this.headReader === headReader) {
+        const begun = new Set();
         const key = `${address}:${hash}`;
         this.ahead.delete(key); // renewed: the last to be let go
-        this.ahead.set(key, () => this.#readAhead(headReader, got.pieces, ahead.block));
+        this.ahead.set(key, (n) => {
+          const i = Math.floor(rows.findIndex((e) => e.block === n) / READ_AHEAD);
+          if (i < 0 || begun.has(i)) return;
+          begun.add(i);
+          this.#readAhead(headReader, got.pieces, rows[Math.min((i + 1) * READ_AHEAD, rows.length) - 1].block);
+        });
         while (this.ahead.size > AHEAD_KEPT) this.ahead.delete(this.ahead.keys().next().value);
       }
       return { entries, from, roles: got.roles, signed: top.blockNumber, slot: top.signatureSlot, participants: top.participants };
@@ -755,9 +764,7 @@ export class Chain {
     const reader = this.headReader;
     const count = block - entry.block + 1;
     if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is too far below the head to be checked before it is in the archive of final blocks`), { name: 'BelowHead' });
-    const key = `${address}:${hash}`;
-    this.ahead.get(key)?.();
-    this.ahead.delete(key);
+    this.ahead.get(`${address}:${hash}`)?.(entry.block);
     const { headers } = await reader.tips({ blockNumber: block, blockHash: hash }, count, null);
     const header = headers.find((x) => x.number === entry.block);
     if (!header) throw Object.assign(new Error(`block ${entry.block} is not in the archive of final blocks yet, and this node did not return the headers from the head down to it`), { name: 'Missing' });

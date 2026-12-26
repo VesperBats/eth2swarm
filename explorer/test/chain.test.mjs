@@ -1443,7 +1443,7 @@ test('the tip index: a head block without an anchor is passed over, a few at mos
   assert.deepEqual([got.from, got.signed], [{ block: 101, hash: hash(101) }, 103]);
   const b = headIndex({ anchored: 0 });
   await assert.rejects(b.with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'Missing' });
-  assert.equal(b.log.filter((x) => x[0] === 'tip entries').length, 4);
+  assert.equal(b.log.filter((x) => x[0] === 'tip entries').length, 8);
 });
 
 test('a tip index that states another block than the head\'s is refused', async () => {

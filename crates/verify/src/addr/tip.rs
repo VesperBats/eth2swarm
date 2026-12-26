@@ -12,7 +12,7 @@ use anyhow::{Result, bail, ensure};
 
 use super::cover::bucket_of;
 use super::layout::{
-    AddressRecord, BucketBody, Entry, PAGE_SIZE, bucket_pages_file, check_fp_order,
+    AddressRecord, BucketBody, Entries, Entry, PAGE_SIZE, bucket_pages_file, check_fp_order,
     decode_bucket_page, decode_spill_page, pages, spill_file,
 };
 use super::read::{BucketHit, address_hash, records_of};
@@ -321,6 +321,7 @@ impl Bucket {
                     .collect::<Result<Vec<_>>>()?;
                 r.0 = rest;
                 check_fp_order(&records)?;
+                check_roles(&records, roles)?;
                 BucketBody::Inline(records)
             }
             1 => {
@@ -348,6 +349,24 @@ impl Bucket {
     }
 }
 
+/// No entry has a role the index says it does not hold.
+fn check_entry_roles(entries: &[Entry], roles: u8) -> Result<()> {
+    match entries.iter().find(|e| e.roles & !roles != 0) {
+        Some(e) => bail!(
+            "a tip entry of roles {:#04x}, not all in {roles:#04x}",
+            e.roles
+        ),
+        None => Ok(()),
+    }
+}
+
+fn check_roles(records: &[AddressRecord], roles: u8) -> Result<()> {
+    records.iter().try_for_each(|r| match &r.entries {
+        Entries::Inline(e) => check_entry_roles(e, roles),
+        Entries::Spilled { .. } => Ok(()), // `spilled` checks them
+    })
+}
+
 /// The bucket of address `a` in `piece`.
 pub fn bucket(piece: &Piece, a: &Address) -> u32 {
     bucket_of(&address_hash(a), piece.buckets)
@@ -373,6 +392,7 @@ pub fn bucket_records(payload: &[u8], roles: u8, piece: &Piece, a: &Address) -> 
 /// `a`'s records in the pages file of a paged bucket of `piece`, read whole (`count` records
 /// on `page_count` pages, from the bucket): exactly the file the publisher writes for its records.
 pub fn paged_records(
+    roles: u8,
     piece: &Piece,
     file: &[u8],
     count: u32,
@@ -395,12 +415,13 @@ pub fn paged_records(
         records.len() == count as usize && bucket_pages_file(&records, base) == file,
         "the pages file of a tip bucket is not the one of its {count} records"
     );
+    check_roles(&records, roles)?;
     Ok(records_of(records, &address_hash(a)))
 }
 
 /// The entries in the spill file of a record of `piece`, read whole (`count` entries, from
 /// the record): exactly the file the publisher writes for them.
-pub fn spilled(piece: &Piece, file: &[u8], count: u64) -> Result<Vec<Entry>> {
+pub fn spilled(roles: u8, piece: &Piece, file: &[u8], count: u64) -> Result<Vec<Entry>> {
     let base = first_of(piece.level, piece.last)?;
     let mut entries: Vec<Entry> = Vec::new();
     for page in pages(file)? {
@@ -416,13 +437,13 @@ pub fn spilled(piece: &Piece, file: &[u8], count: u64) -> Result<Vec<Entry>> {
         entries.len() as u64 == count && spill_file(&entries) == file,
         "a tip spill file is not the one of its {count} entries"
     );
+    check_entry_roles(&entries, roles)?;
     Ok(entries)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::cover::fingerprint;
-    use super::super::layout::Entries;
     use super::*;
 
     fn hash(n: u64) -> B256 {
@@ -583,10 +604,12 @@ mod tests {
             .collect();
         let file = spill_file(&entries);
         assert!(file.len() > PAGE_SIZE);
-        assert_eq!(spilled(&piece, &file, 4000).unwrap(), entries);
-        assert!(spilled(&piece, &file, 3999).is_err());
+        assert_eq!(spilled(TIP_ROLES, &piece, &file, 4000).unwrap(), entries);
+        assert!(spilled(TIP_ROLES, &piece, &file, 3999).is_err());
+        // A role the index says it does not hold.
+        assert!(spilled(TIP_ROLES & !entries[0].roles, &piece, &file, 4000).is_err());
         let swapped = [&file[PAGE_SIZE..], &file[..PAGE_SIZE]].concat();
-        assert!(spilled(&piece, &swapped, 4000).is_err());
+        assert!(spilled(TIP_ROLES, &piece, &swapped, 4000).is_err());
 
         let mut records: Vec<AddressRecord> = (0..600u64)
             .map(|i| AddressRecord {
@@ -599,10 +622,11 @@ mod tests {
         assert!(file.len() > PAGE_SIZE);
         let a = Address::left_padding_from(&7u64.to_be_bytes());
         let n = (file.len().div_ceil(PAGE_SIZE)) as u32;
-        let got = paged_records(&piece, &file, 600, n, &a).unwrap();
+        let got = paged_records(TIP_ROLES, &piece, &file, 600, n, &a).unwrap();
         assert_eq!(got[0].entries, Entries::Inline(vec![entries[7]]));
-        assert!(paged_records(&piece, &file, 599, n, &a).is_err());
-        assert!(paged_records(&piece, &file, 600, n + 1, &a).is_err());
+        assert!(paged_records(TIP_ROLES, &piece, &file, 599, n, &a).is_err());
+        assert!(paged_records(TIP_ROLES & !entries[7].roles, &piece, &file, 600, n, &a).is_err());
+        assert!(paged_records(TIP_ROLES, &piece, &file, 600, n + 1, &a).is_err());
     }
 
     #[test]

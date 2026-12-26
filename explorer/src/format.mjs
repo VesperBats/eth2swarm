@@ -191,7 +191,7 @@ export const HEAD_MISSING = ', so newer transactions can be missing here. They a
 export function headReach(got, shown, all) {
   if (!got) return `No newest block signed by the sync committee was found${HEAD_MISSING}`;
   const { from, signed } = got;
-  const newest = signed === null ? '' : signed > from.block ? ` (the sync committee signed up to block ${count(signed)}, which is not indexed)` : ', the newest one the sync committee signed';
+  const newest = signed === null ? '' : signed > from.block ? ` (the sync committee signed up to block ${count(signed)}, which is not indexed)` : ', the newest signed one this node returned';
   // Withdrawals and fees, which the page lists only among all roles.
   const more = got.entries.length - shown;
   const none = more ? 'No newer transaction or token transfer up to' : 'Nothing newer up to';
