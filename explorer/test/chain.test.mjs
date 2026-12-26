@@ -2583,6 +2583,7 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   const fails = {};
   let baseCode = new Uint8Array([1]);
   const bare = new Set(); // contracts without storage
+  const missing = new Set(); // blocks
   const fail = (name, where) => Object.assign(new Error(`${where}: not there`), { name });
   r.State1 = class {
     constructor(e2s, src, { owner }) { this.owner = owner; }
@@ -2603,6 +2604,7 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
     async codeAt(a, h) { return this.#read('codeAt', h, { account: contract, code: new Uint8Array([2]) }); }
     async storageAt(a, slots, h) {
       if (a === addr(9)) return this.#read('storageAt', h, { account: null });
+      if (missing.has(h.number)) throw fail('Missing', 'storageAt');
       if (bare.has(a)) return { block: h.number, account: { ...contract, storageRoot: '0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421' }, slots: new Map() };
       if (slots.includes(SLOT) && h.number > 90) throw fail('Missing', 'storageAt');
       return this.#read('storageAt', h, { account: contract, slots: new Map(slots.map((s) => [s, 8n])) });
@@ -2731,6 +2733,27 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   c.newestLogBlock = () => new Promise(() => {});
   c.settleState(probes);
   assert.equal((await c.settleState()).block, 90);
+  // The last call holds: over searches that wait, and one that runs again on a new chain.
+  c = make();
+  await Promise.all([c.settleState(probes), c.settleState(probes), c.settleState()]);
+  assert.equal(c.stateAt, null);
+  next = make();
+  next.calls = c.calls;
+  assert.deepEqual([(await next.settleState(probes, undefined, 1)).block, next.stateAt], [90, null]);
+  assert.equal((await next.settleState(probes)).block, 97);
+  // A request for the base that fails lets no older search overwrite a newer one.
+  c = make();
+  let end;
+  c.newestLogBlock = () => new Promise((resolve) => { end = () => resolve({ block: 95, blockHash: hash(95), timestamp: 1095 }); });
+  const slow = c.settleState(probes);
+  while (!end) await new Promise((resolve) => setImmediate(resolve));
+  r.State1.prototype.base = async () => { throw fail('NodeError', 'base'); };
+  await assert.rejects(c.settleState(), { name: 'NodeError' });
+  r.State1.prototype.base = base;
+  c.newestLogBlock = index;
+  const later = c.settleState(probes);
+  end();
+  assert.deepEqual([(await slow).block, (await later).block, c.stateAt.block], [95, 97, 97]);
   c = make();
   // One within reach of the head but older does not hide a newer one.
   c.stateAt = { block: 95, blockHash: hash(95), timestamp: 1095, follower: other };
@@ -2747,6 +2770,19 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   fails[other] = 'Missing';
   assert.deepEqual(await settle(c), [97, own, null, null]);
   delete fails[other];
+  // Also after the node changed.
+  c.stateAt = { ...c.stateAt, block: 95, blockHash: hash(95), timestamp: 1095 };
+  await c.accountAtBase(to, { slot: hash(4) });
+  c.setSource({});
+  await c.accountAtBase(to, { slot: hash(4) });
+  c.newestLogBlock = async () => ({ block: 96, blockHash: hash(96), timestamp: 1096 });
+  ready = { [own]: 96 };
+  missing.add(96);
+  assert.deepEqual(await settle(c), [95, own, null, 'Missing']);
+  const then = log.length;
+  await c.accountAtBase(to, { slot: hash(4) });
+  assert.deepEqual(log.slice(then).filter(([what]) => what === 'storageAt'), []);
+  missing.clear();
   ready = { [own]: 97 };
   c = make();
   assert.equal((await c.settleState(probes, [])).block, 97, 'no slots named: the first');

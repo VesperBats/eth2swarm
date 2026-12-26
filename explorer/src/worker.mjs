@@ -102,7 +102,7 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
 
 // `shipped`: the release's config; `config`: the one in use, with the catalog's owners
 // (catalog.mjs). `anchor`: the light client's, `{anchor, session}`.
-const state = { e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
+const state = { calls: { count: 0, done: 0 }, e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
 function owners(config, stateAt) {
@@ -279,7 +279,7 @@ function newChain() {
   state.chain = state.readers
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;
-  if (state.chain) state.chain.stateAt = state.stateAt ?? null;
+  if (state.chain) Object.assign(state.chain, { stateAt: state.stateAt ?? null, calls: state.calls });
 }
 
 // The catalog feed (docs/explorer-app.md, *The catalog*): what was last read of it, when it
@@ -447,8 +447,9 @@ const ops = {
    * reading `slots` of `probes`, or the base.
    */
   stateBlock({ probes = [], slots } = {}) {
+    const call = ++state.calls.count; // the same when it runs again on another chain
     return onChain(async (c) => {
-      const found = await c.settleState(probes, slots);
+      const found = await c.settleState(probes, slots, call);
       if (found?.base) state.stateAt = c.stateAt;
       return found;
     });

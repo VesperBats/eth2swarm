@@ -118,6 +118,7 @@ export class Chain {
   constructor({ e2s, src, config, trust, readers, now = () => Date.now() / 1000 }) {
     // The EVM's open worlds (`#inWorld`): `{base, version}`, each once it is read.
     this.evmWorlds = {};
+    this.calls = { count: 0, done: 0 }; // of `settleState`, over all chains of a page (worker.mjs)
     this.stateAt = null; // the version all of an app's state is read at (`#atState`), or null: the base
     this.e2s = e2s;
     this.config = config;
@@ -183,6 +184,7 @@ export class Chain {
   }
 
   #closeState1() {
+    this.keptStates = []; // of the readers closed here (`#kept`)
     for (const b of [...(this.state1 ?? []), ...(this.versions ?? []), ...(this.settled ? [this.settled] : [])]) b.reader.close?.();
     this.settled = null; // the follower of `stateAt` that the config no longer names (`#atState`)
   }
@@ -1633,19 +1635,27 @@ export class Chain {
    * an app's state never goes back unasked. As `baseBlock`, with `base` (the base's `{block,
    * timestamp}`), `atBase`: null at a version, else why the base, `{name, message}`, and
    * `kept`: where the version of before stays, why there is no newer one, else null. Searches
-   * run one after the other; the base is settled at once, whatever is still searched.
+   * run one after the other; the base is settled at once, whatever is still searched. `call`
+   * is the call's number (`calls`): one overtaken by a later one settles nothing any more.
    */
-  settleState(probes = [], slots) {
-    const run = probes.length ? (this.settling ?? Promise.resolve()).then(() => this.#settle(probes, slots)) : this.#settleBase();
-    this.settling = run.catch(() => {});
+  settleState(probes = [], slots, call = ++this.calls.count) {
+    const before = this.settling;
+    const run = probes.length ? Promise.resolve(before).then(() => this.#settle(probes, slots, call)) : this.#settleBase(call);
+    this.settling = Promise.allSettled([before, run]);
     return run;
   }
 
-  async #settleBase() {
+  // Whether `call` may settle the state: no later one has.
+  #isLast(call) {
+    if (call < this.calls.done) return false;
+    this.calls.done = call;
+    return true;
+  }
+
+  async #settleBase(call) {
     const found = await this.baseBlock({ atBase: true });
     if (!found || found.noWholeBase) return found;
-    this.stateAt = null;
-    this.toBase = (this.toBase ?? 0) + 1; // a search still running settles nothing any more
+    if (this.#isLast(call)) this.stateAt = null;
     return this.#settledAt(found);
   }
 
@@ -1655,15 +1665,14 @@ export class Chain {
     return { ...found, block, blockHash, timestamp, base: { block: found.block, timestamp: found.timestamp }, atBase: this.stateAt ? null : why, kept };
   }
 
-  async #settle(probes, slots) {
-    const { toBase } = this;
+  async #settle(probes, slots, call) {
     const found = await this.baseBlock({ atBase: true });
     if (!found || found.noWholeBase) return found;
     // A base that caught up with the version of before takes its place.
     const last = this.stateAt?.block > found.block ? this.stateAt : null;
     const newest = await this.newestState(probes, slots, last);
     if (!newest || newest.noWholeBase) return newest;
-    if (this.toBase !== toBase) return this.#settledAt(found);
+    if (!this.#isLast(call)) return this.#settledAt(found);
     const { atBase, block, blockHash, timestamp, follower } = newest;
     if (last && atBase) return this.#settledAt(found, null, atBase);
     this.stateAt = atBase ? null : { block, blockHash, timestamp, follower };
@@ -1762,7 +1771,7 @@ export class Chain {
   // version checks a hundred signatures or so, also from the cache. Two at a time: the state's
   // own stays while a newer one is looked for.
   #kept(source, header) {
-    const kept = (this.keptStates ??= []);
+    const kept = this.keptStates;
     const had = kept.find((k) => k.source === source && k.hash === header.hash);
     if (had) return had.reader;
     const state = atVersion(source.reader);
