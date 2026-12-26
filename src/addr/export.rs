@@ -1373,7 +1373,7 @@ mod tests {
         let end = log.checkpoint().unwrap();
         log.commit(end).unwrap();
         drop(log);
-        // Nor does a run that is no trial, or another, go on with it.
+        // Nor does a run that is no trial go on with it.
         let whole = ExportMeta::for_dataset("control1", 1, Address::repeat_byte(1));
         assert!(ExportLog::open(&dir, &whole, Some(end)).is_err());
         assert!(ExportLog::open(&dir, &meta, Some(end)).is_ok());

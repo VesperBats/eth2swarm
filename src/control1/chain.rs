@@ -151,10 +151,10 @@ fn call_failed(code: i64, message: &str) -> bool {
         .any(|w| m.contains(w))
 }
 
-/// Whether a call failed because it took too long, for the node or for this side.
+/// Whether a call failed because the node stopped it for taking too long: its word on
+/// that call, as a node that is down or hangs gives none.
 pub fn timed_out(e: &anyhow::Error) -> bool {
-    let e = format!("{e:#}");
-    e.contains("execution aborted (timeout") || e.contains("timed out")
+    format!("{e:#}").contains("execution aborted (timeout")
 }
 
 /// Who an `OwnershipTransferred` log says owns the contract that emitted it, `None` inside

@@ -356,13 +356,16 @@ pub async fn run(
             _ => (o.logs_from, o.logs_from),
         };
         // A later pass keeps the owners of the ones before, but would call them missing.
-        // Refused before the running pass loses its place.
+        // Refused, and the node asked, before the running pass loses its place.
         ensure!(
             state.meta().logs_since.is_none_or(|n| since <= n),
             "--logs-from {since}: a pass before read the logs from block {} on, and a later one \
              begins no later",
             state.meta().logs_since.unwrap_or(0)
         );
+        if needs_old_logs(chain_id, since, next, state.meta().block) {
+            has_old_logs(&rpc).await?;
+        }
         if another {
             state.save(|m| {
                 m.seed = Seed::Resolve {
@@ -371,9 +374,6 @@ pub async fn run(
                 };
                 m.pass = o.pass;
             })?;
-        }
-        if needs_old_logs(chain_id, since, next, state.meta().block) {
-            has_old_logs(&rpc).await?;
         }
         if let Seed::Resolve { logs_from: 0, .. } = state.meta().seed {
             // Where the pass begins; a later run of it goes on from its place.

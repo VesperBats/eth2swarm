@@ -351,7 +351,7 @@ pub async fn check_chain<C: Chain>(chain: &C, report: &Report) -> Result<()> {
     Ok(())
 }
 
-/// Sampled owners left unchecked for the node's time before the sample is given up.
+/// Sampled owners in a row left unchecked for the node's time before the sample is given up.
 const TIMEOUTS_MAX: u64 = 10;
 
 /// Reads the sampled entries' contracts at the block their part ends with: a controller with
@@ -359,7 +359,7 @@ const TIMEOUTS_MAX: u64 = 10;
 /// an event's word, which the contract may not stand by: how many `owner()` contradicts is
 /// returned, and no error; with it, how many calls of it ran out of the node's time.
 pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, u64)> {
-    let (mut contradicted, mut unknown) = (0, 0);
+    let (mut contradicted, mut unknown, mut in_a_row) = (0, 0, 0);
     for (p, fp, e) in &report.sample {
         let rec = report
             .parts
@@ -369,14 +369,17 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
         let at = rec.last_block_hash;
         if e.kind == OWNER {
             let owner = match chain.owner(at, e.contract).await {
-                Ok(owner) => owner,
+                Ok(owner) => {
+                    in_a_row = 0;
+                    owner
+                }
                 // One contract's code may keep a node busy; more of them is the node.
-                Err(e) if timed_out(&e) && unknown < TIMEOUTS_MAX => {
+                Err(e) if timed_out(&e) && in_a_row < TIMEOUTS_MAX => {
                     tracing::warn!("{e:#}");
-                    unknown += 1;
+                    (unknown, in_a_row) = (unknown + 1, in_a_row + 1);
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.context("the sample was given up")),
             };
             let same = owner.is_some_and(|a| fingerprint(&keccak256(a)) == *fp);
             contradicted += u64::from(!same);
