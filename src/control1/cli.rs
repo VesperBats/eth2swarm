@@ -80,10 +80,11 @@ pub enum Command {
         /// states how many they are.
         #[arg(long, default_value_t = 0)]
         accept_unresolved: u64,
-        /// Read the logs (and with --walk-accounts the accounts) from the start again: after a
-        /// run with too high a --logs-from, or against a node without the old logs.
-        #[arg(long)]
-        again: bool,
+        /// Which pass over the logs (and with --walk-accounts the accounts) this is: a number
+        /// higher than the last starts from the beginning again, after a run with too high a
+        /// --logs-from or against a node without the old logs. The same number goes on.
+        #[arg(long, default_value_t = 1)]
+        pass: u32,
         /// Stop after this many hours (at most 8), with an error status: the same command goes on.
         #[arg(long, default_value_t = 7.5)]
         hours: f64,
@@ -250,10 +251,11 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             addresses,
             walk_accounts,
             accept_unresolved,
-            again,
+            pass,
             hours,
             cache_mib,
         } => {
+            let until = Instant::now() + step(hours)?;
             std::fs::create_dir_all(&state)?;
             let _lock = DirLock::acquire(&state, LOCK, "control command")?;
             let addresses = match addresses {
@@ -272,8 +274,8 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 logs_range,
                 addresses,
                 walk: walk_accounts,
-                again,
-                until: Instant::now() + step(hours)?,
+                pass,
+                until,
             };
             served(&rpc, chain_id).await?;
             let cache = cache_mib << 20;
@@ -298,6 +300,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             rpc_concurrency,
             concurrency,
         } => {
+            let hours = step(hours)?;
             let _lock = DirLock::acquire(&state, LOCK, "control command")?;
             let mut s = open_state(&state)?;
             ensure!(
@@ -319,7 +322,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 rebase_units,
                 concurrency: rpc_concurrency,
                 to_unit,
-                hours: step(hours)?,
+                hours,
             };
             let chain = Rpc(rpc);
             let mut signals = crate::stop::StopSignals::new()?;

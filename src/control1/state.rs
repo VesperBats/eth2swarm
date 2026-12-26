@@ -84,8 +84,8 @@ pub struct Meta {
     pub block: u64,
     pub hash: B256,
     pub seed: Seed,
-    /// A second look at the logs (`--again`) has begun and is not through: a repeat goes on.
-    pub again: bool,
+    /// Which pass over the logs this is (`--pass`).
+    pub pass: u32,
     pub plan: Option<Plan>,
     /// Units of the last head published.
     pub published: Option<u32>,
@@ -361,7 +361,7 @@ impl State {
             block,
             hash,
             seed: Seed::Scan(B256::ZERO),
-            again: false,
+            pass: 1,
             plan: None,
             published: None,
             target: None,

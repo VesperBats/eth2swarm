@@ -284,8 +284,8 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
         state.save(|m| m.plan = first)?;
     }
     // Before anything else: the block may have moved on without its head put.
-    publish(state, sink, chain_id).await?;
     let mut behind = Instant::now();
+    publish(state, sink, chain_id).await?;
     loop {
         let next = (state.meta().block + 1) / UNIT_BLOCKS + 1;
         if let Some(to) = o.to_unit
@@ -312,9 +312,6 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
             finalized + 1 < (next + 1) * UNIT_BLOCKS || o.to_unit == Some(u32::try_from(next)?);
         let plan = plan(state, &end, caught_up, o)?;
         state.advance((end.number, end.hash), &known, &read, plan)?;
-        if caught_up {
-            behind = Instant::now();
-        }
         if state.meta().plan.is_none() && next.is_multiple_of(64) {
             info!(
                 "control1: catching up, {next} units of {}",
@@ -322,6 +319,10 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
             );
         }
         publish(state, sink, chain_id).await?;
+        if caught_up {
+            behind = Instant::now();
+            continue;
+        }
         ensure!(
             behind.elapsed() < o.hours,
             "stopped after {:.1} h of catching up, at block {}, not done: run it again to go on",

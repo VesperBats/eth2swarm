@@ -524,7 +524,7 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
         logs_range: 1000,
         addresses,
         walk,
-        again: false,
+        pass: 1,
         until: std::time::Instant::now() + std::time::Duration::from_secs(600),
     };
     let run = async |answers: &[serde_json::Value], o: Options| {
@@ -547,16 +547,31 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     // Safes 2, 3 and 5 (broken: no controllers) are left; two would be missing.
     let r = run(&[block.clone(), json!([])], options(1, vec![], false)).await;
     assert!(r.is_err(), "a node without the logs");
-    // The place is past them: only --again reads them.
-    let mut again = options(1, vec![], false);
-    again.again = true;
-    // Out of time: the same command goes on, and does not begin once more.
-    again.until = std::time::Instant::now();
-    let r = run(std::slice::from_ref(&block), again).await;
+    // The place is past them: only another pass reads them. Out of time, it is begun.
+    let pass = |n| Options {
+        pass: n,
+        ..options(1, vec![], false)
+    };
+    let mut late = pass(2);
+    late.until = std::time::Instant::now();
+    let r = run(std::slice::from_ref(&block), late).await;
     assert!(r.unwrap().is_none());
-    let mut again = options(1, vec![], false);
-    again.again = true;
-    let r = run(&[block.clone(), logs], again).await;
+    let place = |logs_from| Seed::Resolve {
+        logs_from,
+        walk: None,
+    };
+    let mut s = super::state::State::open(&d).unwrap().unwrap();
+    assert_eq!(s.meta().seed, place(0));
+    // The same pass goes on from its place, however often it is given: here it is at the
+    // end, and no logs are asked for.
+    s.save(|m| m.seed = place(SEEDED_AT + 1)).unwrap();
+    drop(s);
+    for _ in 0..2 {
+        let r = run(std::slice::from_ref(&block), pass(2)).await;
+        let e = format!("{:#}", r.err().unwrap());
+        assert!(e.contains("with --pass 3"), "{e}");
+    }
+    let r = run(&[block.clone(), logs], pass(3)).await;
     let e = format!("{:#}", r.err().unwrap());
     assert!(
         e.contains("3 contracts have no address yet, 2 of them"),
@@ -586,7 +601,7 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     state.check().unwrap();
     drop(state);
     let mut late = options(0, vec![], false);
-    late.again = true;
+    late.pass = 4;
     assert!(
         run(&[], late).await.is_err(),
         "a finished seed is not reopened"

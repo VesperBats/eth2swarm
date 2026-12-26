@@ -35,8 +35,9 @@ pub struct Options {
     pub addresses: Vec<Address>,
     /// Walk all accounts for what the logs leave open.
     pub walk: bool,
-    /// Read the logs, and walk, from the start again.
-    pub again: bool,
+    /// A pass later than the state's reads the logs, and walks, from the start again; the same
+    /// one goes on.
+    pub pass: u32,
     /// When to stop, between two saves.
     pub until: Instant,
 }
@@ -289,8 +290,8 @@ pub async fn run(
         state.meta().chain_id
     );
     ensure!(
-        !(o.again && matches!(state.meta().seed, Seed::Done { .. })),
-        "the seed is done: --again cannot reopen it; begin another state"
+        o.pass <= state.meta().pass || !matches!(state.meta().seed, Seed::Done { .. }),
+        "the seed is done: --pass cannot reopen it; begin another state"
     );
     if matches!(state.meta().seed, Seed::Resolve { .. }) {
         // The node must know the block, by the hash the database has: the addresses come
@@ -303,14 +304,14 @@ pub async fn run(
             b.hash,
             state.meta().hash
         );
-        if o.again && !state.meta().again {
+        if o.pass > state.meta().pass {
             state.save(|m| {
                 let walk = match &m.seed {
                     Seed::Resolve { walk, .. } if !o.walk => *walk,
                     _ => None,
                 };
                 m.seed = Seed::Resolve { logs_from: 0, walk };
-                m.again = true;
+                m.pass = o.pass;
             })?;
         }
         let seed = state.meta().seed.clone();
@@ -322,15 +323,16 @@ pub async fn run(
         if state.some_open()? && Instant::now() >= o.until {
             return Ok(None);
         }
-        state.save(|m| m.again = false)?;
         let (unresolved, left_out) = state.unresolved()?;
         ensure!(
             left_out <= o.accept,
             "{unresolved} contracts have no address yet, {left_out} of them with controllers, \
              which a base would leave out (their account keys: {:?}, …). Give their addresses \
-             with --addresses, read the logs from another block or node with --again, look at every account with --walk-accounts, or accept the gap \
-             with --accept-unresolved {left_out}; the base states it",
-            state.some_unresolved(5)?
+             with --addresses, read the logs from another block or node with --pass {}, look at \
+             every account with --walk-accounts, or accept the gap with --accept-unresolved \
+             {left_out}; the base states it",
+            state.some_unresolved(5)?,
+            state.meta().pass + 1
         );
         state.save(|m| m.seed = Seed::Done { accepted: left_out })?;
     }
