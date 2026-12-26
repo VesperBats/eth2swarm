@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::tx1::head_json;
 use crate::{finish, fixed, input, json_out};
 
-fn entries_json(e: &[Entry]) -> Value {
+pub(crate) fn entries_json(e: &[Entry]) -> Value {
     Value::Array(
         e.iter()
             .map(|e| json!({ "block": e.block, "slot": e.slot, "roles": e.roles }))
@@ -22,7 +22,7 @@ fn entries_json(e: &[Entry]) -> Value {
     )
 }
 
-fn records_json(records: &[AddressRecord]) -> Value {
+pub(crate) fn records_json(records: &[AddressRecord]) -> Value {
     Value::Array(
         records
             .iter()
@@ -38,7 +38,7 @@ fn records_json(records: &[AddressRecord]) -> Value {
 
 /// # Safety
 /// As [`crate::input`].
-unsafe fn address(ptr: *const u8) -> anyhow::Result<Address> {
+pub(crate) unsafe fn address(ptr: *const u8) -> anyhow::Result<Address> {
     // SAFETY: the caller's input.
     Ok(Address::from(unsafe { fixed::<20>(ptr) }?))
 }

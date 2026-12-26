@@ -62,8 +62,8 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
   page by page above it.
 - **In the importer:** `--follow` with a frame index (a traced index is extended in steps instead).
 - **Proofs of completeness:** a design sketch is proposed in PR #41 (open).
-- **The tip index** (blocks not final yet, named by block hash): its publisher is built, its
-  reader is not, *Tip index (unfinalized blocks)* below.
+- **The tip index** (blocks not final yet, named by block hash): its publisher and the
+  browser's reader are built, *Tip index (unfinalized blocks)* below.
 
 **Readers outside this repository:**
 - **Myotis** (VesperBats/myotis#908, merged 2026-11-21): the address history in its Rust
@@ -886,7 +886,8 @@ Oldest first is the same in the opposite order.
 
 ## Tip index (unfinalized blocks)
 
-Status: **the publisher is built** (`ethswarm head --addr-tip`); no reader yet. The owner
+Status: **the publisher is built** (`ethswarm head --addr-tip`) and so is
+the browser's reader (`crates/wasm/js/addr1-tip.mjs`); the address page does not use it yet. The owner
 chose this reduced form on 2026-12-25: two levels, on the head publisher's batch. It replaces
 an earlier sketch with seven levels, a batch of its own and a descriptor per slice, whose
 postage was estimated at 130 to 265 xBZZ a month.

@@ -114,9 +114,10 @@ impl Anchor {
     }
 
     /// The anchor `payload` holds, read as the one of the block with hash `hash`. Its `block`
-    /// is what the publisher states: a caller compares it with the number it expects, where it
-    /// knows one (a light-client header need not name it).
-    pub fn decode(payload: &[u8], roles: u8, hash: &B256) -> Result<Self> {
+    /// is what the publisher states, and must be `expected` where the caller knows the number: a
+    /// light-client header need not name it, but an anchor another one's `below` leads to is of
+    /// the block before that one's [`Self::first_block`].
+    pub fn decode(payload: &[u8], roles: u8, hash: &B256, expected: Option<u64>) -> Result<Self> {
         let mut r = Reader::new(payload, KIND_ANCHOR)?;
         let got = r.u8()?;
         ensure!(
@@ -150,6 +151,11 @@ impl Anchor {
             a.hash() == *hash,
             "the tip anchor of block {hash} is another block's, {}",
             a.hash()
+        );
+        ensure!(
+            expected.is_none_or(|n| n == block),
+            "the tip anchor of block {hash} is of block {block}, not {}",
+            expected.unwrap_or_default()
         );
         Ok(a)
     }
@@ -208,13 +214,18 @@ impl Anchor {
     /// `last_hash` (the last of a unit), newest first, and the hash of the block whose anchor
     /// goes on below, if this one does not reach that far down. An error when this anchor's
     /// chain does not hold that block: the two indexes disagree. None when the finalized
-    /// index reaches as far.
+    /// index reaches as far; one that reaches past this block is not compared.
     pub fn above(&self, last: u64, last_hash: &B256) -> Result<(Vec<Piece>, Option<B256>)> {
         ensure!(
             (last + 1).is_multiple_of(GROUP_BLOCKS),
             "a finalized index that ends at block {last}, inside a group"
         );
         if last >= self.block {
+            ensure!(
+                last > self.block || self.hash() == *last_hash,
+                "block {last} is {} at the head, and {last_hash} in the finalized index",
+                self.hash()
+            );
             return Ok((Vec::new(), None));
         }
         let mut pieces = self.pieces();
@@ -359,17 +370,24 @@ pub fn bucket_records(payload: &[u8], roles: u8, piece: &Piece, a: &Address) -> 
     })
 }
 
-/// `a`'s records in the pages file of a paged bucket of `piece`, read whole (`count` records,
-/// from the bucket): exactly the file the publisher writes for its records.
+/// `a`'s records in the pages file of a paged bucket of `piece`, read whole (`count` records
+/// on `page_count` pages, from the bucket): exactly the file the publisher writes for its records.
 pub fn paged_records(
     piece: &Piece,
     file: &[u8],
     count: u32,
+    page_count: u32,
     a: &Address,
 ) -> Result<Vec<AddressRecord>> {
     let base = first_of(piece.level, piece.last)?;
+    let file_pages = pages(file)?;
+    ensure!(
+        file_pages.len() == page_count as usize,
+        "the pages file of a tip bucket has {} pages, its record says {page_count}",
+        file_pages.len()
+    );
     let mut records = Vec::new();
-    for page in pages(file)? {
+    for page in file_pages {
         records.extend(decode_bucket_page(page, base, piece.last)?);
     }
     check_fp_order(&records)?;
@@ -444,7 +462,10 @@ mod tests {
             let a = anchor(block);
             let enc = a.encode().unwrap();
             assert!(enc.len() <= PAGE_SIZE, "{}", enc.len());
-            assert_eq!(Anchor::decode(&enc, TIP_ROLES, &hash(block)).unwrap(), a);
+            assert_eq!(
+                Anchor::decode(&enc, TIP_ROLES, &hash(block), None).unwrap(),
+                a
+            );
             let mut next = block;
             for p in a.pieces() {
                 assert_eq!((p.last, p.hash), (next, hash(next)));
@@ -459,10 +480,14 @@ mod tests {
     fn an_anchor_of_another_block_role_set_or_shape_is_refused() {
         let a = anchor(1000);
         let enc = a.encode().unwrap();
-        assert!(Anchor::decode(&enc, TIP_ROLES, &hash(999)).is_err());
-        assert!(Anchor::decode(&enc, 0xdf, &hash(1000)).is_err());
-        assert!(Anchor::decode(&enc[..enc.len() - 1], TIP_ROLES, &hash(1000)).is_err());
-        assert!(Anchor::decode(&[&enc[..], &[0]].concat(), TIP_ROLES, &hash(1000)).is_err());
+        assert!(Anchor::decode(&enc, TIP_ROLES, &hash(999), None).is_err());
+        // One that is validly encoded and named, of another block than the reader goes on at.
+        assert!(Anchor::decode(&enc, TIP_ROLES, &hash(1000), Some(1000)).is_ok());
+        let e = Anchor::decode(&enc, TIP_ROLES, &hash(1000), Some(1008)).unwrap_err();
+        assert!(e.to_string().ends_with("is of block 1000, not 1008"), "{e}");
+        assert!(Anchor::decode(&enc, 0xdf, &hash(1000), None).is_err());
+        assert!(Anchor::decode(&enc[..enc.len() - 1], TIP_ROLES, &hash(1000), None).is_err());
+        assert!(Anchor::decode(&[&enc[..], &[0]].concat(), TIP_ROLES, &hash(1000), None).is_err());
         let mut short = a.clone();
         short.groups.remove(0);
         assert!(short.encode().is_err());
@@ -491,6 +516,9 @@ mod tests {
         assert_eq!(a.above(447, &hash(447)).unwrap().1, Some(hash(487)));
         // The finalized index is as far, or further.
         assert_eq!(a.above(1007, &hash(1007)).unwrap(), (vec![], None));
+        let a = anchor(1007);
+        assert_eq!(a.above(1007, &hash(1007)).unwrap(), (vec![], None));
+        assert!(a.above(1007, &hash(1)).is_err());
     }
 
     #[test]
@@ -570,9 +598,11 @@ mod tests {
         let file = bucket_pages_file(&records, 1000);
         assert!(file.len() > PAGE_SIZE);
         let a = Address::left_padding_from(&7u64.to_be_bytes());
-        let got = paged_records(&piece, &file, 600, &a).unwrap();
+        let n = (file.len().div_ceil(PAGE_SIZE)) as u32;
+        let got = paged_records(&piece, &file, 600, n, &a).unwrap();
         assert_eq!(got[0].entries, Entries::Inline(vec![entries[7]]));
-        assert!(paged_records(&piece, &file, 599, &a).is_err());
+        assert!(paged_records(&piece, &file, 599, n, &a).is_err());
+        assert!(paged_records(&piece, &file, 600, n + 1, &a).is_err());
     }
 
     #[test]
