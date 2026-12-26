@@ -192,9 +192,10 @@ every contract's slots at one block:
    leaves out. The follower learns such an address when a block changes the contract; the pairs
    it had are then in the next base.
 
-Each step keeps its place: a stopped run goes on, and one stops by itself after `--hours` (7.5).
-The place in the logs only moves forward; `--again` reads them from the start, after a run with
-a wrong `--logs-from` or against a node without the old logs.
+Each step keeps its place: a stopped run goes on, and one stops by itself after `--hours`
+(7.5), with an error status, so that whatever starts it starts it again. The place in the logs
+only moves forward; `--again` reads them from the start, after a run with a wrong `--logs-from`
+or against a node without the old logs.
 
 **The database must be a copy, never the one a running follower uses.** Opening it takes its
 lock and can write to it. It is read once, for the scan, and not needed afterwards.
@@ -209,10 +210,10 @@ contract it does not know; for one it knows, a write to slot 0 or to a slot of t
 list, or its deletion. A Safe's ordinary transaction changes only its nonce and costs no
 read.
 
-It first catches up from the seed's block without publishing. The first base is of the
-last finalized unit then. From there on each unit is published as one slice (or a base) and a
-head. The pairs that began since the slice's first unit are all in the state, so a slice is
-written in one go, never merged from smaller ones.
+It first catches up from the seed's block without publishing, in runs of at most `--hours`. The
+first base is of the last finalized unit then. From there on each unit is published as one
+slice (or a base) and a head. The pairs that began since the slice's first unit are all in the
+state, so a slice is written in one go, never merged from smaller ones.
 
 The state and the decision of what to publish are saved in one transaction, the records put
 after it: files and buckets, the descriptor, then the head, and with the first head the

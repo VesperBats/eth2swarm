@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use alloy::primitives::{Address, B256};
 use alloy::providers::DynProvider;
 use alloy::signers::local::PrivateKeySigner;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use super::build::Output;
 use super::chain::{Chain, Rpc};
@@ -84,7 +84,7 @@ pub enum Command {
         /// run with too high a --logs-from, or against a node without the old logs.
         #[arg(long)]
         again: bool,
-        /// Stop after this many hours (at most 8); the next run goes on.
+        /// Stop after this many hours (at most 8), with an error status: the same command goes on.
         #[arg(long, default_value_t = 7.5)]
         hours: f64,
         /// The storage database's cache, in MiB.
@@ -127,6 +127,10 @@ pub enum Command {
         /// Stop once this many units of the chain are published, instead of following.
         #[arg(long)]
         to_unit: Option<u32>,
+        /// Stop after this many hours of catching up (at most 8), with an error status: the same
+        /// command goes on. Following at the chain's end has no limit.
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
         /// Blocks read from --rpc at a time.
         #[arg(long, default_value_t = 4)]
         rpc_concurrency: usize,
@@ -250,7 +254,6 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             hours,
             cache_mib,
         } => {
-            ensure!(hours > 0.0 && hours <= 8.0, "--hours {hours}: at most 8");
             std::fs::create_dir_all(&state)?;
             let _lock = DirLock::acquire(&state, LOCK, "control command")?;
             let addresses = match addresses {
@@ -270,13 +273,12 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 addresses,
                 walk: walk_accounts,
                 again,
-                until: Instant::now() + Duration::try_from_secs_f64(hours * 3600.0)?,
+                until: Instant::now() + step(hours)?,
             };
             served(&rpc, chain_id).await?;
             let cache = cache_mib << 20;
             let Some(s) = seed::run(&storage_copy, cache, &state, chain_id, rpc, &o).await? else {
-                println!("Stopped after {hours} h, not done yet; run it again to go on");
-                return Ok(());
+                bail!("stopped after {hours} h, not done yet: run it again to go on");
             };
             println!("Seeded at block {} ({})", s.meta().block, s.meta().hash);
             print_counts(&s)
@@ -292,6 +294,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             max_fill,
             rebase_units,
             to_unit,
+            hours,
             rpc_concurrency,
             concurrency,
         } => {
@@ -316,6 +319,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 rebase_units,
                 concurrency: rpc_concurrency,
                 to_unit,
+                hours: step(hours)?,
             };
             let chain = Rpc(rpc);
             let mut signals = crate::stop::StopSignals::new()?;
@@ -431,6 +435,12 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// `--hours` as every job here takes it (`.claude/agent/long-jobs.md`).
+fn step(hours: f64) -> Result<Duration> {
+    ensure!(hours > 0.0 && hours <= 8.0, "--hours {hours}: at most 8");
+    Ok(Duration::from_secs_f64(hours * 3600.0))
 }
 
 async fn served(rpc: &DynProvider, chain_id: u64) -> Result<()> {

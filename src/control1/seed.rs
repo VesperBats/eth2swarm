@@ -288,6 +288,10 @@ pub async fn run(
         "the state is of chain {}, not {chain_id}",
         state.meta().chain_id
     );
+    ensure!(
+        !(o.again && matches!(state.meta().seed, Seed::Done { .. })),
+        "the seed is done: --again cannot reopen it; begin another state"
+    );
     if matches!(state.meta().seed, Seed::Resolve { .. }) {
         // The node must know the block, by the hash the database has: the addresses come
         // from it, and a node of another chain would name none.
@@ -299,12 +303,14 @@ pub async fn run(
             b.hash,
             state.meta().hash
         );
-        if o.again {
+        if o.again && !state.meta().again {
             state.save(|m| {
-                m.seed = Seed::Resolve {
-                    logs_from: 0,
-                    walk: None,
-                }
+                let walk = match &m.seed {
+                    Seed::Resolve { walk, .. } if !o.walk => *walk,
+                    _ => None,
+                };
+                m.seed = Seed::Resolve { logs_from: 0, walk };
+                m.again = true;
             })?;
         }
         let seed = state.meta().seed.clone();
@@ -316,6 +322,7 @@ pub async fn run(
         if state.some_open()? && Instant::now() >= o.until {
             return Ok(None);
         }
+        state.save(|m| m.again = false)?;
         let (unresolved, left_out) = state.unresolved()?;
         ensure!(
             left_out <= o.accept,

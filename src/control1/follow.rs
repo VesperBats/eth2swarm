@@ -8,7 +8,7 @@
 //! put.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alloy::primitives::{Address, B256};
 use anyhow::{Context, Result, ensure};
@@ -40,6 +40,8 @@ pub struct Options {
     pub concurrency: usize,
     /// Stop after this many units of the chain; `None`: follow.
     pub to_unit: Option<u32>,
+    /// The longest it catches up in one run.
+    pub hours: Duration,
 }
 
 /// The contracts the changes concern, read again at block `at`; and the addresses met.
@@ -202,6 +204,8 @@ async fn publish(state: &mut State, sink: &Sink, chain_id: u64) -> Result<()> {
     } else {
         new_slice((units - plan.base) as u64)
     };
+    // The head goes to the permanent batch whatever the part goes to: a full one stops here.
+    sink.stamp(None).await?;
     // The batch is chosen, and recorded, before anything is stamped with it.
     let life = (part != BASE)
         .then(|| life_units(part, (units - plan.base) as u64))
@@ -281,6 +285,7 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
     }
     // Before anything else: the block may have moved on without its head put.
     publish(state, sink, chain_id).await?;
+    let mut behind = Instant::now();
     loop {
         let next = (state.meta().block + 1) / UNIT_BLOCKS + 1;
         if let Some(to) = o.to_unit
@@ -297,6 +302,8 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
         let finalized = chain.finalized().await?;
         if finalized + 1 < next * UNIT_BLOCKS {
             tokio::time::sleep(POLL).await;
+            // Waiting for the chain is not catching up, however long it takes.
+            behind = Instant::now();
             continue;
         }
         let (end, changes) = unit_changes(chain, state, o.concurrency).await?;
@@ -305,6 +312,9 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
             finalized + 1 < (next + 1) * UNIT_BLOCKS || o.to_unit == Some(u32::try_from(next)?);
         let plan = plan(state, &end, caught_up, o)?;
         state.advance((end.number, end.hash), &known, &read, plan)?;
+        if caught_up {
+            behind = Instant::now();
+        }
         if state.meta().plan.is_none() && next.is_multiple_of(64) {
             info!(
                 "control1: catching up, {next} units of {}",
@@ -312,6 +322,12 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
             );
         }
         publish(state, sink, chain_id).await?;
+        ensure!(
+            behind.elapsed() < o.hours,
+            "stopped after {:.1} h of catching up, at block {}, not done: run it again to go on",
+            o.hours.as_secs_f64() / 3600.0,
+            state.meta().block
+        );
     }
 }
 

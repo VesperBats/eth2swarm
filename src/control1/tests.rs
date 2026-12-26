@@ -550,6 +550,12 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     // The place is past them: only --again reads them.
     let mut again = options(1, vec![], false);
     again.again = true;
+    // Out of time: the same command goes on, and does not begin once more.
+    again.until = std::time::Instant::now();
+    let r = run(std::slice::from_ref(&block), again).await;
+    assert!(r.unwrap().is_none());
+    let mut again = options(1, vec![], false);
+    again.again = true;
     let r = run(&[block.clone(), logs], again).await;
     let e = format!("{:#}", r.err().unwrap());
     assert!(
@@ -578,6 +584,13 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     let direct = chain.seed(&dir("seed-direct"), SEEDED_AT).await;
     assert_eq!(state.rows(&all, 1).unwrap(), direct.rows(&all, 1).unwrap());
     state.check().unwrap();
+    drop(state);
+    let mut late = options(0, vec![], false);
+    late.again = true;
+    assert!(
+        run(&[], late).await.is_err(),
+        "a finished seed is not reopened"
+    );
 }
 
 /// A trial that published nothing binds neither key nor target; and `--to-unit` at the unit
@@ -616,4 +629,21 @@ async fn a_state_is_bound_to_a_target_by_what_it_published() {
         .await
         .unwrap_err();
     assert!(format!("{e:#}").contains("is published by"), "{e:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catching_up_comes_in_steps() {
+    let chain = story();
+    let mut state = chain.seed(&dir("hours"), SEEDED_AT).await;
+    let out = dir("hours-out");
+    let s = sink(&state, &out);
+    let mut o = options(5, 5);
+    o.hours = std::time::Duration::ZERO;
+    // One unit a run, until the one it is asked for.
+    let e = run(&chain, &mut state, &s, &o).await.unwrap_err();
+    assert!(format!("{e:#}").contains("run it again"), "{e:#}");
+    assert_eq!(state.meta().units(), Some(3));
+    o.hours = std::time::Duration::from_secs(600);
+    run(&chain, &mut state, &s, &o).await.unwrap();
+    assert_eq!(state.meta().published, Some(5));
 }

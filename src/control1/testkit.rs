@@ -250,6 +250,7 @@ pub fn options(to: u32, rebase: u32) -> Options {
         rebase_units: rebase,
         concurrency: 4,
         to_unit: Some(to),
+        hours: std::time::Duration::from_secs(3600),
     }
 }
 
