@@ -61,9 +61,10 @@ impl Dataset {
             // addr1's head record, and tx1's slice and bucket.
             Dataset::Tx1 => &[6, 9, 10],
             Dataset::Addr1 => &[4, 5, 6],
-            // The base, its storage and code, and the versions of accounts and of storage.
+            // The base, its storage and code, the versions of accounts and of storage, and
+            // the small codes in the slices with their versions.
             Dataset::State1 => &[
-                21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47,
+                21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49,
             ],
             // lc1's optimistic records, blocks1's tip records, plain and packed.
             Dataset::Head => &[18, 27, 29],
@@ -438,6 +439,29 @@ mod tests {
         );
         assert_eq!(format_day(s.paid_until.unwrap()), "2027-02-04");
         assert_eq!(s.batches.len(), 2);
+    }
+
+    /// Every `pub const KIND_…` of `src/state1`, read from the source: a new one that is not
+    /// added to `known_kinds` would make a reader skip an entry it can read.
+    #[test]
+    fn knows_every_kind_of_state1() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/state1");
+        let mut kinds: Vec<u64> = vec![];
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(path).unwrap();
+            for line in source.lines() {
+                if let Some(l) = line.trim().strip_prefix("pub const KIND_") {
+                    let value = l.split_once("u8 = ").unwrap().1;
+                    kinds.push(value.trim_end_matches(';').parse().unwrap());
+                }
+            }
+        }
+        kinds.sort();
+        assert_eq!(kinds, Dataset::State1.known_kinds());
     }
 
     #[test]
