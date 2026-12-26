@@ -387,7 +387,11 @@ pub async fn run(
             })?;
         }
         let seed = state.meta().seed.clone();
-        info!("control1 seed: pass {}, at {seed:?}", state.meta().pass);
+        info!(
+            "control1 seed: pass {}, with the logs from block {} on, at {seed:?}",
+            state.meta().pass,
+            state.meta().logs_since.unwrap_or(0)
+        );
         state.resolve(&o.addresses, &Transfers::new(), seed)?;
         resolve_logs(&rpc, &mut state, o).await?;
         if let Seed::Resolve { logs_from, .. } = state.meta().seed

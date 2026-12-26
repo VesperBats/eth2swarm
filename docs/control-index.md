@@ -300,6 +300,14 @@ record of state1 is missing or wrong, or `owner()` asked for too much, ran out o
 no address after calling other contracts, whose failure may be the EVM module's own). The last
 one must not be shown as the second.
 
+What `owner()` answers is proved as far as the EVM module knows the rules of the block's fork.
+A call that fails further in, because the module does not know an opcode or a precompile, looks
+to its caller like any failed call. If the contract then gives no address, the reader calls the
+entry unproven, also where the inner contract simply has no `owner()`. If the contract catches
+the failure and answers with zero or another address, or fails so in a call to itself, the
+reader cannot tell. To close that gap the module would have to report such failures. After a
+fork, an app must ship a module that knows it.
+
 The proof is best made at the newest block with state, not at the head's: that also catches
 an owner removed since. An owner added since is in the next head, about 15 minutes after its
 block and once that is final.
