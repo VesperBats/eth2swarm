@@ -383,14 +383,25 @@ pub async fn run(
             return Ok(None);
         }
         let (unresolved, left_out) = state.unresolved()?;
+        let walked = matches!(
+            state.meta().seed,
+            Seed::Resolve {
+                walk: Some(None),
+                ..
+            }
+        );
         ensure!(
             left_out <= o.accept,
             "{unresolved} contracts have no address yet, {left_out} of them with controllers, \
              which a base would leave out (their account keys: {:?}, …). Give their addresses \
-             with --addresses, read the logs from another block or node with --pass {} (an \
-             account walk begins again too then), look at every account with --walk-accounts, or \
-             accept the gap with --accept-unresolved {left_out}; the base states it",
+             with --addresses, {}read the logs and the accounts anew with --pass {}, or accept \
+             the gap with --accept-unresolved {left_out}; the base states it",
             state.some_unresolved(5)?,
+            if walked {
+                ""
+            } else {
+                "look at every account with --walk-accounts, "
+            },
             state.meta().pass + 1
         );
         state.save(|m| m.seed = Seed::Done { accepted: left_out })?;

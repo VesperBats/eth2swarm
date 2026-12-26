@@ -131,8 +131,8 @@ pub enum Command {
         #[arg(long)]
         to_unit: Option<u32>,
         /// Stop after this many hours of catching up (at most 8), with an error status: the same
-        /// command goes on. The first base's upload (about 30,000 chunks) and following at the
-        /// chain's end are not counted.
+        /// command goes on. Not counted are the first base's upload (about 30,000 chunks), what
+        /// a stopped run left to upload, and following at the chain's end.
         #[arg(long, default_value_t = 7.5)]
         hours: f64,
         /// Blocks read from --rpc at a time.

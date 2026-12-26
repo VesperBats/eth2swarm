@@ -600,13 +600,20 @@ impl State {
         Ok(!self.db.begin_read()?.open_table(FOUND)?.is_empty()?)
     }
 
-    /// The first `n` account keys without an address, for a message.
+    /// The first `n` account keys of contracts with controllers and without an address, for a
+    /// message.
     pub fn some_unresolved(&self, n: usize) -> Result<Vec<B256>> {
         let r = self.db.begin_read()?;
         r.open_table(FOUND)?
             .iter()?
+            .filter_map(|row| {
+                let key = |(k, v): (redb::AccessGuard<&[u8; 33]>, redb::AccessGuard<&[u8]>)| {
+                    let whole = Row::decode(v.value())?.standing == Standing::Whole;
+                    Ok(whole.then(|| B256::from_slice(&k.value()[..32])))
+                };
+                row.map_err(Into::into).and_then(key).transpose()
+            })
             .take(n)
-            .map(|row| Ok(B256::from_slice(&row?.0.value()[..32])))
             .collect()
     }
 
