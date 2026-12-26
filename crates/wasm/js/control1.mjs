@@ -1,6 +1,6 @@
 // control1 in the browser (docs/wasm-readers.md, *control1*): which contracts an address
-// controls (so far: the Safes it is an owner of), as the index claims it, and each claim proved
-// with state1. The module checks and decodes every record (`ethswarm_verify::control1`); this
+// controls (the Safes it is an owner of, the proxies it is the admin of, the contracts whose
+// `owner()` it is), as the index claims it, and each claim proved with state1. The module checks and decodes every record (`ethswarm_verify::control1`); this
 // file reads what a lookup needs and chooses the order.
 
 import { VerifyError, bytes, hex } from './e2s.mjs';
@@ -11,12 +11,23 @@ import { NoStorage } from './state1.mjs';
 export { Missing };
 
 /** The kinds of control this file can check, as `ethswarm_verify::control1` has them. */
-export const KINDS = Object.freeze({ SAFE_OWNER: 1 });
+export const KINDS = Object.freeze({ SAFE_OWNER: 1, PROXY_ADMIN: 2, OWNER: 3 });
 
 const BASE_LEVEL = 255;
 const KIND = { origin: 0, head: 1, slice: 2, bucket: 3 };
 /** Entries in a full page of a spill file (`PAGE_ENTRIES`). */
 const PAGE_ENTRIES = 194;
+/**
+ * The most accounts, slots and codes one `owner()` may read: anyone can have a contract listed
+ * for anyone, and its code decides what a check of it costs.
+ */
+export const READ_BUDGET = 32;
+/**
+ * Whether `e` says that a claim could not be proved, not that something else is wrong. evm.mjs
+ * is not imported for its `EvmError`: a build may leave it out.
+ */
+const unproven = (e) =>
+  [Missing, VerifyError, NoStorage].some((k) => e instanceof k) || ['EvmError', 'OverBudget'].includes(e?.name);
 
 /** `head(n)` is `SlicedIndex`'s; its `firstUnit` is the base's, its `slices` end with the base. */
 export class Control1 extends SlicedIndex {
@@ -102,51 +113,116 @@ export class Control1 extends SlicedIndex {
 
   /**
    * One entry of `controller` proved with state1 at the block of `header`, a header the caller
-   * verified: `state1.storage()` at the base's block, `storageAt()` at any other. One of
+   * verified: the reads at the base's block, or at a version's for any other. An `OWNER` entry
+   * needs `evm`, a loaded `Evm` (evm.mjs), to run the contract's `owner()` over proved state,
+   * from the zero address; `check()` without it is a `TypeError`. One of
    *
-   * - `{ result: 'owner', block, blockHash, threshold, owners, singleton, version, l2,
-   *   codeHash }`: it is on the owner list of a Safe on a listed singleton (`threshold` and
-   *   `owners`, how many there are, `bigint`). The storage says so; `codeHash` is the
-   *   contract's, for a caller that also wants to know the code which reads that storage;
-   * - `{ result: 'notOwner', reason, block, blockHash }`: proved not to be. `reason`
-   *   `'notOnList'` (with `singleton`, `version`, `l2`), `'notListed'` (no Safe on a listed
-   *   singleton) or `'noAccount'`;
-   * - `{ result: 'unproven', error }`: a record is missing or wrong, or the version has no
-   *   storage. This says nothing about the owner; read again, or from another source.
+   * - `{ result: 'controls', block, blockHash, codeHash, … }`. For a Safe with `threshold`,
+   *   `owners` (how many, `bigint`), `singleton`, `version`, `l2`: it is on the owner list of a
+   *   Safe on a listed singleton. For a proxy: it is in the admin slot of EIP-1967. The storage
+   *   says so in both; `codeHash` is the contract's, for a caller that also wants to know the
+   *   code which reads that storage. For an owner: the contract's own `owner()` answers it;
+   * - `{ result: 'refuted', reason, block, blockHash }`: proved not to be. `reason` for a Safe
+   *   `'notOnList'` (with `singleton`, `version`, `l2`) or `'notListed'` (no Safe on a listed
+   *   singleton), for a proxy `'noAdmin'` or `'otherAdmin'` (with `admin`), for an owner
+   *   `'otherOwner'` (with `owner`), `'noOwner'` (it answers zero) or `'noAnswer'` (it reverts,
+   *   or returns no address), for any `'noAccount'`;
+   * - `{ result: 'unproven', error }`: a record is missing or wrong, the version has no
+   *   storage, or `owner()` could not be run or reads more than `READ_BUDGET`. This says
+   *   nothing about the claim; read again, or from another source.
    */
-  async check(controller, { contract, kind }, state1, header) {
-    if (kind !== KINDS.SAFE_OWNER) throw new TypeError(`check(): kind ${kind} is not one this file checks`);
+  async check(controller, { contract, kind }, state1, header, { evm } = {}) {
     const a = bytes(controller, 20);
-    const raw = this.e2s._call([a], (p) => this.e2s.x.control1_safe_slots(p));
-    const slots = [0, 1, 2, 3].map((i) => hex(raw.slice(32 * i, 32 * i + 32)));
-    let read;
+    const checks = {
+      [KINDS.SAFE_OWNER]: (read) => this.#safe(a, contract, read),
+      [KINDS.PROXY_ADMIN]: (read) => this.#admin(a, contract, read),
+      [KINDS.OWNER]: (read) => this.#owner(a, contract, read, header, evm),
+    };
+    if (!Object.hasOwn(checks, kind)) throw new TypeError(`check(): kind ${kind} is not one this file checks`);
+    if (kind === KINDS.OWNER && !evm) throw new TypeError('check(): an owner is proved by running owner(): give evm');
     try {
       const { block } = await state1.base();
-      read = header?.number === block
-        ? await state1.storage(contract, slots, header)
-        : await state1.storageAt(contract, slots, header);
+      const at = header?.number === block ? '' : 'At';
+      const got = {};
+      const read = async (what, address, ...args) => {
+        const r = await state1[`${what}${at}`](address, ...args, header);
+        if (r.outside) throw new Missing(`the state1 part read does not hold ${address}`);
+        return Object.assign(got, { block: r.block, blockHash: r.blockHash }) && r;
+      };
+      const { account, ...said } = await checks[kind](read);
+      if (!account) return { result: 'refuted', reason: 'noAccount', ...got };
+      return said.result === 'controls' ? { ...said, ...got, codeHash: account.codeHash } : { ...said, ...got };
     } catch (error) {
-      if ([Missing, VerifyError, NoStorage].some((k) => error instanceof k)) return { result: 'unproven', error };
+      if (unproven(error)) return { result: 'unproven', error };
       throw error;
     }
-    const { block, blockHash, account, outside } = read;
-    if (outside) {
-      return { result: 'unproven', error: new Missing(`the state1 part read does not hold ${contract}`) };
-    }
-    if (!account) return { result: 'notOwner', reason: 'noAccount', block, blockHash };
+  }
+
+  async #safe(a, contract, read) {
+    const raw = this.e2s._call([a], (p) => this.e2s.x.control1_safe_slots(p));
+    const slots = [0, 1, 2, 3].map((i) => hex(raw.slice(32 * i, 32 * i + 32)));
+    const r = await read('storage', contract, slots);
+    if (!r.account) return r;
     const values = new Uint8Array(128);
-    slots.forEach((s, i) => {
-      values.set(bytes(`0x${read.slots.get(s).toString(16).padStart(64, '0')}`, 32), 32 * i);
-    });
+    slots.forEach((s, i) => values.set(word(r.slots.get(s)), 32 * i));
     const c = this._json([a, values], (p, _, v) => this.e2s.x.control1_safe_check(p, v));
-    if (c.result !== 'owner') return { ...c, block, blockHash };
-    return {
-      ...c,
-      threshold: BigInt(c.threshold),
-      owners: BigInt(c.owners),
-      block,
-      blockHash,
-      codeHash: account.codeHash,
+    if (c.result === 'controls') Object.assign(c, { threshold: BigInt(c.threshold), owners: BigInt(c.owners) });
+    return { ...c, account: r.account };
+  }
+
+  async #admin(a, contract, read) {
+    const slot = hex(this.e2s._call([], () => this.e2s.x.control1_admin_slot()));
+    const r = await read('storage', contract, [slot]);
+    if (!r.account) return r;
+    const c = this._json([a, word(r.slots.get(slot))], (p, _, v) => this.e2s.x.control1_admin_check(p, v));
+    return { ...c, account: r.account };
+  }
+
+  async #owner(a, contract, read, header, evm) {
+    // The account first: one that is not there answers a call with nothing.
+    const { account } = await read('account', contract);
+    if (!account) return { account };
+    let left = READ_BUDGET;
+    const state = async ({ accounts, slots, code }) => {
+      left -= accounts.length + slots.length + code.length;
+      if (left < 0) {
+        const e = new Error(`owner() of ${contract} reads more than ${READ_BUDGET} items of state`);
+        throw Object.assign(e, { name: 'OverBudget' });
+      }
+      const slotsOf = new Map();
+      for (const { address, slot } of slots) slotsOf.set(address, [...(slotsOf.get(address) ?? []), slot]);
+      const from = new Set([...accounts, ...code.map((c) => c.from[0])]);
+      const [codes, values] = await Promise.all([
+        Promise.all([...from].map(async (address) => ({ address, ...(await withCode(address)) }))),
+        Promise.all([...slotsOf].map(async ([address, list]) => {
+          const r = await read('storage', address, list);
+          return list.map((slot) => ({ address, slot, value: r.slots?.get(slot) ?? 0n }));
+        })),
+      ]);
+      return {
+        stateRoot: header.stateRoot,
+        accounts: codes.filter((c) => accounts.includes(c.address)).map((c) => ({ address: c.address, account: c.account })),
+        slots: values.flat(),
+        code: codes.filter((c) => c.code?.length).map((c) => c.code),
+      };
     };
+    // Code that is not there fails only a call that asks for it: the coinbase's never runs.
+    const withCode = (address) => read('code', address).catch((e) => {
+      if (!(e instanceof Missing)) throw e;
+      return read('account', address);
+    });
+    const world = evm.world(header, this.chainId);
+    try {
+      const data = this.e2s._call([], () => this.e2s.x.control1_owner_call());
+      const { status, output } = await world.call(contract, hex(data), state);
+      const answer = status === 'done' ? bytes(output) : new Uint8Array(0);
+      const c = this._json([a, answer], (p, _, o, n) => this.e2s.x.control1_owner_check(p, o, n));
+      return { ...c, account };
+    } finally {
+      world.close();
+    }
   }
 }
+
+/** A slot's value as 32 bytes. */
+const word = (v) => bytes(`0x${v.toString(16).padStart(64, '0')}`, 32);

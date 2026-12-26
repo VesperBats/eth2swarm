@@ -1,5 +1,5 @@
 //! A chain made of contract storage alone, for the tests: blocks that set slots, served as the
-//! follower and the readers ask a node; and Safes on it.
+//! follower and the readers ask a node; and Safes, proxies and owned contracts on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,9 +8,12 @@ use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result};
 
-use super::chain::{Block, Chain, Changes};
+use super::OWNER;
+use super::admin::ADMIN_SLOT;
+use super::chain::{Block, Chain, Changes, Transfers};
 use super::detect::{Detector, Touched};
 use super::follow::{Options, run};
+use super::layout::Entry;
 use super::safe::{SENTINEL, SINGLETON_SLOT, SINGLETONS, count_slot, owner_slot, threshold_slot};
 use super::state::{Seed, State};
 use super::verify::{IndexReader, Store};
@@ -23,6 +26,8 @@ type Slots = BTreeMap<(Address, B256), B256>;
 #[derive(Clone, Default)]
 pub struct TestChain {
     blocks: Vec<(Block, Slots, Changes)>,
+    /// Per block, the owners its logs name.
+    transfers: Vec<Transfers>,
 }
 
 /// One block's writes.
@@ -30,6 +35,7 @@ pub struct TestChain {
 pub struct Writes {
     slots: Vec<(Address, B256, B256)>,
     gone: Vec<Address>,
+    transfers: Transfers,
 }
 
 pub fn word(n: u64) -> B256 {
@@ -47,6 +53,17 @@ impl Writes {
     pub fn set(&mut self, a: Address, slot: B256, v: B256) -> &mut Self {
         self.slots.push((a, slot, v));
         self
+    }
+
+    /// Emits `OwnershipTransferred` to `owner` (`None`: zero).
+    pub fn owned(&mut self, contract: Address, owner: Option<Address>) -> &mut Self {
+        self.transfers.insert(contract, owner);
+        self
+    }
+
+    /// Creates a proxy with an admin, or changes the admin.
+    pub fn admin(&mut self, proxy: Address, admin: Address) -> &mut Self {
+        self.set(proxy, ADMIN_SLOT, admin.into_word())
     }
 
     /// Creates a Safe on listed singleton `s`, without owners.
@@ -125,6 +142,7 @@ impl TestChain {
             timestamp: 1_700_000_000 + 12 * number,
         };
         self.blocks.push((block, slots, changes));
+        self.transfers.push(w.transfers);
     }
 
     pub fn at(&self, n: u64) -> &Block {
@@ -148,17 +166,41 @@ impl TestChain {
             .unwrap();
     }
 
-    /// Who controls what after block `n`, by the rules, read whole: what the index must say.
-    pub async fn truth(&self, n: u64) -> BTreeSet<(Address, Address)> {
+    /// The owners named up to block `n`.
+    fn owners(&self, n: u64) -> Transfers {
+        let all = self.transfers[..=n as usize].iter().flatten();
+        all.map(|(c, o)| (*c, *o)).collect()
+    }
+
+    /// Who controls what, and how, after block `n`, by the rules, read whole: what the index
+    /// must say.
+    pub async fn truth(&self, n: u64) -> BTreeSet<(Address, Entry)> {
         let (block, slots, _) = &self.blocks[n as usize];
         let contracts: BTreeSet<Address> = slots.keys().map(|k| k.0).collect();
         let mut out = BTreeSet::new();
-        for c in contracts {
-            let r = Detector::Safe
-                .read(|s| self.slot(block.hash, c, s))
-                .await
-                .unwrap();
-            out.extend(r.into_iter().flat_map(|r| r.controllers).map(|a| (a, c)));
+        for contract in contracts {
+            for d in Detector::ALL {
+                let r = d
+                    .read(|s| self.slot(block.hash, contract, s))
+                    .await
+                    .unwrap();
+                let e = Entry {
+                    contract,
+                    kind: d.kind(),
+                };
+                out.extend(r.into_iter().flat_map(|r| r.controllers).map(|a| (a, e)));
+            }
+        }
+        for (contract, o) in self.owners(n) {
+            out.extend(o.map(|a| {
+                (
+                    a,
+                    Entry {
+                        contract,
+                        kind: OWNER,
+                    },
+                )
+            }));
         }
         out
     }
@@ -170,12 +212,12 @@ impl TestChain {
         let contracts: BTreeSet<Address> = slots.keys().map(|k| k.0).collect();
         let mut found = Vec::new();
         for c in &contracts {
-            let r = Detector::Safe
-                .read(|slot| self.slot(block.hash, *c, slot))
-                .await
-                .unwrap();
-            if let Some(r) = r {
-                found.push((keccak256(c), Detector::Safe.kind(), r));
+            for d in Detector::ALL {
+                let r = d
+                    .read(|slot| self.slot(block.hash, *c, slot))
+                    .await
+                    .unwrap();
+                found.extend(r.map(|r| (keccak256(c), d.kind(), r)));
             }
         }
         let resolve = Seed::Resolve {
@@ -184,7 +226,7 @@ impl TestChain {
         };
         s.add_found(&found, resolve.clone()).unwrap();
         let all: Vec<Address> = contracts.into_iter().collect();
-        s.resolve(&all, resolve).unwrap();
+        s.resolve(&all, &self.owners(n), resolve).unwrap();
         assert_eq!(s.unresolved().unwrap(), (0, 0));
         s.save(|m| m.seed = Seed::Done { accepted: 0 }).unwrap();
         s
@@ -202,6 +244,17 @@ impl Chain for TestChain {
 
     async fn changes(&self, block: &Block) -> Result<Changes> {
         Ok(self.blocks[block.number as usize].2.clone())
+    }
+
+    async fn transfers(&self, block: &Block) -> Result<Transfers> {
+        Ok(self.transfers[block.number as usize].clone())
+    }
+
+    /// As its events say.
+    async fn owner(&self, at: B256, contract: Address) -> Result<Option<Address>> {
+        let n = self.blocks.iter().position(|b| b.0.hash == at);
+        let owners = self.owners(n.context("no block of that hash")? as u64);
+        Ok(owners.get(&contract).copied().flatten())
     }
 
     async fn slot(&self, at: B256, contract: Address, slot: B256) -> Result<B256> {

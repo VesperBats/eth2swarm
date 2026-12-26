@@ -1,19 +1,21 @@
 //! `control seed`: the first state (`docs/control-index.md`, "The first state"). It reads a
-//! copy of state1's storage database for the contracts of a covered kind, then finds their
-//! addresses, which that database has only as hashes. Every phase keeps its place in the
+//! copy of state1's storage database for the contracts of the kinds that are found there,
+//! then the chain's logs for their addresses, which that database has only as hashes, and for
+//! the owners `OwnershipTransferred` names. Every phase keeps its place in the
 //! state, so a stopped run goes on.
 
 use std::path::Path;
 use std::time::Instant;
 
-use alloy::primitives::{Address, B256, keccak256};
+use alloy::primitives::{Address, B256, address, keccak256};
 use alloy::providers::{DynProvider, Provider};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tracing::info;
 
-use super::chain::{Chain, Rpc};
-use super::detect::Detector;
+use super::chain::{Chain, Rpc, Transfers, transfer};
+use super::detect::{Detector, MARKS};
+use super::ownable;
 use super::state::{Seed, State};
 use crate::state1::erigon::next_address;
 use crate::state1::storage::Store;
@@ -27,7 +29,7 @@ const WALK_PAGE: u64 = 8192;
 pub struct Options {
     /// `--accept-unresolved`.
     pub accept: u64,
-    /// The first block whose logs are read.
+    /// The first block whose logs a new pass reads.
     pub logs_from: u64,
     /// The most blocks one `eth_getLogs` asks for.
     pub logs_range: u64,
@@ -42,11 +44,6 @@ pub struct Options {
     pub until: Instant,
 }
 
-/// Slot 0's key in the database.
-fn slot0() -> B256 {
-    keccak256(B256::ZERO)
-}
-
 fn full(v: &[u8]) -> B256 {
     B256::left_padding_from(v)
 }
@@ -57,23 +54,21 @@ pub async fn scan(db: &Store, state: &mut State, until: Instant) -> Result<()> {
         return Ok(());
     };
     let (mut read, mut hits, begun) = (0u64, 0u64, Instant::now());
-    let slot0 = slot0();
+    let marks = MARKS.map(keccak256);
     let view = db.view(&[]);
     loop {
         let mut some = Vec::new();
         let (mut n, mut last) = (0u64, None);
-        db.for_each_contract_at_slot(&from, &slot0, |key, v| {
+        db.for_each_contract_at_slots(&from, &marks, |key, v| {
             n += 1;
             last = Some(key);
-            if let Some(v) = v {
-                let v = full(v);
-                some.extend(
-                    Detector::ALL
-                        .into_iter()
-                        .filter(|d| d.starts_with(&v))
-                        .map(|d| (key, d)),
-                );
-            }
+            let v = v.map(full);
+            some.extend(
+                Detector::ALL
+                    .into_iter()
+                    .filter(|d| d.marked(&v))
+                    .map(|d| (key, d)),
+            );
             Ok(n < SCAN_SAVE)
         })?;
         let mut found = Vec::new();
@@ -136,21 +131,53 @@ fn proxies(log: &Value) -> Vec<Address> {
         .collect()
 }
 
-/// The first topic of either event.
-fn topics() -> [B256; 2] {
+/// The first topics of the logs read: `ProxyCreation` in either form, `AdminChanged`, which a
+/// proxy emits itself, and `OwnershipTransferred`.
+fn topics() -> [B256; 4] {
     [
         keccak256("ProxyCreation(address)"),
         keccak256("ProxyCreation(address,address)"),
+        admin_changed(),
+        ownable::TRANSFERRED,
     ]
 }
 
-/// Phase 2: addresses from the factories' logs, up to the state's block, until none is open.
+fn admin_changed() -> B256 {
+    keccak256("AdminChanged(address,address)")
+}
+
+/// An old `OwnershipTransferred` of mainnet. A node that has dropped its oldest logs may
+/// answer with an empty list, and nothing else would show that owners are missing.
+const OLD_LOG: (u64, Address) = (
+    3_600_927,
+    address!("0x2ab66030ad84fb99b7bf376fafc05175c044f0a2"),
+);
+
+async fn has_old_logs(rpc: &DynProvider) -> Result<()> {
+    let (n, contract) = OLD_LOG;
+    let filter = json!([{"fromBlock": format!("{n:#x}"), "toBlock": format!("{n:#x}"),
+                         "topics": [ownable::TRANSFERRED]}]);
+    let logs = call(rpc, "eth_getLogs", filter).await?;
+    let has = logs.as_array().is_some_and(|l| {
+        l.iter()
+            .any(|l| matches!(transfer(l), Ok(Some((a, _))) if a == contract))
+    });
+    ensure!(
+        has,
+        "the node does not have block {n}'s logs: the owners need every log since the chain's \
+         start (docs/control-index.md, \"The first state\")"
+    );
+    Ok(())
+}
+
+/// Phase 2: the logs up to the state's block: the owners they name, and the addresses of the
+/// contracts found.
 async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Result<()> {
     let (mut step, begun, mut all) = (o.logs_range.max(1), Instant::now(), 0);
     let mut last_info = Instant::now();
     while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
-        let (from, end) = (logs_from.max(o.logs_from), state.meta().block);
-        if from > end || !state.some_open()? || Instant::now() >= o.until {
+        let (from, end) = (logs_from, state.meta().block);
+        if from > end || Instant::now() >= o.until {
             break;
         }
         let to = (from + step - 1).min(end);
@@ -173,14 +200,27 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
                 }
             }
         };
-        let candidates: Vec<Address> = logs
+        let (mut candidates, mut owners) = (Vec::new(), Transfers::new());
+        for log in logs
             .as_array()
             .with_context(|| format!("logs of blocks {from}..={to}: {logs}"))?
-            .iter()
-            .flat_map(proxies)
-            .collect();
+        {
+            // In the chain's order: the last one of a contract counts.
+            if let Some((contract, owner)) = transfer(log)? {
+                owners.insert(contract, owner);
+            } else if log["topics"][0] == json!(admin_changed()) {
+                candidates.extend(
+                    log["address"]
+                        .as_str()
+                        .and_then(|a| a.parse::<Address>().ok()),
+                );
+            } else {
+                candidates.extend(proxies(log));
+            }
+        }
         all += state.resolve(
             &candidates,
+            &owners,
             Seed::Resolve {
                 logs_from: to + 1,
                 walk,
@@ -236,6 +276,7 @@ async fn resolve_walk(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
         );
         found += state.resolve(
             &page,
+            &Transfers::new(),
             Seed::Resolve {
                 logs_from,
                 walk: Some(next),
@@ -313,10 +354,28 @@ pub async fn run(
                 m.pass = o.pass;
             })?;
         }
+        if let Seed::Resolve { logs_from: 0, .. } = state.meta().seed {
+            if chain_id == 1 && o.logs_from <= OLD_LOG.0 && OLD_LOG.0 <= state.meta().block {
+                has_old_logs(&rpc).await?;
+            }
+            // Where the pass begins; a later run of it goes on from its place.
+            state.save(|m| {
+                m.logs_since = o.logs_from;
+                m.seed = Seed::Resolve {
+                    logs_from: o.logs_from,
+                    walk: None,
+                };
+            })?;
+        }
         let seed = state.meta().seed.clone();
         info!("control1 seed: pass {}, at {seed:?}", state.meta().pass);
-        state.resolve(&o.addresses, seed)?;
+        state.resolve(&o.addresses, &Transfers::new(), seed)?;
         resolve_logs(&rpc, &mut state, o).await?;
+        if let Seed::Resolve { logs_from, .. } = state.meta().seed
+            && logs_from <= state.meta().block
+        {
+            return Ok(None);
+        }
         if o.walk {
             resolve_walk(&rpc, &mut state, o).await?;
         }

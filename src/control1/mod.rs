@@ -5,7 +5,7 @@
 //! - [`seed`]: the first state, from a copy of state1's storage database.
 //! - [`follow`]: the state brought forward unit by unit, and what is published of it.
 //! - [`state`]: that state, on disk.
-//! - [`detect`]: what a kind of control looks for in a block, the one place to add one.
+//! - [`detect`]: what a kind of control looks for in a contract's storage and in a block.
 //! - [`build`]: a base or slice from the state.
 //! - [`verify`]: reading the index back: `control verify`, `control lookup`.
 
@@ -26,4 +26,6 @@ mod tests;
 mod vectors;
 pub mod verify;
 
-pub use ethswarm_verify::control1::{KindRule, SAFE_OWNER, layout, read, safe};
+pub use ethswarm_verify::control1::{
+    KindRule, OWNER, PROXY_ADMIN, SAFE_OWNER, admin, layout, ownable, read, safe,
+};

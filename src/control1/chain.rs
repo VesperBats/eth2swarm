@@ -1,16 +1,17 @@
-//! The finalized blocks as the follower needs them: which storage each changed, and single
-//! slots at a block. From a node with `debug_traceBlockByHash` (Erigon or geth) that still
-//! has the state of the blocks asked for.
+//! The finalized blocks as the follower needs them: which storage each changed, whom its logs
+//! name as an owner, and single slots at a block. From a node with `debug_traceBlockByHash`
+//! (Erigon or geth) that still has the state of the blocks asked for.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
 use alloy::primitives::{Address, B256};
-use alloy::providers::DynProvider;
+use alloy::providers::{DynProvider, Provider};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::detect::Touched;
+use super::ownable;
 use super::safe::SINGLETON_SLOT;
 use crate::state1::storage_replay::{call, word};
 
@@ -25,10 +26,22 @@ pub struct Block {
 /// The storage changes of a run of blocks, by contract.
 pub type Changes = BTreeMap<Address, Touched>;
 
+/// The owner each contract's last `OwnershipTransferred` in a run of blocks names; `None`: it
+/// gave the ownership up.
+pub type Transfers = BTreeMap<Address, Option<Address>>;
+
 pub trait Chain: Sync {
     fn finalized(&self) -> impl Future<Output = Result<u64>> + Send;
     fn block(&self, number: u64) -> impl Future<Output = Result<Block>> + Send;
     fn changes(&self, block: &Block) -> impl Future<Output = Result<Changes>> + Send;
+    fn transfers(&self, block: &Block) -> impl Future<Output = Result<Transfers>> + Send;
+    /// What `owner()` of `contract` answers at the end of block `at`: `None` if it has no
+    /// answer that is an address.
+    fn owner(
+        &self,
+        at: B256,
+        contract: Address,
+    ) -> impl Future<Output = Result<Option<Address>>> + Send;
     /// Slot `slot` of `contract` at the end of block `at` (its hash).
     fn slot(
         &self,
@@ -84,6 +97,38 @@ impl Chain for Rpc {
         trace_changes(&trace).with_context(|| format!("the trace of block {}", block.number))
     }
 
+    async fn transfers(&self, block: &Block) -> Result<Transfers> {
+        let filter = json!([{"blockHash": block.hash, "topics": [ownable::TRANSFERRED]}]);
+        let logs = call(&self.0, "eth_getLogs", filter).await?;
+        let mut out = Transfers::new();
+        for log in logs.as_array().context("logs are not a list")? {
+            if let Some((contract, owner)) = transfer(log)? {
+                out.insert(contract, owner);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn owner(&self, at: B256, contract: Address) -> Result<Option<Address>> {
+        let data = alloy::hex::encode_prefixed(ownable::OWNER_CALL);
+        let params = json!([{"to": contract, "data": data}, {"blockHash": at}]);
+        let r = self.0.raw_request::<_, Value>("eth_call".into(), &params);
+        match r.await {
+            Ok(v) => {
+                let v = v.as_str().context("a call's output")?;
+                Ok(ownable::answer(&alloy::hex::decode(v)?))
+            }
+            // The call itself failed; any other error says nothing about the contract.
+            Err(e)
+                if e.as_error_resp()
+                    .is_some_and(|e| call_failed(e.code, &e.message)) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e).with_context(|| format!("owner() of {contract}")),
+        }
+    }
+
     async fn slot(&self, at: B256, contract: Address, slot: B256) -> Result<B256> {
         word(
             &call(
@@ -94,6 +139,48 @@ impl Chain for Rpc {
             .await?,
         )
     }
+}
+
+/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words).
+fn call_failed(code: i64, message: &str) -> bool {
+    let m = message.to_lowercase();
+    code == 3
+        || [
+            "execution reverted",
+            "invalid opcode",
+            "out of gas",
+            "stack underflow",
+            "stack limit reached",
+            "invalid jump destination",
+            "write protection",
+            "return data out of bounds",
+        ]
+        .iter()
+        .any(|w| m.contains(w))
+}
+
+/// Who an `OwnershipTransferred` log says owns the contract that emitted it, `None` inside
+/// for nobody; `None` for a log that does not count ([`ownable::transferred`]).
+pub fn transfer(log: &Value) -> Result<Option<(Address, Option<Address>)>> {
+    let topics: Vec<B256> = log["topics"]
+        .as_array()
+        .context("a log without topics")?
+        .iter()
+        .map(word)
+        .collect::<Result<_>>()?;
+    let data = alloy::hex::decode(log["data"].as_str().context("a log without data")?)?;
+    let Some(new) = ownable::transferred(&topics, &data) else {
+        return Ok(None);
+    };
+    let contract = log["address"]
+        .as_str()
+        .context("a log without an address")?;
+    Ok(Some((
+        contract
+            .parse()
+            .with_context(|| format!("address {contract}"))?,
+        Some(new).filter(|a| !a.is_zero()),
+    )))
 }
 
 /// The storage a block's transactions changed, from their `prestateTracer` diffs: a slot set
@@ -178,5 +265,45 @@ mod tests {
         let v = rpc.slot(b.hash, Address::ZERO, B256::ZERO).await.unwrap();
         assert_eq!(v, B256::from(U256::from(1)));
         assert!(rpc.block(65).await.is_err(), "another block than asked");
+    }
+
+    #[tokio::test]
+    async fn the_last_transfer_of_a_block_counts() {
+        let a = Address::repeat_byte;
+        let w = |n: u8| a(n).into_word();
+        let log = |by: u8, new: B256| {
+            json!({"address": a(by), "data": "0x", "logIndex": "0x0",
+                   "topics": [ownable::TRANSFERRED, w(9), new]})
+        };
+        let block = Block {
+            number: 1,
+            hash: B256::ZERO,
+            parent: B256::ZERO,
+            timestamp: 0,
+        };
+        let rpc = Rpc(crate::chain::mocked(&[
+            json!([
+                log(1, w(2)),
+                log(3, w(4)),
+                log(1, w(5)),
+                log(3, B256::ZERO),
+                log(6, B256::repeat_byte(7))
+            ]),
+            json!(w(5)),
+            json!("0x"),
+        ]));
+        let t = rpc.transfers(&block).await.unwrap();
+        assert_eq!(t, [(a(1), Some(a(5))), (a(3), None)].into());
+        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Some(a(5)));
+        assert_eq!(rpc.owner(B256::ZERO, a(3)).await.unwrap(), None);
+        assert!(
+            rpc.owner(B256::ZERO, a(3)).await.is_err(),
+            "no answer at all"
+        );
+        assert!(call_failed(3, "x") && call_failed(-32000, "execution reverted: no"));
+        assert!(!call_failed(
+            -32000,
+            "historical state 0x… is not available"
+        ));
     }
 }

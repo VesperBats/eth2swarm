@@ -3,6 +3,7 @@
 //! base and slice is written from it, so a stopped run writes the same bytes again. One redb
 //! database, `control1.redb` in the state directory; a unit is one transaction.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use super::KindRule;
 use super::build::Take;
-use super::detect::{Reading, Standing};
+use super::chain::Transfers;
+use super::detect::{Reading, Standing, one};
 use super::layout::Entry;
 
 /// Contract ‖ kind → standing ‖ (controller ‖ start u32) in the contract's own order.
@@ -86,6 +88,9 @@ pub struct Meta {
     pub seed: Seed,
     /// Which pass over the logs and the accounts this is (`--pass`).
     pub pass: u32,
+    /// The first block that pass read (`--logs-from`): an owner named only before it is
+    /// missing, and not counted.
+    pub logs_since: u64,
     pub plan: Option<Plan>,
     /// Units of the last head published.
     pub published: Option<u32>,
@@ -186,8 +191,10 @@ fn found_key(account: &B256, kind: u8) -> [u8; 33] {
 }
 
 /// Counts for `control stats`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Counts {
+    /// Contracts with controllers, by kind.
+    pub kinds: BTreeMap<u8, u64>,
     pub whole: u64,
     pub broken: u64,
     pub not_set_up: u64,
@@ -293,6 +300,17 @@ impl<'t> Tables<'t> {
     }
 }
 
+/// What the state holds of the contracts whose ownership passed on.
+pub fn owned(t: &Transfers) -> impl Iterator<Item = (Entry, Option<Reading>)> + '_ {
+    t.iter().map(|(contract, owner)| {
+        let e = Entry {
+            contract: *contract,
+            kind: super::OWNER,
+        };
+        (e, owner.map(one))
+    })
+}
+
 fn put_meta(w: &redb::WriteTransaction, meta: &Meta) -> Result<()> {
     w.open_table(META)?
         .insert("state", serde_json::to_vec(meta)?.as_slice())?;
@@ -362,6 +380,7 @@ impl State {
             hash,
             seed: Seed::Scan(B256::ZERO),
             pass: 1,
+            logs_since: 0,
             plan: None,
             published: None,
             target: None,
@@ -415,9 +434,14 @@ impl State {
         Ok(())
     }
 
-    /// Gives those of `candidates` that are found contracts their address, and moves the seed
-    /// on. Returns how many they were.
-    pub fn resolve(&mut self, candidates: &[Address], seed: Seed) -> Result<u64> {
+    /// Gives those of `candidates` that are found contracts their address, takes the owners
+    /// the logs name, and moves the seed on. Returns how many were found contracts.
+    pub fn resolve(
+        &mut self,
+        candidates: &[Address],
+        owners: &Transfers,
+        seed: Seed,
+    ) -> Result<u64> {
         let w = self.db.begin_write()?;
         let mut n = 0;
         {
@@ -426,6 +450,9 @@ impl State {
                 for k in &self.meta.kinds {
                     n += u64::from(t.resolve(a, k.0)?);
                 }
+            }
+            for (e, r) in owned(owners) {
+                t.set(&e, r.as_ref(), SINCE_SEED)?;
             }
         }
         let meta = Meta {
@@ -542,8 +569,12 @@ impl State {
             ..Default::default()
         };
         for row in r.open_table(CONTRACTS)?.iter()? {
-            match Row::decode(row?.1.value())?.standing {
-                Standing::Whole => c.whole += 1,
+            let (k, v) = row?;
+            match Row::decode(v.value())?.standing {
+                Standing::Whole => {
+                    c.whole += 1;
+                    *c.kinds.entry(entry_of(k.value()).kind).or_default() += 1;
+                }
                 Standing::Broken => c.broken += 1,
                 Standing::NotSetUp => c.not_set_up += 1,
             }

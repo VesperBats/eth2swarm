@@ -1,9 +1,9 @@
 # The control index `control1`: which contracts an address can act on
 
-Status: **format, builder and readers built** (2026-12-26); nothing is published yet. The
-first kind of control is the ownership of a Safe.
+Status: **format, builder and readers built** (2026-12-26); nothing is published yet. It covers
+three kinds of control: an owner of a Safe, the admin of a proxy, the single owner of a contract.
 
-"Which Safes do I own?" has no answer in the other datasets:
+"What do I control?" has no answer in the other datasets. For Safes:
 
 - A Safe's owners are in its storage, not in its events: before version 1.3.0 its creation
   emits no event that names the first owners.
@@ -33,6 +33,8 @@ nothing".
 | Kind | Name | Rule version | What it means |
 |---|---|---|---|
 | 1 | `safe-owner` | 1 | the address is an owner of the Safe |
+| 2 | `proxy-admin` | 1 | the address is in the admin slot of the proxy (EIP-1967) |
+| 3 | `owner` | 1 | the contract's last `OwnershipTransferred` names the address as its new owner |
 
 **Finalized blocks only,** in units of 64 blocks, as `addr1`. Unit `u` is blocks `64·u` to
 `64·u + 63`. An index "at `N` units" is of the state after block `64·N − 1`. What happens
@@ -94,12 +96,55 @@ What follows from it:
   therefore includes the proven code hash.
 - **Modules and guards are not looked at.** A module can act without the owners.
 
+### Kind 2: admin of a proxy
+
+[EIP-1967](https://eips.ethereum.org/EIPS/eip-1967) gives a proxy's admin a fixed slot,
+`keccak256("eip1967.proxy.admin") − 1`, whatever contract the proxy is.
+
+The rule, version 1: a contract whose value in that slot is an address (the high 12 bytes
+zero) and not zero has that address as its admin.
+
+- **The storage does not show the code.** That the proxy obeys the admin follows from its code,
+  whose hash comes with the proof.
+- **Other upgradeable contracts have no admin slot:** proxies that upgrade themselves (UUPS),
+  whose implementation decides who may, beacon proxies, whose beacon has an owner, and proxies
+  from before EIP-1967. An owner that `owner()` answers is of kind 3.
+
+### Kind 3: single owner
+
+OpenZeppelin's `Ownable` and ERC-173 have one owner, whom `owner()` answers. The slot differs
+from contract to contract, so the storage alone does not find them. The event does.
+
+The rule, version 1: for each contract, its last `OwnershipTransferred(address,address)` up to
+the unit's end, by block and log index. The second address is the owner; zero is nobody. Both
+addresses are indexed, or neither is (then the data is exactly the two words). A log of any
+other shape, or whose word is no address, does not count.
+
+- **An owner set without the event is missed,** and nothing counts how many they are. So are
+  contracts that announce it otherwise (`LogSetOwner` of ds-auth, `OwnerChanged`).
+- **An event can lie.** Any contract can emit it with any address. The proof does not use the
+  event: it runs the contract's `owner()` over proven state (*Client lookup*). A contract that
+  lies there too is still no contract of that owner's in any useful sense.
+- **A pending transfer** (`Ownable2Step`) does not show: the new owner is listed once it accepts.
+- **OpenZeppelin 5 keeps the owner of an upgradeable contract in a fixed slot**
+  (`openzeppelin.storage.Ownable`). The rule does not read it: that library emits the event with
+  every write to it, so it would add only contracts that write the slot by other code.
+- **A contract that has destroyed itself** keeps its entry. The proof refutes it.
+
+In a sample (250 contracts of the events in *Cost*, asked on 2026-12-26) every contract
+answered `owner()`: 226 with the sampled event's owner, 24 with another or nobody, as they
+were passed on since.
+
 ### Indirect control
 
-An entry says who controls a contract directly. If a Safe owns a Safe, the reader looks up
-the first one's address too. The reader here does not do that by itself. One that does needs a
-limit on the depth, and must remember the addresses it has seen: Safes can own each other in a
-circle.
+An entry says who controls a contract directly. Control often comes in steps: of 77 sampled
+proxies with an admin, 76 had a contract there, 74 of them with an `owner()`, usually a
+`ProxyAdmin`. So for a proxy one looks up the account (kind 3: the `ProxyAdmin`), then the
+`ProxyAdmin` (kind 2: the proxy). If a Safe owns a contract, one looks up the Safe's address too.
+
+The reader here does not do that by itself. One that does needs a limit on the depth and on
+the number of lookups, must prove every step, and must remember the addresses it has seen:
+contracts can own each other in a circle.
 
 ## Identifiers
 
@@ -176,16 +221,20 @@ parts each reads, and Safes' slots with what they prove, for readers in other la
 The builder keeps a local state (`control1.redb`): each contract of a covered kind, its
 controllers, and for each pair the unit its run began in. `ethswarm control seed` begins it
 from state1's **storage database** ([state1-storage.md](state1-storage.md)), which holds
-every contract's slots at one block:
+every contract's slots at one block, and from the chain's logs up to that block:
 
-1. **Scan.** Slot 0 of every contract is read; where it names a listed singleton, the list
-   of owners is walked.
-2. **Addresses.** The database has a contract's address only as `keccak256(address)`. The
-   addresses come from the `ProxyCreation` logs of the Safe factories: the proxy is the first
-   word of the data up to 1.3.0, the first indexed topic from 1.4.1 on. Both forms are read,
-   whoever emitted them, and an address counts only if it hashes to a contract found. An
-   untrusted log can so cost time, nothing else.
-3. **What is left.** A Safe deployed without a listed form of that event has no address yet.
+1. **Scan.** Slot 0 and the admin slot of every contract are read; where slot 0 names a listed
+   singleton, the list of owners is walked.
+2. **Logs.** `OwnershipTransferred` gives the owners of kind 3. For the contracts of the scan the
+   logs give the addresses, which the database has only as `keccak256(address)`. A Safe's comes
+   from the `ProxyCreation` logs of the factories: the proxy is the first word of the data up to
+   1.3.0, the first indexed topic from 1.4.1 on. A proxy's is that of the contract that emitted
+   `AdminChanged`. Whoever emitted a log, an address counts only if it hashes to a contract
+   found. The node must have all logs from the chain's start: an owner whose log is missing is
+   missing in the index, uncounted. On mainnet the seed asks for one old log first and refuses a
+   node without it.
+3. **What is left.** A Safe deployed without a listed form of that event has no address yet, nor
+   has a proxy whose constructor set the admin without one (as older OpenZeppelin ones do).
    `--addresses <file>` tries a list, `--walk-accounts` looks through all accounts of an Erigon
    node (`debug_accountRange`, a page at a time). While a contract with controllers is without
    an address, the run ends with an error that counts them, unless
@@ -204,11 +253,12 @@ lock and can write to it. It is read once, for the scan, and not needed afterwar
 ### Following
 
 For each finalized block the follower reads the storage changes from
-`debug_traceBlockByHash` with the `prestateTracer` in diff mode, as state1's follower does.
+`debug_traceBlockByHash` with the `prestateTracer` in diff mode, as state1's follower does, and
+the block's `OwnershipTransferred` logs by its hash.
 At the end of a unit it reads again, by `eth_getStorageAt` at the unit's last block, the
 contracts whose changes can matter: a write to slot 0 that names a listed singleton for a
 contract it does not know; for one it knows, a write to slot 0 or to a slot of the owner
-list, or its deletion. A Safe's ordinary transaction changes only its nonce and costs no
+list, or its deletion; and a write to the admin slot of any contract. A Safe's ordinary transaction changes only its nonce and costs no
 read.
 
 It first catches up from the seed's block without publishing, in runs of at most `--hours`. The
@@ -238,11 +288,15 @@ dead once its sibling completes, and can go to a `--lower-batch` that outlives i
    slot 0 names a listed singleton, and `owners[address]`, the number of owners and the
    threshold are not zero. (`owners[0x1]` is set in
    every Safe: neither `0x1` nor the zero address is an owner.) The same proof gives the
-   threshold and the number of owners.
+   threshold and the number of owners. For a proxy: the admin slot holds the address. For an
+   owner: the reader runs `owner()` (`0x8da5cb5b`, from the zero address) in the browser's EVM
+   over state it proves as the code asks for it ([wasm-evm.md](wasm-evm.md)), and the output is
+   exactly the address as one word. The code is anyone's, so what it may read is bounded.
 
-The answer of step 5 is one of three: **owner**, **not an owner** (removed since the
-base, a fingerprint shared with another address, or a false entry), or **could not be proven**
-(a record of state1 is missing or wrong). The last one must not be shown as the second.
+The answer of step 5 is one of three: **controls**, **refuted** (ended since the base, a
+fingerprint shared with another address, or a false entry), or **could not be proven** (a record
+of state1 is missing or wrong, or `owner()` asked for too much). The last one must not be shown
+as the second.
 
 The proof is best made at the newest block with state, not at the head's: that also catches
 an owner removed since. An owner added since is in the next head, about 15 minutes after its
@@ -257,12 +311,13 @@ state1. In the browser `crates/wasm/js/control1.mjs` does all five
 - **A missing entry does not show.** The publisher signs the records, and no proof says that
   an address controls nothing else. An importer that leaves out a Safe is caught only by one
   that builds the same base: its descriptor has another `buckets_root`.
-- **Contracts of other kinds, and Safes on unlisted singletons, are not there** by the rules.
-  Neither are the `unresolved` ones, which the base counts.
+- **Contracts of other kinds, Safes on unlisted singletons, and owners set without the event are
+  not there** by the rules. Neither are the `unresolved` ones, which the base counts.
 - **An entry does not mean that the owner agreed.** Anyone can create a Safe that names a
   stranger as an owner, and a page that lists it may be what a deceiver wants: such a Safe can
   look like one of the user's own and wait for a deposit. An app should not present a Safe as
-  the user's because it is listed here.
+  the user's because it is listed here. The same goes for a contract that says `owner()` is the
+  user: it costs its maker one event, and the proof confirms it.
 - **A wrong entry costs a read, no more:** the proof refutes it. It asks what the Safe's own
   `isOwner` asks, a link in slot 2, and that the count and the threshold are not zero; it does
   not walk the list. In a Safe that is the same. A contract that only looks like one can have a
@@ -274,17 +329,33 @@ state1. In the browser `crates/wasm/js/control1.mjs` does all five
 Measured with `ethswarm control stats --state <dir>`, which builds a base in memory from the
 state and counts its chunks. `--since <unit>` does the same for a slice from that unit on.
 
-Before a state exists there is only an estimate. In a sample of the chain's logs (400 ranges
-of 100 blocks from 7.0 to 26.7 million, read on 2026-12-26) the creation events come to about
-920,000 (95 % interval 0.5 to 1.5 million: a few ranges hold most of them). Not each is of a
-listed Safe. The 238 Safes created in 1,122 blocks before block 26,716,544, all on a listed
-singleton, have 1.35 owners on average; with that there are 1.2 million pairs. An address with one Safe takes 30 bytes, each further Safe 21, so
-that is at most 36 MB, or about 13,000 bucket chunks for a base (7,000 to 21,000 over the
-interval). The state after `control seed` gives the real number.
+Before a state exists there is only an estimate, from a sample of the chain's logs (400 ranges
+of 100 blocks from 7.0 to 26.7 million, read on 2026-12-26):
+
+| Kind | In the sample's terms | Pairs, about |
+|---|---|---|
+| Safes | 920,000 creation events (95 % interval 0.5 to 1.5 million: a few ranges hold most), 1.35 owners each | 1.2 million |
+| Proxy admins | 41,000 contracts with `AdminChanged` (26,000 to 59,000); more by the storage, which also has those without the event | 41,000 |
+| Owners | 1.69 million contracts with `OwnershipTransferred` (1.55 to 1.83 million), less 12 % whose last sampled owner is nobody | 1.5 million |
+
+Not each creation event is of a listed Safe. The owners per Safe are those of the 238 Safes
+created in 1,122 blocks before block 26,716,544, all on a listed singleton. A contract with
+events in two sampled ranges counts twice.
+
+An address with one entry takes 30 bytes, each further entry 21. So 2.7 million pairs are at
+most 82 MB, or about **29,000 bucket chunks for a base** (22,000 to 39,000 over the intervals), of
+which the Safes alone are 13,000. That is why the owners share the dataset and its base: a
+lookup reads as much with them as without. The state after `control seed` gives the real number.
+
+**Factories and spam.** The most contracts of one owner in the sample were 180, of 3,425 in
+0.2 % of the blocks, so one address can have some 90,000. Its entries are then in a spill file of about
+460 pages, of which a lookup reads one per 194 entries it shows. Anyone can add entries to
+anyone's list, at the price of a contract and an event each: a page should show a part and say
+so, not wait for the last one.
 
 **Sizing the batches.** A base and all heads and slices on a batch of their own:
 
-- Bases: twelve a year at the default interval, so about 160,000 chunks by the estimate above.
+- Bases: twelve a year at the default interval, so about 350,000 chunks by the estimate above.
   Each writes under new identifiers, and an old one is dead weight on an immutable batch until
   it expires.
 - Heads: one chunk per unit, 41,000 a year.
@@ -292,10 +363,10 @@ interval). The state after `control seed` gives the real number.
 
 Then export the first base and the units after it with `control follow --out <dir>`, and let
 `ethswarm stamps plan` size the batch from the export. Do that on a **copy of the state
-directory**: a state that has written an export refuses a node from then on (*Commands*). Or keep
-that state on the export, and upload it with `addr-upload`. A batch is proposed to the owner,
-never bought by a session (`.claude/agent/postage.md`). `control follow` stops once a batch's fullest bucket reaches
-`--max-fill` (0.9).
+directory**: a state that has written an export refuses a node from then on (*Commands*). Or
+keep that state on the export, and upload it with `addr-upload`. A batch is proposed to the
+owner, never bought by a session (`.claude/agent/postage.md`). `control follow` stops once a
+batch's fullest bucket reaches `--max-fill` (0.9).
 
 **A trial** (2026-12-26, an export, nothing uploaded): a state seeded with 191 of those Safes at
 block 26,716,321 and followed for 222 blocks from the nuc's Erigon found the 47 Safes created
@@ -323,21 +394,16 @@ ethswarm --bee <bee> --rpc <node> control lookup <address> --owner <publisher>
 `control follow` needs a node that traces the blocks from the seed's on, and has the state at
 each unit's end. `control verify` reads every bucket and file of a head, checks the counts,
 roots and orders, compares each part's last block with the node's, and with `--sample n` reads
-the contract of every `n`-th entry from the node at that part's last block.
+the contract of every `n`-th entry from the node at that part's last block. For an owner it asks
+`owner()` and counts the contradictions, since an event may lie.
 
-From its first record on, a state belongs to one publisher and one target: it refuses another key, and a node after an
-export or the other way round.
+From its first record on, a state belongs to one publisher and one target: it refuses another
+key, and a node after an export or the other way round.
 
 ## Kinds that may follow
 
-None is detected yet. What each would need:
+None of these is detected. What each would need:
 
-- **Single owner** (`owner()`, OpenZeppelin's `Ownable`): the slot differs from contract to
-  contract, so candidates come from `OwnershipTransferred` logs, and the proof runs `owner()`
-  over proven state. An owner set without the event is missed, and an event can lie.
-- **Proxy admin** (EIP-1967): a fixed slot, `keccak256("eip1967.proxy.admin") − 1`. Often the
-  admin is a `ProxyAdmin` contract with an owner of its own: a chain to follow
-  (*Indirect control*). Proxies that upgrade themselves (UUPS) have no admin slot.
 - **Roles** (`AccessControl`): members in a mapping per role, known from events only.
 - **Other multisigs and smart accounts**, each with a storage layout of its own.
 
@@ -350,4 +416,4 @@ None is detected yet. What each would need:
 3. **Newest blocks.** An owner added in the last 15 to 25 minutes is not listed. Tip records,
    as `addr1` has, would close that gap.
 4. **Hosts.** Seeding needs a copy of the storage database (about 180 GB on mainnet at the
-   end of 2026) and an RPC node with old logs; following needs one with traces.
+   end of 2026) and an RPC node with all old logs; following needs one with traces and logs.

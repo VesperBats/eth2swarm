@@ -1,6 +1,8 @@
 //! What each kind of control looks for: in a contract's storage (is it one, and who controls
 //! it), and in a block's changes (must it be read again). Adding a kind is a variant here, its
-//! rule in `ethswarm_verify::control1`, and a new base.
+//! rule in `ethswarm_verify::control1`, and a new base. The one kind that is not in the storage
+//! at a known place, the owner a contract's `owner()` answers, comes from the logs
+//! ([`super::chain::Transfers`]) and has no variant here.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -9,8 +11,9 @@ use alloy::primitives::{Address, B256};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::KindRule;
+use super::admin::{self, ADMIN_SLOT};
 use super::safe::{self, OwnerWalk, Owners};
+use super::{KindRule, ownable};
 
 /// What a run of blocks did to one account's storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -60,20 +63,28 @@ pub struct Reading {
     pub controllers: Vec<Address>,
 }
 
-/// The kinds the index is built for.
+/// The slots by which a contract is found to be of a kind.
+pub const MARKS: [B256; 2] = [safe::SINGLETON_SLOT, ADMIN_SLOT];
+
+/// The kinds found in the storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detector {
     Safe,
+    ProxyAdmin,
 }
 
 impl Detector {
-    pub const ALL: [Detector; 1] = [Detector::Safe];
+    pub const ALL: [Detector; 2] = [Detector::Safe, Detector::ProxyAdmin];
 
     pub fn rule(self) -> KindRule {
         match self {
             Detector::Safe => KindRule {
                 kind: super::SAFE_OWNER,
                 rule: safe::RULE,
+            },
+            Detector::ProxyAdmin => KindRule {
+                kind: super::PROXY_ADMIN,
+                rule: admin::RULE,
             },
         }
     }
@@ -82,11 +93,12 @@ impl Detector {
         self.rule().kind
     }
 
-    /// Whether slot 0 holding `v` (as state1's database has it: hashed slot 0) makes a
-    /// contract worth reading: the base builder reads that slot of every contract.
-    pub fn starts_with(self, slot0: &B256) -> bool {
+    /// Whether a contract with these values of [`MARKS`] is worth reading: the seed reads
+    /// those slots of every contract.
+    pub fn marked(self, [slot0, admin]: &[B256; 2]) -> bool {
         match self {
             Detector::Safe => safe::singleton(slot0).is_some(),
+            Detector::ProxyAdmin => admin::admin(admin).is_some(),
         }
     }
 
@@ -94,7 +106,10 @@ impl Detector {
     /// changed who controls it: only then is it read again. `known`: as it was before.
     pub fn concerns(self, t: &Touched, known: Option<&Reading>) -> bool {
         match (self, known) {
-            (Detector::Safe, None) => t.slot0.iter().any(|v| self.starts_with(v)),
+            (Detector::Safe, None) => t.slot0.iter().any(|v| safe::singleton(v).is_some()),
+            (Detector::ProxyAdmin, known) => {
+                t.slots.contains(&ADMIN_SLOT) || (t.gone && known.is_some())
+            }
             (Detector::Safe, Some(r)) => {
                 t.gone
                     || t.slots.contains(&safe::SINGLETON_SLOT)
@@ -135,7 +150,16 @@ impl Detector {
                     Owners::NotSetUp => none(Standing::NotSetUp),
                 }))
             }
+            Detector::ProxyAdmin => Ok(admin::admin(&slot(ADMIN_SLOT).await?).map(one)),
         }
+    }
+}
+
+/// A contract with one controller.
+pub fn one(controller: Address) -> Reading {
+    Reading {
+        standing: Standing::Whole,
+        controllers: vec![controller],
     }
 }
 
@@ -148,5 +172,13 @@ fn none(standing: Standing) -> Reading {
 
 /// The kinds and rules of an index this build writes, ascending.
 pub fn kinds() -> Vec<KindRule> {
-    Detector::ALL.iter().map(|d| d.rule()).collect()
+    let owner = KindRule {
+        kind: super::OWNER,
+        rule: ownable::RULE,
+    };
+    Detector::ALL
+        .map(Detector::rule)
+        .into_iter()
+        .chain([owner])
+        .collect()
 }
