@@ -64,8 +64,9 @@ pub enum Command {
         /// The first block whose logs are read.
         #[arg(long, default_value_t = 0)]
         logs_from: u64,
-        /// The most blocks asked for in one eth_getLogs; halved when the node refuses.
-        #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u64).range(1..))]
+        /// The most blocks asked for in one eth_getLogs; halved when the node refuses
+        /// (Erigon's own limit is 1000).
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(1..))]
         logs_range: u64,
         /// A file of addresses to try, one a line, for contracts no log names.
         #[arg(long)]

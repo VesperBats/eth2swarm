@@ -275,8 +275,8 @@ state and counts its chunks. `--since <unit>` does the same for a slice from tha
 Before a state exists there is only an estimate. In a sample of the chain's logs (400 ranges
 of 100 blocks from 7.0 to 26.7 million, read on 2026-12-26) the creation events come to about
 920,000 (95 % interval 0.5 to 1.5 million: a few ranges hold most of them). Not each is of a
-listed Safe, and the number of owners is not in the sample. With an assumed 1.3 owners a Safe
-there are 1.2 million pairs. An address with one Safe takes 30 bytes, each further Safe 21, so
+listed Safe. The 238 Safes created in 1,122 blocks before block 26,716,544, all on a listed
+singleton, have 1.35 owners on average; with that there are 1.2 million pairs. An address with one Safe takes 30 bytes, each further Safe 21, so
 that is at most 36 MB, or about 13,000 bucket chunks for a base (7,000 to 21,000 over the
 interval). The state after `control seed` gives the real number.
 
@@ -292,6 +292,11 @@ Then export the first base and the units after it with `control follow --out <di
 `ethswarm stamps plan` size the batch from the export. A batch is proposed to the owner,
 never bought by a session (`.claude/agent/postage.md`). `control follow` stops once a batch's fullest bucket reaches
 `--max-fill` (0.9).
+
+**A trial** (2026-12-26, an export, nothing uploaded): a state seeded with 191 of those Safes at
+block 26,716,321 and followed for 222 blocks from the nuc's Erigon found the 47 Safes created
+in them. All 322 entries of the base and the slice after it were read again from the chain. It
+took 1.2 s a block through an SSH tunnel; beside the node it should be faster (not measured).
 
 ## Commands
 
