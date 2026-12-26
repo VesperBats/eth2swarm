@@ -126,10 +126,11 @@ export class Control1 extends SlicedIndex {
    *   `'notOnList'` (with `singleton`, `version`, `l2`) or `'notListed'` (no Safe on a listed
    *   singleton), for a proxy `'noAdmin'` or `'otherAdmin'` (with `admin`), for an owner
    *   `'otherOwner'` (with `owner`), `'noOwner'` (it answers zero) or `'noAnswer'` (it reverts,
-   *   halts by its own fault, see `EvmError`, or returns no address), for any `'noAccount'`;
+   *   halts by its own fault, see `EvmError`, or returns no address, and no other contract's code
+   *   had a part in it), for any `'noAccount'`;
    * - `{ result: 'unproven', error }`: a record is missing or wrong, the version has no
    *   storage, or `owner()` could not be run (an opcode the
-   *   module does not know, out of gas) or reads more than `READ_BUDGET`. This says
+   *   module does not know, out of gas, no address after calls to other contracts) or reads more than `READ_BUDGET`. This says
    *   nothing about the claim; read again, or from another source.
    */
   async check(controller, { contract, kind }, state1, header, { evm } = {}) {
@@ -184,6 +185,9 @@ export class Control1 extends SlicedIndex {
     const { account } = await read('account', contract);
     if (!account) return { account };
     let left = READ_BUDGET;
+    // Whether the call reached another contract's code, after the accounts every call reads.
+    let rounds = 0;
+    let others = false;
     const state = async ({ accounts, slots, code }) => {
       left -= accounts.length + slots.length + code.length;
       if (left < 0) {
@@ -192,14 +196,19 @@ export class Control1 extends SlicedIndex {
       }
       const slotsOf = new Map();
       for (const { address, slot } of slots) slotsOf.set(address, [...(slotsOf.get(address) ?? []), slot]);
-      const from = new Set([...accounts, ...code.map((c) => c.from[0])]);
+      const byHash = new Set(code.map((c) => c.from[0]).filter((x) => !accounts.includes(x)));
       const [codes, values] = await Promise.all([
-        Promise.all([...from].map(async (address) => ({ address, ...(await withCode(address)) }))),
+        Promise.all([
+          ...accounts.map(async (address) => ({ address, ...(await withCode(address)) })),
+          // Code a run asked for: without it there is no answer (`Missing`).
+          ...[...byHash].map(async (address) => ({ address, ...(await read('code', address)) })),
+        ]),
         Promise.all([...slotsOf].map(async ([address, list]) => {
           const r = await read('storage', address, list);
           return list.map((slot) => ({ address, slot, value: r.slots?.get(slot) ?? 0n }));
         })),
       ]);
+      others ||= rounds++ > 0 && codes.some((c) => c.code?.length && !sameAddress(c.address, contract));
       return {
         stateRoot: header.stateRoot,
         accounts: codes.filter((c) => accounts.includes(c.address)).map((c) => ({ address: c.address, account: c.account })),
@@ -222,12 +231,20 @@ export class Control1 extends SlicedIndex {
       });
       const answer = status === 'done' ? bytes(output) : new Uint8Array(0);
       const c = this._json([a, answer], (p, _, o, n) => this.e2s.x.control1_owner_check(p, o, n));
+      if (c.reason === 'noAnswer' && others) {
+        // Another contract's failure comes back to its caller as a failed call, whether it was
+        // that code's own or this module's: an opcode it does not know, its gas limit.
+        const e = new Error(`owner() of ${contract} gives no address, after calls the module may have failed itself`);
+        throw Object.assign(e, { name: 'EvmError' });
+      }
       return { ...c, account };
     } finally {
       world.close();
     }
   }
 }
+
+const sameAddress = (a, b) => hex(bytes(a, 20)) === hex(bytes(b, 20));
 
 /** A slot's value as 32 bytes. */
 const word = (v) => bytes(`0x${v.toString(16).padStart(64, '0')}`, 32);

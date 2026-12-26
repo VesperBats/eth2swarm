@@ -295,9 +295,10 @@ dead once its sibling completes, and can go to a `--lower-batch` that outlives i
    exactly the address as one word. The code is anyone's, so what it may read is bounded.
 
 The answer of step 5 is one of three: **controls**, **refuted** (ended since the base, a
-fingerprint shared with another address, or a false entry), or **could not be proven** (a record
-of state1 is missing or wrong, or `owner()` asked for too much or ran out of gas). The last one must not be shown
-as the second.
+fingerprint shared with another address, or a false entry), or **could not be proven** (a
+record of state1 is missing or wrong, or `owner()` asked for too much, ran out of gas, or gave
+no address after calling other contracts, whose failure may be the EVM module's own). The last
+one must not be shown as the second.
 
 The proof is best made at the newest block with state, not at the head's: that also catches
 an owner removed since. An owner added since is in the next head, about 15 minutes after its

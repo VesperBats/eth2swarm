@@ -146,7 +146,8 @@ fn admin_changed() -> B256 {
     keccak256("AdminChanged(address,address)")
 }
 
-/// An old `OwnershipTransferred` of mainnet. A node that has dropped its oldest logs may
+/// An old `OwnershipTransferred` of mainnet (asked of an archive node on 2026-12-26), a sample:
+/// not known to be the first, and it says nothing about the blocks before it. A node that has dropped its oldest logs may
 /// answer with an empty list, and nothing else would show that owners are missing.
 const OLD_LOG: (u64, Address) = (
     3_600_927,

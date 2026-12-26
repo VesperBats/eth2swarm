@@ -471,7 +471,9 @@ fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Re
 
 /// Whether a halt (revm's name for it) is the code's own end: the opcode made to be invalid, a
 /// jump to nowhere, a stack error, a read past the returned data. Any other says as much of this build: an opcode it does not
-/// know may be a later fork's, and the gas a call gets is its own limit.
+/// know may be a later fork's, and the gas a call gets is its own limit. This is the outermost
+/// frame's halt: one further in reaches its caller as a failed call, whatever its cause, and
+/// what the caller makes of it, a revert or a halt of its own, is not told apart here.
 fn halts_for_good(reason: &str) -> bool {
     [
         "InvalidFEOpcode",

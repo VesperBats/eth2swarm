@@ -393,11 +393,18 @@ test('an owner is proved by running owner() over proved state', async () => {
   const log = [];
   const behind = { [contract]: { code: proxy, slots: { 0: BigInt(me) } }, [target]: { code } };
   assert.equal((await check(behind, { log })).result, 'controls');
+  // A failure one frame down may be the module's own: it refutes nothing.
+  const oz = `0x5f5f5f5f73${target.slice(2)}5af4503d5f5f3e3d5ffd`; // passes the failure on
+  for (const [outer, inner] of [[proxy, '0x0c'], [oz, '0x0c'], [oz, '0x5f5ffd']]) {
+    const r = await check({ [contract]: { code: outer }, [target]: { code: inner } });
+    assert.deepEqual([r.result, r.error?.name], ['unproven', 'EvmError'], `${outer} ${inner}`);
+  }
   // Each read that failed leaves it open, but for the coinbase's code, which never runs.
   for (const missing of new Set(log)) {
     const r = await check(behind, { missing: [missing] });
     const needed = !missing.startsWith('code') || missing.includes(contract) || missing.includes(target);
     assert.equal(r.result, needed ? 'unproven' : 'controls', missing);
+    if (needed) assert.ok(r.error instanceof Missing, `${missing}: ${r.error}`);
   }
   // A contract that reads without end costs a bounded number of reads:
   // JUMPDEST PUSH0 MLOAD DUP1 SLOAD POP PUSH1 1 ADD PUSH0 MSTORE PUSH0 JUMP.
