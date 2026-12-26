@@ -49,9 +49,9 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - Completeness proofs for the address index (design sketch, not implemented): a public
   commitment for one view, fraud proofs, and zk proofs that a slice is complete — see
   [docs/completeness-proofs.md](docs/completeness-proofs.md).
-- Tip index for the address index (design sketch, not implemented): the blocks not final
-  yet, in slices named by block hash so that a reorg replaces nothing, without `TRACE` —
-  see *Tip index* in [docs/address-index.md](docs/address-index.md).
+- Tip index for the address index (its publisher, `ethswarm head --addr-tip`, and the
+  browser's reader are built): the blocks not final yet, in pieces named by block hash so that a reorg
+  replaces nothing, without `TRACE`, `EMITTER` and `WORD` — see *Tip index* in [docs/address-index.md](docs/address-index.md).
 - Catalog feed (specification, nothing built): the Swarm feed through which other apps find the
   datasets, their owners and ranges — see [docs/catalog-feed.md](docs/catalog-feed.md).
 - `ethswarm serve` — local web UI to inspect SOCs, blocks, epochs, references and the address
