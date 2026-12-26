@@ -67,6 +67,8 @@ once it has matured (app plan, decision 3).
   search, slice descriptors; `searchSorted`, the binary search over a paged bucket).
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
+- `crates/wasm/js/addr1-tip.mjs`: `Addr1Tip` ([wasm-readers.md](wasm-readers.md), *addr1's tip
+  index*).
 - `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
 
 ## Building and testing

@@ -89,7 +89,7 @@ and pass what `src` throws on unchanged.
 | `VerifyError` (`e2s.mjs`'s) | something did not verify: a forged or corrupt record, or a record that contradicts the chain | an error naming the object; never shows the data |
 | `OutOfWindow` (new, `blocks1.mjs`) | a block before the dataset's first block, or after the trusted one | the range, without reading |
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
-| `FileTooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk before anything else of it is read: a dataset bug, not a forged answer. (An error `src` throws for an answer longer than it asked for is the node's, under "anything else") | an error naming the object; another node gives the same |
+| `FileTooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk before anything else of it is read: a dataset bug, not a forged answer (but see *`Addr1Tip`*, where senders can cause it). (An error `src` throws for an answer longer than it asked for is the node's, under "anything else") | an error naming the object; another node gives the same |
 | `NoParts` (new, `state1.mjs`, a `TypeError`) | the page's configuration names a `nibble` for a flat-cut state1 base, which has no parts | drop the `nibble`; neither retry nor reload |
 | `NoStorage` | `storageAt()` at a version that publishes no storage | no other source helps: say so, or read with `storage()` at `S` |
 | anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
@@ -211,6 +211,37 @@ there but does not verify throws `VerifyError`.
 Role bits, as `src/addr/detect.rs`: `FROM` 0x01, `TO` 0x02, `EMITTER` 0x04, `TOPIC` 0x08,
 `WORD` 0x10, `TRACE` 0x20, `BLOCK` 0x40, `AUTH` 0x80; `ROLES` exports them with their
 names. Slot 0 is the block itself, slot `i + 1` transaction `i`.
+
+### addr1's tip index: `Addr1Tip`
+
+`js/addr1-tip.mjs` reads an address's appearances in the blocks the finalized index does not
+hold yet ([address-index.md](address-index.md), *Tip index*). `owner` is the head publisher's.
+
+`entries(address, hash, head)`: `{entries, block, roles, pieces}`, the entries as
+`Addr1.entries` gives them, newest first and all at once, from the block after `head.lastBlock`
+up to the block `hash`. `hash` must be verified by the caller: `lc1.head()`'s `blockHash`, or a
+parent of it. `head` is what `Addr1.head()` returned. `block` is the number the anchor states for `hash`: compare it
+with the number you verified, where you know it. `pieces` (`[{last, hash}]`) are the blocks
+where the pieces read end, hints for reading headers in parallel; the walk by parent hash
+still decides. One anchor is read (up to three more
+below it, one after the other, where the first does not reach `head`'s last block), then one
+bucket per piece, all at once; a piece read is
+kept, so a block later two chunks are
+read, and more where a lower anchor, a pages file or a spill file is needed.
+
+- **`Missing`:** a record is not there. With `noAnchor` true it is the anchor of `hash`: try the
+  parent's, or show the finalized index alone. Else a bucket or a file (try again, or
+  another node), or an anchor further down, which the publisher may never have written: then the
+  finalized index alone.
+- **`TooFarBehind`:** every record is there, but the finalized index ends more than about 2,000
+  blocks below the head, further than the four anchors read reach: the finalized index alone.
+- **`FileTooLarge`:** not a dataset bug here. Which addresses share a bucket is up to the senders
+  (log topics), so its pages file can be filled past the 4 MiB the reader takes: the finalized
+  index alone, until it holds those blocks.
+- **`VerifyError`:** a record that does not verify, or an anchor whose chain does not hold
+  `head`'s last block. A `head` that reaches past `hash` leaves no entries and nothing to compare.
+
+An entry is the publisher's claim, checked against its block as one of `Addr1`'s.
 
 ## state1
 

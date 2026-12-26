@@ -15,7 +15,8 @@ This note covers both:
   window is open.
 - **Head blocks:** the newest blocks, about half a minute old, shown as unfinalized and
   verified through the light client's optimistic updates. This is the blocks1 and `lc1`
-  share of the plan's M10 (*Head following*); tx1's and addr1's tip indexes stay in M10.
+  share of the plan's M10 (*Head following*); addr1's tip index followed on 2026-12-26, tx1's
+  stays in M10.
 
 The rolling window (M11, old data expiring with a retention length in the origin
 records) is not needed for either. It only matters once a live dataset runs longer than
@@ -158,6 +159,9 @@ about 16 slots old.
   unrecorded when the walk reaches it first; after a reorg away from that tip it does not,
   so a state from an older build is switched after a clean stop of it (Ctrl-C; SIGTERM
   stops cleanly only a build that has issue 177's stop).
+- **addr1's tip index:** `--addr-tip` also publishes the addresses of each block, on the same
+  batch, after the block's tip record and before the optimistic record that leads to it
+  (`address-index.md`, *Tip index*).
 
 ### What the app reads and verifies
 
@@ -198,7 +202,9 @@ about 16 slots old.
   verified against the tip header's transactions root). A search by hash finds them only
   once their block is final and its tx1 unit published, up to about half an hour; tx1's tip
   index is M10's rest.
-- **Address pages:** finalized blocks only, until addr1's tip index (M10's rest).
+- **Address pages:** also the blocks not final yet, listed apart, where the config says
+  `"addrTip": true` ([explorer-app.md](explorer-app.md), *Blocks not final yet*); else finalized
+  blocks only.
 
 ## Order of work
 

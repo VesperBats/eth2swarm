@@ -604,6 +604,7 @@ pub unsafe extern "C" fn lc_check_postage(
 }
 
 pub mod addr1;
+pub mod addr1_tip;
 pub mod blocks1;
 pub mod catalog;
 pub mod state1;
