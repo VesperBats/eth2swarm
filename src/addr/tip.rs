@@ -3,11 +3,12 @@
 //! `ethswarm_verify::addr::tip`'s.
 
 use std::collections::{BTreeMap, btree_map};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use alloy::primitives::B256;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 pub use ethswarm_verify::addr::tip::*;
 
