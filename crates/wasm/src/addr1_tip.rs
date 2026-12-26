@@ -59,7 +59,8 @@ pub unsafe extern "C" fn addr1_tip_bucket_identifier(
 /// ends at block `last`, whose hash is at `last_hash_ptr`: `{ block, first, roles, pieces,
 /// below }`, `first` the first block the anchor covers, `pieces` `[{ level, last, hash, buckets, bucket }]` newest first, `below` the hash of the
 /// block whose anchor goes on below, or null where this one reaches the finalized index
-/// (then checked to be on the same chain, else an error).
+/// (then checked to be on the same chain, else an error; an index that ends past the
+/// anchor's block gets no pieces and is not compared).
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -78,11 +79,6 @@ pub unsafe extern "C" fn addr1_tip_anchor(
         let last_hash = B256::from(unsafe { fixed::<32>(last_hash_ptr) }?);
         let a = unsafe { address(address_ptr) }?;
         let anchor = Anchor::decode(unsafe { input(ptr, len) }, TIP_ROLES, &hash)?;
-        // `above` compares hashes below the anchor's block; the index may end at it.
-        anyhow::ensure!(
-            last != anchor.block || last_hash == hash,
-            "the anchor of block {last} is of another block than the finalized index's last"
-        );
         let (pieces, below) = anchor.above(last, &last_hash)?;
         let pieces: Vec<_> = pieces
             .iter()

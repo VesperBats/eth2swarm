@@ -220,13 +220,18 @@ hold yet ([address-index.md](address-index.md), *Tip index*). `owner` is the hea
 `entries(address, hash, head)`: `{entries, block, roles, pieces}`, the entries as
 `Addr1.entries` gives them, newest first and all at once, from the block after `head.lastBlock`
 up to the block `hash`. `hash` must be verified by the caller: `lc1.head()`'s `blockHash`, or a
-parent of it. `head` is what `Addr1.head()` returned. `pieces` (`[{last, hash}]`) are the blocks
+parent of it. `head` is what `Addr1.head()` returned. `block` is the number the anchor states for `hash`: compare it
+with the number you verified, where you know it. `pieces` (`[{last, hash}]`) are the blocks
 where the pieces read end, hints for reading headers in parallel; the walk by parent hash
-still decides. One anchor is read, then one bucket per piece, all at once; a piece read is
+still decides. One anchor is read (up to three more
+below it, one after the other, where the first does not reach `head`'s last block), then one
+bucket per piece, all at once; a piece read is
 kept, so a block later two chunks are read.
 
 - **`Missing`:** a record is not there. With `noAnchor` true it is the anchor of `hash`: try the
-  parent's, or show the finalized index alone. Else try again, or another node.
+  parent's, or show the finalized index alone. Else a bucket or a file (try again, or
+  another node), or an anchor further down, which the publisher may never have written: then the
+  finalized index alone.
 - **`VerifyError`:** a record that does not verify, or an anchor whose chain does not hold
   `head`'s last block. A `head` that reaches past `hash` leaves no entries and nothing to compare.
 
