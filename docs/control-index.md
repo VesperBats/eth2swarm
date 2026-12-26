@@ -301,12 +301,13 @@ no address after calling other contracts, whose failure may be the EVM module's 
 one must not be shown as the second.
 
 What `owner()` answers is proved as far as the EVM module knows the rules of the block's fork.
-A call that fails further in, because the module does not know an opcode or a precompile, looks
-to its caller like any failed call. If the contract then gives no address, the reader calls the
-entry unproven, also where the inner contract simply has no `owner()`. If the contract catches
-the failure and answers with zero or another address, or fails so in a call to itself, the
-reader cannot tell. To close that gap the module would have to report such failures. After a
-fork, an app must ship a module that knows it.
+A call that fails further in, because the module does not know an opcode, looks to its caller
+like any failed call. If the contract then gives no address, the reader calls the entry
+unproven, also where the inner contract simply has no `owner()`. In rarer cases it cannot tell,
+and the answer may be wrong: the contract catches the failure and answers with zero or another
+address, it calls itself or the block's coinbase, or it uses a precompile the module does not
+know, which looks like an account without code. To close that gap the module would have to
+report such calls. After a fork, an app must ship a module that knows it.
 
 The proof is best made at the newest block with state, not at the head's: that also catches
 an owner removed since. An owner added since is in the next head, about 15 minutes after its

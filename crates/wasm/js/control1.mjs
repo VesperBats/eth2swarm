@@ -131,7 +131,8 @@ export class Control1 extends SlicedIndex {
    * - `{ result: 'unproven', error }`: a record is missing or wrong, the version has no
    *   storage, or `owner()` could not be run (an opcode the
    *   module does not know, out of gas, no address after calls to other contracts) or reads more than `READ_BUDGET`. This says
-   *   nothing about the claim. A record may be there later or at another source; the others stay.
+   *   nothing about the claim. A record may be there later or at another source; the others need another
+   *   block or a newer module, if anything helps.
    */
   async check(controller, { contract, kind }, state1, header, { evm } = {}) {
     const a = bytes(controller, 20);
