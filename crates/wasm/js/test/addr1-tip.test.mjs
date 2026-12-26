@@ -124,3 +124,14 @@ test('a bucket that is not there fails the read, and is read again', async () =>
   assert.equal((await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(479))).entries.length, 4);
   assert.ok(bytes(meta.quiet.address, 20));
 });
+
+test('an anchor below that is not of the block next to the first one\'s is refused', async () => {
+  const r = reader();
+  const { _json } = r;
+  r._json = function (...a) {
+    const got = _json.apply(this, a);
+    if (got.first) got.first += 8;
+    return got;
+  };
+  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(31)), /is of block 39, not 47/);
+});

@@ -208,13 +208,18 @@ impl Anchor {
     /// `last_hash` (the last of a unit), newest first, and the hash of the block whose anchor
     /// goes on below, if this one does not reach that far down. An error when this anchor's
     /// chain does not hold that block: the two indexes disagree. None when the finalized
-    /// index reaches as far.
+    /// index reaches as far; one that reaches past this block is not compared.
     pub fn above(&self, last: u64, last_hash: &B256) -> Result<(Vec<Piece>, Option<B256>)> {
         ensure!(
             (last + 1).is_multiple_of(GROUP_BLOCKS),
             "a finalized index that ends at block {last}, inside a group"
         );
         if last >= self.block {
+            ensure!(
+                last > self.block || self.hash() == *last_hash,
+                "block {last} is {} at the head, and {last_hash} in the finalized index",
+                self.hash()
+            );
             return Ok((Vec::new(), None));
         }
         let mut pieces = self.pieces();
@@ -491,6 +496,9 @@ mod tests {
         assert_eq!(a.above(447, &hash(447)).unwrap().1, Some(hash(487)));
         // The finalized index is as far, or further.
         assert_eq!(a.above(1007, &hash(1007)).unwrap(), (vec![], None));
+        let a = anchor(1007);
+        assert_eq!(a.above(1007, &hash(1007)).unwrap(), (vec![], None));
+        assert!(a.above(1007, &hash(1)).is_err());
     }
 
     #[test]
