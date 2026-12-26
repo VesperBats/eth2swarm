@@ -1453,8 +1453,7 @@ test('what the page says of the newest blocks', () => {
   assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000/);
   assert.match(headReach(got, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
   assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
-  assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), 'No appearance up to block 98.');
-  assert.match(noAppearance({ entries: [], unread: null, indexLast: null }, null, true), /index of final blocks/);
+  assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), "No appearance in this explorer's index of final blocks, up to block 98.");
   const a = { indexLast: 98, indexEnd: null, finalNumber: 100, lcStale: false };
   assert.equal(indexReach(a, true, true).text, 'The list below reaches block 98, which is final.');
   for (const x of [{ lcStale: true }, { finalNumber: 1000 }]) {

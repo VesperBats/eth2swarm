@@ -1715,7 +1715,7 @@ function headRows(address, a, all, seq) {
         } }, `Show ${count(Math.min(rest.length, HEAD_ROWS))} more of ${count(rest.length)}`);
         el.append(more);
       }
-      verifyRows(address, rows, seq);
+      verifyRows(address, rows, seq, true);
     };
     draw(shown);
   };
@@ -1980,7 +1980,7 @@ function fields(pairs) {
 
 let rowChecks = null; // the shown page's checks: `{mine, running, head, due}` (`verifyRows`)
 const rowObservers = new Set(); // the address page's IntersectionObservers (`verifyRows`)
-const HEAD_CHECKS = 3; // the most of the 4 that rows of blocks not final yet may take
+const HEAD_CHECKS = 3; // the most of the 4 that the list of blocks not final yet may take
 
 /**
  * Checks the address page's rows against their blocks, at most 4 at a time, in page order,
@@ -1989,8 +1989,8 @@ const HEAD_CHECKS = 3; // the most of the 4 that rows of blocks not final yet ma
  * (blocks not final yet, then the rest) share the 4, of which the first takes 3 at most:
  * its blocks are reached header by header, and the rest does not wait for them.
  */
-function verifyRows(address, rows, mine) {
-  // `mine`: the render that draws these rows (`render`'s `seq`).
+function verifyRows(address, rows, mine, newest = false) {
+  // `mine`: the render that draws these rows (`render`'s `seq`); `newest`: the list of blocks not final yet.
   if (mine !== renderSeq) return; // the page was left while its rows were read
   if (rowChecks?.mine !== mine) rowChecks = { mine, running: 0, head: 0, due: [] };
   const pool = rowChecks;
@@ -2022,11 +2022,11 @@ function verifyRows(address, rows, mine) {
   };
   const pump = () => {
     while (pool.running < 4) {
-      const next = due.findIndex((x) => !x.e.from || pool.head < HEAD_CHECKS);
+      const next = due.findIndex((x) => !x.newest || pool.head < HEAD_CHECKS);
       if (next < 0) return;
       const [x] = due.splice(next, 1);
       if (!x.tr.isConnected) continue; // the page was left
-      const head = x.e.from ? 1 : 0;
+      const head = x.newest ? 1 : 0;
       pool.running++;
       pool.head += head;
       check(x).finally(() => {
@@ -2040,6 +2040,7 @@ function verifyRows(address, rows, mine) {
     if (done.has(x)) return;
     done.add(x);
     x.status.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), 'checking…');
+    x.newest = newest;
     due.push(x);
     due.sort((a, b) => (a.tr.compareDocumentPosition(b.tr) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     pump();
