@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, headReach, HEAD_MISSING, noAppearance } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, headReach, headFailed, noAppearance } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -1696,10 +1696,9 @@ function headRows(address, a, all, seq) {
     try {
       got = await askx('addressHead', { address, above: a.indexTop, listed: all ? 0xff : LIST_ROLES });
     } catch (e) {
-      if (e.name !== 'Missing') console.warn('the newest blocks\' index:', e);
-      return void el.replaceChildren(h('p', { class: e.name === 'Missing' ? 'muted' : 'warn' },
-        e.name === 'Missing' ? `This node did not return the index of the blocks that are not final yet${HEAD_MISSING}`
-          : `The blocks that are not final yet could not be read (${shownAsData(e.message ?? String(e), 300)})${HEAD_MISSING}`));
+      const { text, node } = headFailed(e);
+      if (!node) console.warn('the newest blocks\' index:', e);
+      return void el.replaceChildren(h('p', { class: node ? 'muted' : 'warn' }, text));
     }
     const shown = (got?.entries ?? []).filter((e) => all || e.roles & LIST_ROLES);
     el.replaceChildren(h('p', { class: 'muted' }, headReach(got, shown.length, all)));

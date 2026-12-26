@@ -184,6 +184,13 @@ export function indexReach(a, balances, head = false) {
 /** What follows when the blocks not final yet could not be read. */
 export const HEAD_MISSING = ', so newer transactions can be missing here. They appear in the list once they are final and indexed, usually 15 to 40 minutes after they were sent.';
 
+/** What the page says when `Chain.addressHead` failed with `e`: `{text, node}`, `node` true when the node's lack of records is all it is. */
+export function headFailed(e) {
+  if (e.name === 'Missing') return { text: `This node did not return the index of the blocks that are not final yet${HEAD_MISSING}`, node: true };
+  if (e.name === 'TooFarBehind') return { text: 'The index of final blocks is too far behind the newest blocks for those between to be listed, so newer transactions are missing here until it has caught up.', node: false };
+  return { text: `The blocks that are not final yet could not be read (${shownAsData(e.message ?? String(e), 300)})${HEAD_MISSING}`, node: false };
+}
+
 /**
  * What the page says of the blocks past the finalized index: `got` is `Chain.addressHead`'s
  * answer, `shown` the number of its entries the page lists, `all` whether it lists every role.

@@ -143,7 +143,9 @@ the estimate from the start of the run. Measured on 768 recent blocks on 2026-12
   restarts it after 3 minutes without a published slot. `ADDR_TIP=1` in the unit makes it publish
   addr1's tip index too ([address-index.md](address-index.md), *Tip index*), from a checkout whose
   `run-head.sh` and build know it; not on yet (2026-12-26). The explorer's config names the index
-  (`addrTip`) only after that.
+  (`addrTip`) only after that, and after a look at how long blocks take: the time between
+  `head: published` lines while the index is filled (after each new head batch too) and where a
+  group of 8 blocks ends. The dry run of 2026-12-26 kept its uploads in memory.
   On devcon1 it runs from the follower's checkout `~/e2s-mainnet-lc1` since 2026-12-24
   (drop-in `e2s-mainnet-head.service.d/build.conf`): the build in `~/e2s-mainnet` is from
   before zstd and must not run on this state again: it would store tip records uncompressed

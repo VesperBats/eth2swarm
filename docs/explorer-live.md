@@ -15,7 +15,8 @@ This note covers both:
   window is open.
 - **Head blocks:** the newest blocks, about half a minute old, shown as unfinalized and
   verified through the light client's optimistic updates. This is the blocks1 and `lc1`
-  share of the plan's M10 (*Head following*); tx1's and addr1's tip indexes stay in M10.
+  share of the plan's M10 (*Head following*); addr1's tip index followed on 2026-12-26, tx1's
+  stays in M10.
 
 The rolling window (M11, old data expiring with a retention length in the origin
 records) is not needed for either. It only matters once a live dataset runs longer than

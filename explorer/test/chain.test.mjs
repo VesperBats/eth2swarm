@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, indexReach, headReach, INDEX_LATE, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, indexReach, headReach, headFailed, INDEX_LATE, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -1493,6 +1493,9 @@ test('what the page says of the newest blocks', () => {
   assert.match(headReach({ ...got, signed: 26_700_002 }, 0, false), /up to block 26,700,000 \(the sync committee signed up to block 26,700,002, which is not indexed\)/);
   assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000, the newest signed one this node returned\./);
   assert.match(headReach(paid, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
+  assert.match(headFailed({ name: 'Missing' }).text, /^This node did not return/);
+  assert.match(headFailed({ name: 'TooFarBehind', message: 'x' }).text, /^The index of final blocks is too far behind/);
+  assert.match(headFailed(new Error('odd')).text, /\(odd\)/);
   assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
   assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), "No appearance in this explorer's index of final blocks, up to block 98.");
   const a = { indexLast: 98, indexEnd: null, finalNumber: 100, lcStale: false };

@@ -231,8 +231,10 @@ read, and more where a lower anchor, a pages file or a spill file is needed.
 
 - **`Missing`:** a record is not there. With `noAnchor` true it is the anchor of `hash`: try the
   parent's, or show the finalized index alone. Else a bucket or a file (try again, or
-  another node), or an anchor further down, which the publisher may never have written, or the
-  finalized index lies further down than four anchors reach: then the finalized index alone.
+  another node), or an anchor further down, which the publisher may never have written: then the
+  finalized index alone.
+- **`TooFarBehind`:** every record is there, but the finalized index ends more than about 2,000
+  blocks below the head, further than the four anchors read reach: the finalized index alone.
 - **`FileTooLarge`:** not a dataset bug here. Which addresses share a bucket is up to the senders
   (log topics), so its pages file can be filled past the 4 MiB the reader takes: the finalized
   index alone, until it holds those blocks.

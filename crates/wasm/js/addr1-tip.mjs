@@ -20,6 +20,14 @@ const KEPT = 1024;
  */
 const MAX_FILE = 4 << 20;
 
+/** The finalized index ends further below the head than the anchors read reach: no record is missing. */
+export class TooFarBehind extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'TooFarBehind';
+  }
+}
+
 const newestFirst = (a, b) => b.block - a.block || b.slot - a.slot;
 
 export class Addr1Tip {
@@ -44,6 +52,7 @@ export class Addr1Tip {
    * `pieces` `[{ last, hash }]`, newest first: the blocks where the pieces read end, as hints
    * for reading their headers (parent hashes decide). `Missing` when a record is not there,
    * with `noAnchor` true when it is the anchor of `hash` itself (its parent may have one);
+   * `TooFarBehind` when four anchors do not reach down to `head`;
    * `FileTooLarge` when the address's bucket was filled past `MAX_FILE`; a
    * `VerifyError` when the anchor's chain does not hold the finalized index's last block. An
    * index that reaches past `hash` leaves no entries, and nothing to compare.
@@ -55,7 +64,7 @@ export class Addr1Tip {
     let top = null;
     let next = UNKNOWN; // the block the next anchor below must be of
     for (let at = hash, i = 0; at !== null; i++) {
-      if (i === ANCHORS) throw new Missing(`the tip index ends above block ${head.lastBlock}, more than ${ANCHORS} anchors below its newest`);
+      if (i === ANCHORS) throw new TooFarBehind(`the tip index ends above block ${head.lastBlock}, more than ${ANCHORS} anchors below its newest`);
       const h = bytes(at, 32);
       const id = this.e2s._call([h], (hp) => this.e2s.x.addr1_tip_anchor_identifier(BigInt(this.chainId), hp));
       const payload = await readSoc(this.e2s, this.src, id, this.owner, `addr1 tip:${hex(h)}`).catch((e) => {

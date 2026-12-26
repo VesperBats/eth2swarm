@@ -961,8 +961,10 @@ it. So:
   goes on where it stopped with a later block (after a pause of five seconds), and after a failure leaves its node alone for a
   minute;
 - an anchor may be missing: where the publisher starts, or could not read or build a piece.
-  That never holds the head back. Only a put that Bee refuses does, as for a tip record: the
-  block is published again, unchanged.
+  That never holds the head back. Putting the pieces does, as for a tip record: the block's
+  optimistic record waits until Bee has them (about 7 objects a block, 40 where a group ends, 90
+  a block while the index is filled), and after a put that Bee refuses the block is published
+  again, unchanged.
 
 An anchor always names all of its 512 blocks. A publisher that starts, or stopped for long,
 first publishes the groups below the head that are missing, two per block, and no anchor until

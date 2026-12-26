@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { load, hex, VerifyError } from '../e2s.mjs';
-import { Addr1Tip } from '../addr1-tip.mjs';
+import { Addr1Tip, TooFarBehind } from '../addr1-tip.mjs';
 import { Missing } from '../swarm.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -158,6 +158,6 @@ test('four anchors are read at most', async () => {
   const seen = [];
   const r = reader({ seen });
   r._json = () => ({ block: LAST, first: 1, roles: meta.roles, pieces: [], below: meta.hashes[LAST] });
-  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(31)), (e) => e instanceof Missing && !e.noAnchor && /more than 4 anchors/.test(e.message));
+  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(31)), (e) => e instanceof TooFarBehind && /more than 4 anchors/.test(e.message));
   assert.equal(seen.length, 4);
 });
