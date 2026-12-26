@@ -671,6 +671,10 @@ enum Command {
         /// kind 29).
         #[arg(long, value_enum)]
         blocks1_codec: Option<blocks1::pack::Compression>,
+        /// Also publish addr1's tip index of each block (docs/address-index.md, "Tip index
+        /// (unfinalized blocks)"), on the same batch.
+        #[arg(long)]
+        addr_tip: bool,
     },
     /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
     /// every finalized block from --from on, streamed to Bee, or with --out written to one
@@ -2003,6 +2007,7 @@ async fn main() -> Result<()> {
             concurrency,
             max_fill,
             blocks1_codec,
+            addr_tip,
         } => {
             let args = head::HeadArgs {
                 state,
@@ -2014,6 +2019,7 @@ async fn main() -> Result<()> {
                 grace_days: addr::stamps::GRACE_DAYS,
                 slot_secs: addr::stamps::SLOT_SECS,
                 codec: blocks1_codec,
+                addr_tip,
             };
             head::cli(&provider, &bee, &key, args).await?;
         }

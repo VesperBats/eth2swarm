@@ -515,7 +515,7 @@ head a client reads blocks1's tip records (`ethswarm head`, explorer-live.md) an
 their receipts itself: about 10 chunks a block today, for up to about 100 blocks. That suits
 a filter that asks for new logs since its last look; for every query it is about 1,000
 chunks. A tip index named by block hash, like addr1's, would cut that to one bucket per
-level and value (*Options*, F).
+piece and value (*Options*, F).
 
 ## Building the history
 
@@ -781,7 +781,7 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 | C | **Unit:** 1 block (proposed) / 64 blocks, as addr1 | 64: no slices below 64 blocks, saving most of levels 0–5 | the index stops at the last 64-block boundary below `F` (13–32 minutes behind); the reader covers up to 63 more blocks from blocks1's receipts (about 640 chunks) | 1 block |
 | D | **Spill threshold** 256 / 1024 (proposed) | 1024: −27 % for long slices | none, if paging stays rare | 1024, after the builder measures paging |
 | E | **Fingerprint** 8 / 6 bytes | 6: about −5 % | a false candidate in about one lookup in 10^11, costing one receipts file | owner's call (as tx1's open point 2) |
-| F | **Tip index** for unfinalized blocks (addr1's design, by block hash) | of the order of addr1's tip estimate, about 40 chunks a block, on short batches | the newest 13–19 minutes cost one bucket per level and value, not 10 chunks per block | later, when a reader needs logs at the head |
+| F | **Tip index** for unfinalized blocks (addr1's design, by block hash) | of the order of addr1's tip index, 11.6 chunks a block on the head publisher's batch | the newest 13–19 minutes cost one bucket per piece and value, not 10 chunks per block | later, when a reader needs logs at the head |
 | G | **Reuse addr1** for address keys | logs1 keeps only non-address topics: less than half the entries | addr1 has no topic position, is per transaction, and mixes `FROM`, `TO`, `WORD`, `TRACE` into the same records; a filter on an emitter reads all of them | no |
 | H | **No index, bloom sweep only** (headers, then receipts where the bloom passes) | none for logs1 | complete and trustless, but about 4 chunks a block today per key: a day ≈ 30,000 chunks | as the completeness check (above), not as the index |
 | I | **Index from a later block** (where blocks1 starts) instead of genesis | from the Merge, about two thirds of the entries: a copy of ≈ 7.6 M chunks instead of 11.4 M | blocks before `S` not covered until the start moves back with blocks1 | chosen (decision 3) |

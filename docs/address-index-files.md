@@ -133,8 +133,8 @@ per level) without reading the rest.
 Example: the descriptor of slice (3,0) on mainnet is the SOC whose identifier is
 `keccak256("eth:1:addr1:slice:3:0")` and whose address is `keccak256(that ‖ importer)`.
 
-The design sketch of a **tip index** for unfinalized blocks (address-index.md, *Tip index*) adds
-identifiers named by block hash. It is not implemented, and nothing in this file covers it.
+The **tip index** for unfinalized blocks (address-index.md, *Tip index*) adds identifiers named
+by block hash, and records of kinds 7 and 8. Nothing in this file covers it.
 
 ### 4.2 Common header
 
