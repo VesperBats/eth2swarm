@@ -3,14 +3,21 @@
 // module checks and decodes every record (`ethswarm_verify::addr::tip`); this file reads
 // them. Everything is named by block hash, so a record read once is right for good.
 
-import { bytes, hex, VerifyError } from './e2s.mjs';
+import { bytes, hex } from './e2s.mjs';
 import { Missing, readFile, readSoc } from './swarm.mjs';
 
+/** "The number is not known", to the module. */
+const UNKNOWN = (1n << 64n) - 1n;
 /** Anchors read one below another at most: 512 blocks each. */
 const ANCHORS = 4;
 /** Pieces' answers kept, per piece and address, for the next read a block later. */
 const KEPT = 1024;
-/** The largest spill or pages file of a piece: far above what 8 blocks can hold. */
+/**
+ * The largest spill or pages file read of a piece. A spill file, one address's transactions in 8
+ * blocks, stays far below it. A pages file need not: what falls into one bucket is up to the
+ * senders (log topics), who can fill one past this; then its addresses' lookups throw
+ * `FileTooLarge` until the finalized index holds those blocks.
+ */
 const MAX_FILE = 4 << 20;
 
 const newestFirst = (a, b) => b.block - a.block || b.slot - a.slot;
@@ -36,7 +43,8 @@ export class Addr1Tip {
    * `block` the number the anchor gives that block, `roles` the bits the tip index detects,
    * `pieces` `[{ last, hash }]`, newest first: the blocks where the pieces read end, as hints
    * for reading their headers (parent hashes decide). `Missing` when a record is not there,
-   * with `noAnchor` true when it is the anchor of `hash` itself (its parent may have one); a
+   * with `noAnchor` true when it is the anchor of `hash` itself (its parent may have one);
+   * `FileTooLarge` when the address's bucket was filled past `MAX_FILE`; a
    * `VerifyError` when the anchor's chain does not hold the finalized index's last block. An
    * index that reaches past `hash` leaves no entries, and nothing to compare.
    */
@@ -45,7 +53,7 @@ export class Addr1Tip {
     const lastHash = bytes(head.lastBlockHash, 32);
     const pieces = [];
     let top = null;
-    let next = null; // the block the next anchor below must be of
+    let next = UNKNOWN; // the block the next anchor below must be of
     for (let at = hash, i = 0; at !== null; i++) {
       if (i === ANCHORS) throw new Missing(`the tip index ends above block ${head.lastBlock}, more than ${ANCHORS} anchors below its newest`);
       const h = bytes(at, 32);
@@ -54,10 +62,9 @@ export class Addr1Tip {
         throw i === 0 && e instanceof Missing ? Object.assign(e, { noAnchor: true }) : e;
       });
       const got = this._json([h, lastHash, a, payload], (hp, _h, lp, _l, ap, _a, p, n) =>
-        this.e2s.x.addr1_tip_anchor(hp, BigInt(head.lastBlock), lp, ap, p, n),
+        this.e2s.x.addr1_tip_anchor(hp, next, BigInt(head.lastBlock), lp, ap, p, n),
       );
-      if (next !== null && got.block !== next) throw new VerifyError(`addr1 tip:${hex(h)} is of block ${got.block}, not ${next}`);
-      next = got.first - 1;
+      if (got.below !== null) next = BigInt(got.first - 1);
       top ??= got;
       pieces.push(...got.pieces);
       at = got.below;
@@ -97,7 +104,7 @@ export class Addr1Tip {
     let { records } = hit;
     if (!records) {
       const file = await readFile(this.e2s, this.src, bytes(hit.pagesRef, 32), { max: MAX_FILE }, `the pages of ${name}:${p.bucket}`);
-      records = this._json([a, file], (ap, _, q, n) => x.addr1_tip_pages(p.level, last, hit.count, ap, q, n));
+      records = this._json([a, file], (ap, _, q, n) => x.addr1_tip_pages(p.level, last, hit.count, hit.pages, ap, q, n));
     }
     // More than one record only on a fingerprint collision.
     const entries = await Promise.all(records.map(async (r) => {

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { load, bytes, hex, VerifyError } from '../e2s.mjs';
+import { load, hex, VerifyError } from '../e2s.mjs';
 import { Addr1Tip } from '../addr1-tip.mjs';
 import { Missing } from '../swarm.mjs';
 
@@ -39,7 +39,7 @@ function file(reference) {
   return Uint8Array.from(parts);
 }
 
-function reader({ drop = [], seen = [] } = {}) {
+function reader({ drop = [], seen = [], files = [] } = {}) {
   const src = {
     async chunk(address) {
       const a = hex(address);
@@ -47,6 +47,7 @@ function reader({ drop = [], seen = [] } = {}) {
       return drop.includes(a) ? null : (chunks.get(a) ?? null);
     },
     async bytes(reference) {
+      files.push(reference);
       return file(reference);
     },
   };
@@ -72,6 +73,24 @@ test('an address\'s entries above the finalized index, newest first', async () =
   assert.deepEqual((await r.entries(`0x${'55'.repeat(20)}`, meta.hashes[LAST], finalized(479))).entries, []);
   // The finalized index reaches as far.
   assert.deepEqual((await r.entries(meta.quiet.address, meta.hashes[LAST], { lastBlock: 607, lastBlockHash: meta.hashes[0] })).entries, []);
+});
+
+test('an address in a paged bucket: its pages file is read whole', async () => {
+  const files = [];
+  const r = reader({ files });
+  const { address, entries } = meta.once;
+  assert.deepEqual((await r.entries(address, meta.hashes[LAST], finalized(479))).entries, entries);
+  assert.equal(files.length, 1);
+  assert.ok(file(files[0]).length > 4096, 'more than one page');
+  // A bucket that states another number of pages than its file has.
+  const s = reader();
+  const { _json } = s;
+  s._json = function (...a) {
+    const got = _json.apply(this, a);
+    if (got.pages) got.pages++;
+    return got;
+  };
+  await assert.rejects(s.entries(address, meta.hashes[LAST], finalized(479)), (e) => e instanceof VerifyError && /has 2 pages, its record says 3/.test(e.message));
 });
 
 test('a block later only the new piece and its anchor are read', async () => {
@@ -122,7 +141,6 @@ test('a bucket that is not there fails the read, and is read again', async () =>
   await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(479)), Missing);
   drop.length = 0;
   assert.equal((await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(479))).entries.length, 4);
-  assert.ok(bytes(meta.quiet.address, 20));
 });
 
 test('an anchor below that is not of the block next to the first one\'s is refused', async () => {
@@ -133,5 +151,13 @@ test('an anchor below that is not of the block next to the first one\'s is refus
     if (got.first) got.first += 8;
     return got;
   };
-  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(31)), /is of block 39, not 47/);
+  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(31)), (e) => e instanceof VerifyError && /is of block 39, not 47/.test(e.message));
+});
+
+test('four anchors are read at most', async () => {
+  const seen = [];
+  const r = reader({ seen });
+  r._json = () => ({ block: LAST, first: 1, roles: meta.roles, pieces: [], below: meta.hashes[LAST] });
+  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(31)), (e) => e instanceof Missing && !e.noAnchor && /more than 4 anchors/.test(e.message));
+  assert.equal(seen.length, 4);
 });

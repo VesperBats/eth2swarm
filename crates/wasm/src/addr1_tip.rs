@@ -54,7 +54,8 @@ pub unsafe extern "C" fn addr1_tip_bucket_identifier(
     })())
 }
 
-/// The anchor (a verified SOC payload) of the block whose hash is at `hash_ptr`, and what a
+/// The anchor (a verified SOC payload) of the block whose hash is at `hash_ptr` and whose number
+/// is `expected` (`u64::MAX`: not known), and what a
 /// lookup of the 20-byte address at `address_ptr` reads of it above a finalized index that
 /// ends at block `last`, whose hash is at `last_hash_ptr`: `{ block, first, roles, pieces,
 /// below }`, `first` the first block the anchor covers, `pieces` `[{ level, last, hash, buckets, bucket }]` newest first, `below` the hash of the
@@ -67,6 +68,7 @@ pub unsafe extern "C" fn addr1_tip_bucket_identifier(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn addr1_tip_anchor(
     hash_ptr: *const u8,
+    expected: u64,
     last: u64,
     last_hash_ptr: *const u8,
     address_ptr: *const u8,
@@ -78,7 +80,12 @@ pub unsafe extern "C" fn addr1_tip_anchor(
         let hash = B256::from(unsafe { fixed::<32>(hash_ptr) }?);
         let last_hash = B256::from(unsafe { fixed::<32>(last_hash_ptr) }?);
         let a = unsafe { address(address_ptr) }?;
-        let anchor = Anchor::decode(unsafe { input(ptr, len) }, TIP_ROLES, &hash)?;
+        let anchor = Anchor::decode(
+            unsafe { input(ptr, len) },
+            TIP_ROLES,
+            &hash,
+            (expected != u64::MAX).then_some(expected),
+        )?;
         let (pieces, below) = anchor.above(last, &last_hash)?;
         let pieces: Vec<_> = pieces
             .iter()
@@ -134,7 +141,7 @@ pub unsafe extern "C" fn addr1_tip_records(
 }
 
 /// The address's records in the whole pages file (checked against its reference already) of a
-/// paged bucket of a piece, `count` records as the bucket states.
+/// paged bucket of a piece, `count` records on `pages` pages as the bucket states.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -143,6 +150,7 @@ pub unsafe extern "C" fn addr1_tip_pages(
     level: u8,
     last: u64,
     count: u32,
+    pages: u32,
     address_ptr: *const u8,
     ptr: *const u8,
     len: usize,
@@ -151,7 +159,7 @@ pub unsafe extern "C" fn addr1_tip_pages(
         // SAFETY: the caller's inputs.
         let a = unsafe { address(address_ptr) }?;
         let p = piece(level, last, 1)?;
-        let r = tip::paged_records(&p, unsafe { input(ptr, len) }, count, &a)?;
+        let r = tip::paged_records(&p, unsafe { input(ptr, len) }, count, pages, &a)?;
         json_out(records_json(&r))
     })())
 }

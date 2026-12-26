@@ -4,7 +4,8 @@
 //!
 //! Blocks 0 to 556 with made-up hashes. Published are block 39, and 552 to 556, whose anchors
 //! name 64 groups each and reach down to block 40, so that a lookup goes on at block 39's. Address `busy` is in every block 40 times (its records are spilled in a
-//! group); `quiet` in a few; 400 more once each in block 549, a paged bucket of its group.
+//! group); `quiet` in a few; 400 more once each in block 549, all in one bucket of its group, which
+//! is paged (`addr1-tip.test.mjs` holds that its pages file is read).
 
 use super::detect::{Appearance, role};
 use super::tip::*;
@@ -28,6 +29,15 @@ fn quiet_at(n: u64) -> bool {
     [35, 56, 471, 479, 480, 549, 552, 556].contains(&n)
 }
 
+/// 400 addresses of one bucket, at any bucket count up to 32.
+fn crowd() -> Vec<Address> {
+    (0..u64::MAX)
+        .map(|i| Address::from_word(keccak256(i.to_be_bytes())))
+        .filter(|a| keccak256(a)[0] < 8)
+        .take(400)
+        .collect()
+}
+
 fn block(n: u64) -> Indexed {
     let app = |slot, address, roles| Appearance {
         block: n,
@@ -42,8 +52,7 @@ fn block(n: u64) -> Indexed {
         appearances.push(app(3, Address::repeat_byte(0x9e), role::TOPIC));
     }
     if n == 549 {
-        for i in 0..400u64 {
-            let a = Address::from_word(keccak256(i.to_be_bytes()));
+        for (i, a) in crowd().into_iter().enumerate() {
             appearances.push(app(1 + i as u32, a, role::FROM));
         }
     }
@@ -119,7 +128,7 @@ async fn store() -> Vec<u8> {
         )
     };
     let (busy, quiet) = (Address::repeat_byte(0xb5), Address::repeat_byte(0x9e));
-    let once = Address::from_word(keccak256(7u64.to_be_bytes()));
+    let once = crowd()[7];
     let hex = |a: Address| a.to_string().to_lowercase();
     let meta = json!({
         "owner": hex(owner.address()),

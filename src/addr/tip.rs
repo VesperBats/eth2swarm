@@ -445,9 +445,11 @@ mod tests {
             match bucket_records(payload.unwrap(), TIP_ROLES, &piece, a).unwrap() {
                 BucketHit::Records(r) => (r, false),
                 BucketHit::Paged {
-                    count, pages_ref, ..
+                    count,
+                    pages,
+                    pages_ref,
                 } => (
-                    paged_records(&piece, file(&pages_ref).unwrap(), count, a).unwrap(),
+                    paged_records(&piece, file(&pages_ref).unwrap(), count, pages, a).unwrap(),
                     true,
                 ),
             }
