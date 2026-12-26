@@ -124,9 +124,9 @@ footer strong { color: var(--fg-2); }
 /* In or out on an address page row (`movementText`): a word, so it reads without colour too. */
 .dir { font-weight: 600; }
 /* An address page's rows of blocks that are not final yet: set apart from the list below them,
-   and said in words, so it reads without colour too. */
-tr.unfinal > td:first-child { border-left: 2px solid var(--warn); padding-left: 0.6rem; }
-.unfinal .tag { color: var(--warn); font: 0.75rem/1.4 var(--font-mono); }
+   and said in words, so it reads without colour too. (`unfinal`: the home page's head rows.) */
+tr.newest > td:first-child { border-left: 2px solid var(--warn); padding-left: 0.6rem; }
+.newest .tag { color: var(--warn); font: 0.75rem/1.4 var(--font-mono); }
 .todo { color: var(--muted); font-style: italic; }
 .guess { color: var(--muted); font-style: italic; }
 .prompt { border: 1px solid var(--line); border-left: 2px solid var(--warn); background: var(--surface); padding: 0.6rem 1rem; margin: 0.75rem 0; }
@@ -281,8 +281,8 @@ tr.topup input:not(:disabled) { background: var(--bg); }
   table.cards tr.fund-low, table.cards tr.fund-critical, table.cards tr.fund-expired { border-left: 2px solid currentColor; padding-left: 0.6rem; }
   tr.fund-low { color: var(--warn); }
   tr.fund-critical, tr.fund-expired { color: var(--crit); }
-  table.cards tr.unfinal { border-left: 2px solid var(--warn); padding-left: 0.6rem; }
-  table.cards tr.unfinal > td:first-child { border-left: 0; padding-left: 0; }
+  table.cards tr.newest { border-left: 2px solid var(--warn); padding-left: 0.6rem; }
+  table.cards tr.newest > td:first-child { border-left: 0; padding-left: 0; }
   table.cards td:has(> button:only-child) { grid-column: 1 / -1; }
   table.cards td > button:only-child { width: 100%; }
 }

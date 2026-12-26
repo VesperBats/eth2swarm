@@ -638,8 +638,8 @@ export class Chain {
   /**
    * A block above the newest finalized one, from the head (`headBlocks`): its tip header,
    * reached by parent hash from the newest optimistic update, and its body and receipts
-   * checked against it. Not final: `{header, body, receipts, receiptsAnswer, top}`, never
-   * cached. Null when there is no head, or the walk does not reach `n` (a reorg, a record
+   * checked against it. Not final: `{header, body, receipts, receiptsAnswer, top}`. Only its
+   * files are kept, by its hash (`#tipBlock`), never the block for its number. Null when there is no head, or the walk does not reach `n` (a reorg, a record
    * not there).
    */
   async #headBlock(n) {
