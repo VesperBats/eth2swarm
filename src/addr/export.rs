@@ -256,7 +256,7 @@ impl ExportLog {
                     meta.owner
                 );
                 ensure!(
-                    found.trial == meta.trial,
+                    found.trial.is_some() == meta.trial.is_some(),
                     "{} is {}, this run writes {}: one directory for each",
                     dir.display(),
                     what(&found),

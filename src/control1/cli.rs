@@ -436,7 +436,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             }
             if contradicted > 0 {
                 println!(
-                    "{contradicted} of those are owners by an event that the contract's owner() \
+                    "{contradicted} of the entries read are owners by an event that the contract's owner() \
                      did not answer then: the browser's proof refutes such an entry"
                 );
             }

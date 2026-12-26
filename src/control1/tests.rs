@@ -619,14 +619,19 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     // Safes 2, 3 and 5 (broken: no controllers) are left; two would be missing.
     let r = run(&[block.clone(), json!([])], options(1, vec![], false)).await;
     assert!(r.is_err(), "a node without the logs");
-    // A later pass begins no later, whether or not it could begin at all before.
-    for _ in 0..2 {
-        let mut o = options(1, vec![], false);
-        (o.pass, o.logs_from) = (2, 5);
-        let r = run(std::slice::from_ref(&block), o).await;
-        let e = format!("{:#}", r.err().unwrap());
-        assert!(e.contains("begins no later"), "{e}");
-    }
+    // A later pass begins no later, and refused so, the pass before keeps its place.
+    let mut o = options(1, vec![], false);
+    (o.pass, o.logs_from) = (2, 5);
+    let r = run(std::slice::from_ref(&block), o).await;
+    let e = format!("{:#}", r.err().unwrap());
+    assert!(e.contains("begins no later"), "{e}");
+    let s = super::state::State::open(&d).unwrap().unwrap();
+    let read = Seed::Resolve {
+        logs_from: SEEDED_AT + 1,
+        walk: None,
+    };
+    assert_eq!((s.meta().pass, &s.meta().seed), (1, &read));
+    drop(s);
     // The place is past them: only another pass reads them. Out of time, it is begun.
     let pass = |n| Options {
         pass: n,

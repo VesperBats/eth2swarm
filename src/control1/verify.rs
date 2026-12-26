@@ -351,6 +351,9 @@ pub async fn check_chain<C: Chain>(chain: &C, report: &Report) -> Result<()> {
     Ok(())
 }
 
+/// Sampled owners left unchecked for the node's time before the sample is given up.
+const TIMEOUTS_MAX: u64 = 10;
+
 /// Reads the sampled entries' contracts at the block their part ends with: a controller with
 /// the entry's fingerprint must control each. The node needs those blocks' state. An owner is
 /// an event's word, which the contract may not stand by: how many `owner()` contradicts is
@@ -367,7 +370,8 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
         if e.kind == OWNER {
             let owner = match chain.owner(at, e.contract).await {
                 Ok(owner) => owner,
-                Err(e) if timed_out(&e) => {
+                // One contract's code may keep a node busy; more of them is the node.
+                Err(e) if timed_out(&e) && unknown < TIMEOUTS_MAX => {
                     tracing::warn!("{e:#}");
                     unknown += 1;
                     continue;

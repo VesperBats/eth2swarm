@@ -348,7 +348,22 @@ pub async fn run(
             b.hash,
             state.meta().hash
         );
-        if o.pass > state.meta().pass {
+        let another = o.pass > state.meta().pass;
+        let (since, next) = match state.meta().seed {
+            Seed::Resolve { logs_from, .. } if logs_from > 0 && !another => {
+                (state.meta().logs_since.unwrap_or(0), logs_from)
+            }
+            _ => (o.logs_from, o.logs_from),
+        };
+        // A later pass keeps the owners of the ones before, but would call them missing.
+        // Refused before the running pass loses its place.
+        ensure!(
+            state.meta().logs_since.is_none_or(|n| since <= n),
+            "--logs-from {since}: a pass before read the logs from block {} on, and a later one \
+             begins no later",
+            state.meta().logs_since.unwrap_or(0)
+        );
+        if another {
             state.save(|m| {
                 m.seed = Seed::Resolve {
                     logs_from: 0,
@@ -357,18 +372,6 @@ pub async fn run(
                 m.pass = o.pass;
             })?;
         }
-        let (since, next) = match state.meta().seed {
-            Seed::Resolve { logs_from: 0, .. } => (o.logs_from, o.logs_from),
-            Seed::Resolve { logs_from, .. } => (state.meta().logs_since.unwrap_or(0), logs_from),
-            _ => unreachable!("matched above"),
-        };
-        // A later pass keeps the owners of the ones before, but would call them missing.
-        ensure!(
-            state.meta().logs_since.is_none_or(|n| since <= n),
-            "--logs-from {since}: a pass before read the logs from block {} on, and a later one \
-             begins no later",
-            state.meta().logs_since.unwrap_or(0)
-        );
         if needs_old_logs(chain_id, since, next, state.meta().block) {
             has_old_logs(&rpc).await?;
         }
