@@ -2,9 +2,9 @@
 //! (`crates/wasm/tests/addr1-tip-store.bin`), as the publisher writes it. Regenerate with
 //! `E2S_REGENERATE=1 cargo test tip_fixture`.
 //!
-//! Blocks 0 to 1100 with made-up hashes, published from block 1096 on, so that every anchor
-//! names 64 groups. Address `busy` is in every block 40 times (its records are spilled in a
-//! group); `quiet` in a few; 400 more once each in block 1093, a paged bucket of its group.
+//! Blocks 0 to 556 with made-up hashes. Published are block 39, and 552 to 556, whose anchors
+//! name 64 groups each and reach down to block 40, so that a lookup goes on at block 39's. Address `busy` is in every block 40 times (its records are spilled in a
+//! group); `quiet` in a few; 400 more once each in block 549, a paged bucket of its group.
 
 use super::detect::{Appearance, role};
 use super::tip::*;
@@ -18,14 +18,14 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-const LAST: u64 = 1100;
+const LAST: u64 = 556;
 
 fn hash(n: u64) -> B256 {
     keccak256(format!("tip-block-{n}"))
 }
 
 fn quiet_at(n: u64) -> bool {
-    [600, 1015, 1023, 1024, 1093, 1096, 1100].contains(&n)
+    [35, 56, 471, 479, 480, 549, 552, 556].contains(&n)
 }
 
 fn block(n: u64) -> Indexed {
@@ -41,7 +41,7 @@ fn block(n: u64) -> Indexed {
     if quiet_at(n) {
         appearances.push(app(3, Address::repeat_byte(0x9e), role::TOPIC));
     }
-    if n == 1093 {
+    if n == 549 {
         for i in 0..400u64 {
             let a = Address::from_word(keccak256(i.to_be_bytes()));
             appearances.push(app(1 + i as u32, a, role::FROM));
@@ -49,7 +49,8 @@ fn block(n: u64) -> Indexed {
     }
     Indexed {
         number: n,
-        parent: hash(n - 1),
+        // Block 0's is not looked at.
+        parent: hash(n.saturating_sub(1)),
         appearances,
     }
 }
@@ -71,12 +72,13 @@ async fn store() -> Vec<u8> {
     let io = Made::default();
     let mut p = Published::default();
     // Asked again for one block until its groups are there, two at a time.
+    while !p.block(&io, 1, hash(39), block(39)).await.unwrap() {}
     let mut asked = 0;
-    while !p.block(&io, 1, hash(1096), block(1096)).await.unwrap() {
+    while !p.block(&io, 1, hash(552), block(552)).await.unwrap() {
         asked += 1;
     }
     assert_eq!(asked, 64 / 2 - 1);
-    for n in 1097..=LAST {
+    for n in 553..=LAST {
         assert!(p.block(&io, 1, hash(n), block(n)).await.unwrap());
     }
     let owner = PrivateKeySigner::from_bytes(&B256::repeat_byte(7)).unwrap();
@@ -123,9 +125,9 @@ async fn store() -> Vec<u8> {
         "owner": hex(owner.address()),
         "hashes": (0..=LAST).map(|n| hash(n).to_string()).collect::<Vec<_>>(),
         "roles": TIP_ROLES,
-        "busy": { "address": hex(busy), "entries": of(busy, 1024) },
-        "quiet": { "address": hex(quiet), "entries": of(quiet, 584) },
-        "once": { "address": hex(once), "entries": of(once, 584) },
+        "busy": { "address": hex(busy), "entries": of(busy, 480) },
+        "quiet": { "address": hex(quiet), "entries": of(quiet, 32) },
+        "once": { "address": hex(once), "entries": of(once, 32) },
     });
     let mut out = Vec::new();
     out.extend((chunks.len() as u32).to_le_bytes());

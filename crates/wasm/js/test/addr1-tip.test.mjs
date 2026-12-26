@@ -25,7 +25,7 @@ for (let k = view.getUint32(0, true); k > 0; k--) {
   at += 36 + len;
 }
 const meta = JSON.parse(new TextDecoder().decode(fixture.slice(at + 4, at + 4 + view.getUint32(at, true))));
-const LAST = 1100;
+const LAST = 556;
 
 /** A whole file of the store, its leaves in order. */
 function file(reference) {
@@ -61,45 +61,66 @@ test('an address\'s entries above the finalized index, newest first', async () =
   const r = reader();
   for (const who of ['busy', 'quiet', 'once']) {
     const { address, entries } = meta[who];
-    const got = await r.entries(address, meta.hashes[LAST], finalized(1023));
-    assert.deepEqual(got.entries, above(entries, 1023), who);
+    const got = await r.entries(address, meta.hashes[LAST], finalized(479));
+    assert.deepEqual(got.entries, above(entries, 479), who);
     assert.equal(got.block, LAST);
     assert.equal(got.roles, meta.roles);
-    assert.deepEqual(got.pieces.map((p) => p.last), [1100, 1099, 1098, 1097, 1096, 1095, 1087, 1079, 1071, 1063, 1055, 1047, 1039, 1031]);
+    assert.deepEqual(got.pieces.map((p) => p.last), [556, 555, 554, 553, 552, 551, 543, 535, 527, 519, 511, 503, 495, 487]);
     for (const p of got.pieces) assert.equal(p.hash, meta.hashes[p.last]);
   }
-  assert.deepEqual((await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(959))).entries, above(meta.quiet.entries, 959));
-  assert.deepEqual((await r.entries(`0x${'55'.repeat(20)}`, meta.hashes[LAST], finalized(1023))).entries, []);
+  assert.deepEqual((await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(415))).entries, above(meta.quiet.entries, 415));
+  assert.deepEqual((await r.entries(`0x${'55'.repeat(20)}`, meta.hashes[LAST], finalized(479))).entries, []);
   // The finalized index reaches as far.
-  assert.deepEqual((await r.entries(meta.quiet.address, meta.hashes[LAST], { lastBlock: 1151, lastBlockHash: meta.hashes[0] })).entries, []);
+  assert.deepEqual((await r.entries(meta.quiet.address, meta.hashes[LAST], { lastBlock: 607, lastBlockHash: meta.hashes[0] })).entries, []);
 });
 
 test('a block later only the new piece and its anchor are read', async () => {
   const seen = [];
   const r = reader({ seen });
-  await r.entries(meta.quiet.address, meta.hashes[1099], finalized(1023));
+  await r.entries(meta.quiet.address, meta.hashes[555], finalized(479));
   assert.equal(seen.length, 1 + 13, 'an anchor, and a bucket per piece');
   seen.length = 0;
-  await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(1023));
+  await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(479));
   assert.equal(seen.length, 2);
 });
 
 test('another branch, no anchor, and an index out of reach', async () => {
   const r = reader();
   const q = meta.quiet.address;
-  await assert.rejects(r.entries(q, meta.hashes[LAST], { lastBlock: 1023, lastBlockHash: meta.hashes[1022] }), VerifyError);
-  await assert.rejects(r.entries(q, meta.hashes[1095], finalized(1023)), Missing, 'no anchor before the groups were there');
-  // Below what the anchor covers (584 on): on to the anchor of block 583, which is not there.
-  await assert.rejects(r.entries(q, meta.hashes[LAST], finalized(511)), Missing);
+  await assert.rejects(r.entries(q, meta.hashes[LAST], { lastBlock: 479, lastBlockHash: meta.hashes[478] }), VerifyError);
+  await assert.rejects(r.entries(q, meta.hashes[551], finalized(479)), Missing, 'no anchor before the groups were there');
+  const none = await r.entries(q, meta.hashes[551], finalized(479)).catch((e) => e);
+  assert.equal(none.noAnchor, true);
+  // The finalized index ends at the anchor's own block: the same one, or not.
+  assert.deepEqual((await r.entries(q, meta.hashes[39], finalized(39))).entries, []);
+  await assert.rejects(r.entries(q, meta.hashes[39], { lastBlock: 39, lastBlockHash: meta.hashes[0] }), VerifyError);
+});
+
+test('below what one anchor covers, on at the next', async () => {
+  const r = reader();
+  const { address, entries } = meta.quiet;
+  assert.equal(entries.at(-1).block, 35);
+  const got = await r.entries(address, meta.hashes[LAST], finalized(31));
+  assert.deepEqual(got.entries, entries);
+  assert.equal(got.pieces.length, 5 + 64 + 1);
+  // Not there: no anchor of a head, so its parent's is no help.
+  const seen = [];
+  await reader({ seen }).entries(address, meta.hashes[LAST], finalized(31));
+  const second = await reader({ drop: [seen[1]] }).entries(address, meta.hashes[LAST], finalized(31)).catch((e) => e);
+  assert.ok(second instanceof Missing);
+  assert.equal(second.noAnchor, undefined);
+  // An entry changed by its reader is not changed for the next.
+  got.entries[0].roles = 0;
+  assert.deepEqual((await r.entries(address, meta.hashes[LAST], finalized(31))).entries, entries);
 });
 
 test('a bucket that is not there fails the read, and is read again', async () => {
   const seen = [];
-  await reader({ seen }).entries(meta.quiet.address, meta.hashes[LAST], finalized(1023));
+  await reader({ seen }).entries(meta.quiet.address, meta.hashes[LAST], finalized(479));
   const drop = [seen[3]];
   const r = reader({ drop });
-  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(1023)), Missing);
+  await assert.rejects(r.entries(meta.quiet.address, meta.hashes[LAST], finalized(479)), Missing);
   drop.length = 0;
-  assert.equal((await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(1023))).entries.length, 4);
+  assert.equal((await r.entries(meta.quiet.address, meta.hashes[LAST], finalized(479))).entries.length, 4);
   assert.ok(bytes(meta.quiet.address, 20));
 });

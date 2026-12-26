@@ -56,8 +56,8 @@ pub unsafe extern "C" fn addr1_tip_bucket_identifier(
 
 /// The anchor (a verified SOC payload) of the block whose hash is at `hash_ptr`, and what a
 /// lookup of the 20-byte address at `address_ptr` reads of it above a finalized index that
-/// ends at block `last`, whose hash is at `last_hash_ptr`: `{ block, roles, pieces, below }`,
-/// `pieces` `[{ level, last, hash, buckets, bucket }]` newest first, `below` the hash of the
+/// ends at block `last`, whose hash is at `last_hash_ptr`: `{ block, first, roles, pieces,
+/// below }`, `first` the first block the anchor covers, `pieces` `[{ level, last, hash, buckets, bucket }]` newest first, `below` the hash of the
 /// block whose anchor goes on below, or null where this one reaches the finalized index
 /// (then checked to be on the same chain, else an error).
 ///
@@ -78,6 +78,11 @@ pub unsafe extern "C" fn addr1_tip_anchor(
         let last_hash = B256::from(unsafe { fixed::<32>(last_hash_ptr) }?);
         let a = unsafe { address(address_ptr) }?;
         let anchor = Anchor::decode(unsafe { input(ptr, len) }, TIP_ROLES, &hash)?;
+        // `above` compares hashes below the anchor's block; the index may end at it.
+        anyhow::ensure!(
+            last != anchor.block || last_hash == hash,
+            "the anchor of block {last} is of another block than the finalized index's last"
+        );
         let (pieces, below) = anchor.above(last, &last_hash)?;
         let pieces: Vec<_> = pieces
             .iter()
@@ -93,6 +98,7 @@ pub unsafe extern "C" fn addr1_tip_anchor(
             .collect();
         json_out(json!({
             "block": anchor.block,
+            "first": tip::first_covered(anchor.block),
             "roles": anchor.roles,
             "pieces": pieces,
             "below": below.map(|h| h.to_string()),

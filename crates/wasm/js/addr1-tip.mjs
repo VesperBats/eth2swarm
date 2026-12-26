@@ -3,7 +3,7 @@
 // module checks and decodes every record (`ethswarm_verify::addr::tip`); this file reads
 // them. Everything is named by block hash, so a record read once is right for good.
 
-import { bytes, hex } from './e2s.mjs';
+import { bytes, hex, VerifyError } from './e2s.mjs';
 import { Missing, readFile, readSoc } from './swarm.mjs';
 
 /** Anchors read one below another at most: 512 blocks each. */
@@ -35,30 +35,37 @@ export class Addr1Tip {
    * `{ entries: [{ block, slot, roles }], block, roles, pieces }`, `entries` newest first,
    * `block` the number the anchor gives that block, `roles` the bits the tip index detects,
    * `pieces` `[{ last, hash }]`, newest first: the blocks where the pieces read end, as hints
-   * for reading their headers (parent hashes decide). `Missing` when there is no anchor for
-   * the block; a `VerifyError` when the anchor's chain does not hold the finalized index's
-   * last block.
+   * for reading their headers (parent hashes decide). `Missing` when a record is not there,
+   * with `noAnchor` true when it is the anchor of `hash` itself (its parent may have one); a
+   * `VerifyError` when the anchor's chain does not hold the finalized index's last block. An
+   * index that reaches past `hash` leaves no entries, and nothing to compare.
    */
   async entries(address, hash, head) {
     const a = bytes(address, 20);
     const lastHash = bytes(head.lastBlockHash, 32);
     const pieces = [];
     let top = null;
+    let next = null; // the block the next anchor below must be of
     for (let at = hash, i = 0; at !== null; i++) {
       if (i === ANCHORS) throw new Missing(`the tip index ends above block ${head.lastBlock}, more than ${ANCHORS} anchors below its newest`);
       const h = bytes(at, 32);
       const id = this.e2s._call([h], (hp) => this.e2s.x.addr1_tip_anchor_identifier(BigInt(this.chainId), hp));
-      const payload = await readSoc(this.e2s, this.src, id, this.owner, `addr1 tip:${hex(h)}`);
+      const payload = await readSoc(this.e2s, this.src, id, this.owner, `addr1 tip:${hex(h)}`).catch((e) => {
+        throw i === 0 && e instanceof Missing ? Object.assign(e, { noAnchor: true }) : e;
+      });
       const got = this._json([h, lastHash, a, payload], (hp, _h, lp, _l, ap, _a, p, n) =>
         this.e2s.x.addr1_tip_anchor(hp, BigInt(head.lastBlock), lp, ap, p, n),
       );
+      if (next !== null && got.block !== next) throw new VerifyError(`addr1 tip:${hex(h)} is of block ${got.block}, not ${next}`);
+      next = got.first - 1;
       top ??= got;
       pieces.push(...got.pieces);
       at = got.below;
     }
     const found = await Promise.all(pieces.map((p) => this.#piece(p, a)));
     return {
-      entries: found.flat().sort(newestFirst),
+      // Copies: the kept ones are given again.
+      entries: found.flat().map((e) => ({ ...e })).sort(newestFirst),
       block: top.block,
       roles: top.roles,
       pieces: pieces.map(({ last, hash: h }) => ({ last, hash: h })),

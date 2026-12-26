@@ -225,9 +225,10 @@ where the pieces read end, hints for reading headers in parallel; the walk by pa
 still decides. One anchor is read, then one bucket per piece, all at once; a piece read is
 kept, so a block later two chunks are read.
 
-- **`Missing`:** no anchor for `hash`. Try the parent's, or show the finalized index alone.
+- **`Missing`:** a record is not there. With `noAnchor` true it is the anchor of `hash`: try the
+  parent's, or show the finalized index alone. Else try again, or another node.
 - **`VerifyError`:** a record that does not verify, or an anchor whose chain does not hold
-  `head`'s last block.
+  `head`'s last block. A `head` that reaches past `hash` leaves no entries and nothing to compare.
 
 An entry is the publisher's claim, checked against its block as one of `Addr1`'s.
 
