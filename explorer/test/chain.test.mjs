@@ -2726,7 +2726,29 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   // Two at a time: the last one asked for holds.
   c = make();
   const both = await Promise.all([c.settleState(probes), c.settleState()]);
-  assert.deepEqual([both.map((x) => x.block), c.stateAt], [[97, 90], null]);
+  assert.deepEqual([both.map((x) => [x.block, x.atBase?.name]), c.stateAt], [[[90, 'Asked'], [90, 'Asked']], null]);
+  // The base does not wait for a search that hangs.
+  c.newestLogBlock = () => new Promise(() => {});
+  c.settleState(probes);
+  assert.equal((await c.settleState()).block, 90);
+  c = make();
+  // One within reach of the head but older does not hide a newer one.
+  c.stateAt = { block: 95, blockHash: hash(95), timestamp: 1095, follower: other };
+  ready = { [own]: 92, [other]: 97 };
+  assert.deepEqual(await settle(c), [97, other, null, null]);
+  // The same block by another follower: only where the settled one's cannot be read, and
+  // what was proved is not read again.
+  ready = { [own]: 97, [other]: 97 };
+  await c.accountAtBase(to, { slot: hash(4) });
+  assert.deepEqual(await settle(c), [97, other, null, 'NoVersion']);
+  const before = log.length;
+  await c.accountAtBase(to, { slot: hash(4) });
+  assert.deepEqual(log.slice(before).filter(([what]) => what === 'storageAt'), []);
+  fails[other] = 'Missing';
+  assert.deepEqual(await settle(c), [97, own, null, null]);
+  delete fails[other];
+  ready = { [own]: 97 };
+  c = make();
   assert.equal((await c.settleState(probes, [])).block, 97, 'no slots named: the first');
   // Without a head the balance is the base's: never older than the state.
   const newest = await c.newestAccount(to);

@@ -1632,33 +1632,42 @@ export class Chain {
    * without `probes` the base. A version settled before stays unless a newer one is found, so
    * an app's state never goes back unasked. As `baseBlock`, with `base` (the base's `{block,
    * timestamp}`), `atBase`: null at a version, else why the base, `{name, message}`, and
-   * `kept`: where the version of before stays, why there is no newer one, else null. One call
-   * after the other, so that the last one's answer holds.
+   * `kept`: where the version of before stays, why there is no newer one, else null. Searches
+   * run one after the other; the base is settled at once, whatever is still searched.
    */
   settleState(probes = [], slots) {
-    const run = (this.settling ?? Promise.resolve()).then(() => this.#settle(probes, slots));
+    const run = probes.length ? (this.settling ?? Promise.resolve()).then(() => this.#settle(probes, slots)) : this.#settleBase();
     this.settling = run.catch(() => {});
     return run;
   }
 
-  async #settle(probes, slots) {
+  async #settleBase() {
     const found = await this.baseBlock({ atBase: true });
     if (!found || found.noWholeBase) return found;
-    const base = { block: found.block, timestamp: found.timestamp };
-    if (!probes.length) {
-      this.stateAt = null;
-      return { ...found, base, atBase: { name: 'Asked', message: 'asked for' }, kept: null };
-    }
-    const newest = await this.newestState(probes, slots);
-    if (!newest || newest.noWholeBase) return newest;
-    const { atBase, block, blockHash, timestamp, follower } = newest;
+    this.stateAt = null;
+    this.toBase = (this.toBase ?? 0) + 1; // a search still running settles nothing any more
+    return this.#settledAt(found);
+  }
+
+  // The answer of `settleState`: where reads answer now, `why` not at a version.
+  #settledAt(found, why = { name: 'Asked', message: 'asked for' }, kept = null) {
+    const { block, blockHash, timestamp } = this.stateAt ?? found;
+    return { ...found, block, blockHash, timestamp, base: { block: found.block, timestamp: found.timestamp }, atBase: this.stateAt ? null : why, kept };
+  }
+
+  async #settle(probes, slots) {
+    const { toBase } = this;
+    const found = await this.baseBlock({ atBase: true });
+    if (!found || found.noWholeBase) return found;
     // A base that caught up with the version of before takes its place.
     const last = this.stateAt?.block > found.block ? this.stateAt : null;
-    if (last && !(block > last.block)) {
-      return { ...found, block: last.block, blockHash: last.blockHash, timestamp: last.timestamp, base, atBase: null, kept: atBase ?? { name: 'NoVersion', message: 'this node has no newer state' } };
-    }
+    const newest = await this.newestState(probes, slots, last);
+    if (!newest || newest.noWholeBase) return newest;
+    if (this.toBase !== toBase) return this.#settledAt(found);
+    const { atBase, block, blockHash, timestamp, follower } = newest;
+    if (last && atBase) return this.#settledAt(found, null, atBase);
     this.stateAt = atBase ? null : { block, blockHash, timestamp, follower };
-    return { ...found, ...(this.stateAt ? { block, blockHash, timestamp } : {}), base, atBase, kept: null };
+    return this.#settledAt(found, atBase);
   }
 
   /**
@@ -1669,12 +1678,14 @@ export class Chain {
    * history reaches it. `probes`: addresses, of which the first that is there and has storage is read before
    * (`slots` of the first, else one), as a follower may publish accounts only (`NoStorage`),
    * or this node lack its records. The contract the app reads next costs nothing more; the
-   * last has to be one with storage at any block.
+   * last has to be one with storage at any block. With `last` (as `stateAt`) only one newer
+   * than it, or of the same block by another follower, if this node cannot read `last`'s.
    */
-  async newestState(probes, slots = []) {
+  async newestState(probes, slots = [], last = null) {
     if (!slots.length) slots = [`0x${'0'.repeat(64)}`];
     return this.#onWholeBase(async (state, bases, b) => {
       let atBase = { name: 'NoVersion', message: 'this node has no newer state' };
+      const same = []; // the others that have the block of `last`
       if (typeof state.ready !== 'function') return { atBase };
       const base = await state.base();
       try {
@@ -1683,20 +1694,32 @@ export class Chain {
         const slot = Math.floor((top.timestamp - genesisTime) / secondsPerSlot);
         for await (const { source, block } of this.#versionSources(b, slot, 'indexed')) {
           const n = Math.min(block, top.block);
-          if (n <= base.block) continue;
+          if (n <= base.block || n < last?.block) continue;
+          if (n === last?.block) {
+            if (source.owner !== last.follower) same.push(source);
+            continue;
+          }
           try {
             const header = await this.#header(n);
-            let there = false;
-            for (const [i, probe] of probes.entries()) {
-              const { account } = await this.#kept(source, header).storage(probe, i ? slots.slice(0, 1) : slots, header);
-              there = Boolean(account) && account.codeHash !== EMPTY_CODE && account.storageRoot.toLowerCase() !== EMPTY_ROOT;
-              if (there) break;
-            }
-            if (!there) throw new Error(`no contract with storage to read at block ${n}`);
+            await this.#probe(this.#kept(source, header), header, probes, slots);
             return { block: n, blockHash: header.hash, timestamp: header.timestamp, follower: source.owner, atBase: null };
           } catch (e) {
             if (e?.name === 'Replaced' || this.disposed) throw e;
             atBase = { name: e?.name ?? 'Error', message: String(e?.message ?? e) };
+          }
+        }
+        if (same.length) {
+          const header = await this.#header(last.block);
+          // Asked of the node itself: the cache has what an earlier one served.
+          const reader = new this.readers.State1(this.e2s, this.probeSource, { chainId: this.config.chain, owner: last.follower });
+          const isThere = await this.#probe(atVersion(reader), header, probes, slots).then(() => true, () => false).finally(() => reader.close?.());
+          for (const source of isThere ? [] : same) {
+            try {
+              await this.#probe(this.#kept(source, header), header, probes, slots);
+              return { block: last.block, blockHash: header.hash, timestamp: header.timestamp, follower: source.owner, atBase: null };
+            } catch (e) {
+              if (e?.name === 'Replaced' || this.disposed) throw e;
+            }
           }
         }
       } catch (e) {
@@ -1705,6 +1728,15 @@ export class Chain {
       }
       return { atBase };
     });
+  }
+
+  // Reads the first of `probes` that is a contract with storage (`newestState`), or throws.
+  async #probe(state, header, probes, slots) {
+    for (const [i, probe] of probes.entries()) {
+      const { account } = await state.storage(probe, i ? slots.slice(0, 1) : slots, header);
+      if (account && account.codeHash !== EMPTY_CODE && account.storageRoot.toLowerCase() !== EMPTY_ROOT) return;
+    }
+    throw new Error(`no contract with storage to read at block ${header.number}`);
   }
 
   // The version all state is read at, `{reader, header}`, or null for the base: `stateAt`,
@@ -1727,10 +1759,12 @@ export class Chain {
   }
 
   // `atVersion` of `source` for the one block of `header`, which keeps what it proved: each read at a
-  // version checks a hundred signatures or so, also from the cache.
+  // version checks a hundred signatures or so, also from the cache. Two at a time: the state's
+  // own stays while a newer one is looked for.
   #kept(source, header) {
-    const last = this.keptState;
-    if (last?.source === source && last.hash === header.hash) return last.reader;
+    const kept = (this.keptStates ??= []);
+    const had = kept.find((k) => k.source === source && k.hash === header.hash);
+    if (had) return had.reader;
     const state = atVersion(source.reader);
     const accounts = new Map();
     const codes = new Map();
@@ -1765,7 +1799,11 @@ export class Chain {
         return { ...found[0], slots: new Map(values) };
       },
     };
-    this.keptState = { source, hash: header.hash, reader };
+    if (kept.length > 1) {
+      const own = kept.findIndex((k) => k.source.owner === this.stateAt?.follower && k.hash === this.stateAt.blockHash);
+      kept.splice(own === 0 ? 1 : 0, 1);
+    }
+    kept.push({ source, hash: header.hash, reader });
     return reader;
   }
 
