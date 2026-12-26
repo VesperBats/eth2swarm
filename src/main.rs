@@ -1235,8 +1235,8 @@ enum Command {
         #[arg(long)]
         newest_only: bool,
     },
-    /// The control index (docs/control-index.md): which contracts an address can act on. So far
-    /// the Safes it is an owner of.
+    /// The control index (docs/control-index.md): which contracts an address can act on:
+    /// Safes it owns with others, proxies it is the admin of, contracts whose `owner()` it is.
     Control {
         #[command(subcommand)]
         command: control1::cli::Command,

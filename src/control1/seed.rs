@@ -338,6 +338,10 @@ pub async fn run(
         o.pass <= state.meta().pass || !matches!(state.meta().seed, Seed::Done { .. }),
         "the seed is done: --pass cannot reopen it; begin another state"
     );
+    if matches!(state.meta().seed, Seed::Done { .. }) && (o.walk || !o.addresses.is_empty()) {
+        // No error: a job started again after its end has nothing to do.
+        tracing::warn!("the seed is done: no addresses are looked for any more");
+    }
     if matches!(state.meta().seed, Seed::Resolve { .. }) {
         // The node must know the block, by the hash the database has: the addresses come
         // from it, and a node of another chain would name none.

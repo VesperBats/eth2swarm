@@ -131,30 +131,37 @@ impl Chain for Rpc {
     }
 }
 
-/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words). A
-/// timeout is not: a busy node says it of any call.
+/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words).
+/// What [`not_run`] names is not.
 fn call_failed(code: i64, message: &str) -> bool {
     let m = message.to_lowercase();
     code == 3
         || [
             "execution reverted",
-            "invalid opcode",
-            "out of gas",
+            "invalid opcode: invalid",
             "stack underflow",
             "stack limit reached",
             "invalid jump destination",
             "write protection",
             "return data out of bounds",
-            "gas uint64 overflow",
         ]
         .iter()
         .any(|w| m.contains(w))
 }
 
-/// Whether a call failed because the node stopped it for taking too long: its word on
-/// that call, as a node that is down or hangs gives none.
-pub fn timed_out(e: &anyhow::Error) -> bool {
-    format!("{e:#}").contains("execution aborted (timeout")
+/// Whether a call failed because the node did not run the code to its end: its time or gas
+/// limit, or an opcode it does not know. Its word on that call, as a node that is down or
+/// hangs gives none; it says nothing about the contract, as in the browser's proof.
+pub fn not_run(e: &anyhow::Error) -> bool {
+    let e = format!("{e:#}").to_lowercase();
+    [
+        "execution aborted (timeout",
+        "out of gas",
+        "gas uint64 overflow",
+        "invalid opcode",
+    ]
+    .iter()
+    .any(|w| e.contains(w))
 }
 
 /// Who an `OwnershipTransferred` log says owns the contract that emitted it, `None` inside
@@ -299,7 +306,16 @@ mod tests {
             "no answer at all"
         );
         assert!(call_failed(3, "x") && call_failed(-32000, "execution reverted: no"));
-        assert!(!call_failed(-32000, "execution aborted (timeout = 5s)"));
+        for m in [
+            "execution aborted (timeout = 5s)",
+            "out of gas",
+            "invalid opcode: opcode 0xc not defined",
+        ] {
+            assert!(
+                !call_failed(-32000, m) && not_run(&anyhow::anyhow!(m)),
+                "{m}"
+            );
+        }
         // A node that failed once is asked again; what the code did is not.
         let asserter = alloy::transports::mock::Asserter::new();
         asserter.push_failure_msg("bad gateway");
@@ -313,9 +329,9 @@ mod tests {
         ));
         assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Some(a(5)));
         assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), None);
-        assert!(timed_out(&rpc.owner(B256::ZERO, a(1)).await.unwrap_err()));
+        assert!(not_run(&rpc.owner(B256::ZERO, a(1)).await.unwrap_err()));
         let e = rpc.owner(B256::ZERO, a(1)).await.unwrap_err();
-        assert!(!timed_out(&e), "another failure: {e:#}");
+        assert!(!not_run(&e), "another failure: {e:#}");
         assert!(!call_failed(
             -32000,
             "historical state 0x… is not available"

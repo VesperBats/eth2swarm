@@ -601,9 +601,9 @@ impl State {
         Ok((t.len()?, whole))
     }
 
-    /// Whether a contract found is still without an address.
+    /// Whether a contract with controllers is still without an address.
     pub fn some_open(&self) -> Result<bool> {
-        Ok(!self.db.begin_read()?.open_table(FOUND)?.is_empty()?)
+        Ok(!self.some_unresolved(1)?.is_empty())
     }
 
     /// The first `n` account keys of contracts with controllers and without an address, for a

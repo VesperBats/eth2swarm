@@ -10,7 +10,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::build::Output;
-use super::chain::{Chain, Rpc, timed_out};
+use super::chain::{Chain, Rpc, not_run};
 use super::layout::{BASE, HeadRecord, origin_id};
 use super::state::{Seed, State};
 use super::verify::{IndexReader, Store, check_chain, check_sample};
@@ -361,7 +361,16 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             let chain = Rpc(rpc);
             let head = head(&r, &chain, source.units).await?;
             let found = r.lookup(address, &head).await?;
-            for e in &found.entries {
+            // An entry of a kind or rule this build does not know is not judged by another.
+            let known = |k: u8| {
+                let covered = head.kinds.iter().find(|x| x.kind == k);
+                covered.is_some_and(|k| ethswarm_verify::control1::KNOWN.contains(k))
+            };
+            let (entries, unknown): (Vec<&super::layout::Entry>, Vec<_>) = found
+                .entries
+                .iter()
+                .partition(|e: &&super::layout::Entry| known(e.kind));
+            for e in &entries {
                 let name = ethswarm_verify::control1::kind_name(e.kind).unwrap_or("unknown kind");
                 let checked = if check {
                     check_entry(&chain, address, e).await?
@@ -372,12 +381,18 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             }
             println!(
                 "{address}: {} entries as of block {} (head of {} units on base {}; {} files read)",
-                found.entries.len(),
+                entries.len(),
                 head.last_block(),
                 head.units,
                 head.base,
                 found.files
             );
+            if !unknown.is_empty() {
+                println!(
+                    "{} more of a kind or rule this build does not know are left out.",
+                    unknown.len()
+                );
+            }
             println!(
                 "Covered: {}. Contracts of other kinds, and entries the publisher left out, do \
                  not show here.",
@@ -432,7 +447,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 report.sample.len() as u64 - unknown
             );
             if unknown > 0 {
-                println!("{unknown} more were not checked: the node ran out of time in owner()");
+                println!("{unknown} more were not checked: the node did not run owner() to an end");
             }
             if contradicted > 0 {
                 println!(
@@ -491,7 +506,7 @@ async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) ->
         }
         super::OWNER => {
             return match chain.owner(newest.hash, e.contract).await {
-                Err(e) if timed_out(&e) => Ok("  not checked: the node ran out of time".into()),
+                Err(e) if not_run(&e) => Ok("  not checked: the node did not run owner()".into()),
                 r => Ok(named("owner", r?)),
             };
         }
