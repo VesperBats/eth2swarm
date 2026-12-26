@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use alloy::primitives::{Address, B256};
-use alloy::providers::{DynProvider, Provider};
+use alloy::providers::DynProvider;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::detect::Touched;
 use super::ownable;
 use super::safe::SINGLETON_SLOT;
-use crate::state1::storage_replay::{call, word};
+use crate::state1::storage_replay::{call, call_unless, word};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Block {
@@ -112,21 +112,11 @@ impl Chain for Rpc {
     async fn owner(&self, at: B256, contract: Address) -> Result<Option<Address>> {
         let data = alloy::hex::encode_prefixed(ownable::OWNER_CALL);
         let params = json!([{"to": contract, "data": data}, {"blockHash": at}]);
-        let r = self.0.raw_request::<_, Value>("eth_call".into(), &params);
-        match r.await {
-            Ok(v) => {
-                let v = v.as_str().context("a call's output")?;
-                Ok(ownable::answer(&alloy::hex::decode(v)?))
-            }
-            // The call itself failed; any other error says nothing about the contract.
-            Err(e)
-                if e.as_error_resp()
-                    .is_some_and(|e| call_failed(e.code, &e.message)) =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(e).with_context(|| format!("owner() of {contract}")),
-        }
+        let Some(v) = call_unless(&self.0, "eth_call", params, call_failed).await? else {
+            return Ok(None);
+        };
+        let v = v.as_str().context("a call's output")?;
+        Ok(ownable::answer(&alloy::hex::decode(v)?))
     }
 
     async fn slot(&self, at: B256, contract: Address, slot: B256) -> Result<B256> {
@@ -141,7 +131,8 @@ impl Chain for Rpc {
     }
 }
 
-/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words).
+/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words), or
+/// the node's bound on how long it may run: code that no node runs to its end has no answer.
 fn call_failed(code: i64, message: &str) -> bool {
     let m = message.to_lowercase();
     code == 3
@@ -154,6 +145,8 @@ fn call_failed(code: i64, message: &str) -> bool {
             "invalid jump destination",
             "write protection",
             "return data out of bounds",
+            "gas uint64 overflow",
+            "execution aborted (timeout",
         ]
         .iter()
         .any(|w| m.contains(w))
@@ -267,7 +260,7 @@ mod tests {
         assert!(rpc.block(65).await.is_err(), "another block than asked");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_last_transfer_of_a_block_counts() {
         let a = Address::repeat_byte;
         let w = |n: u8| a(n).into_word();
@@ -301,6 +294,17 @@ mod tests {
             "no answer at all"
         );
         assert!(call_failed(3, "x") && call_failed(-32000, "execution reverted: no"));
+        assert!(call_failed(-32000, "execution aborted (timeout = 5s)"));
+        // A node that failed once is asked again; what the code did is not.
+        let asserter = alloy::transports::mock::Asserter::new();
+        asserter.push_failure_msg("bad gateway");
+        asserter.push_success(&json!(w(5)));
+        asserter.push_failure_msg("invalid opcode: INVALID");
+        let rpc = Rpc(alloy::providers::Provider::erased(
+            alloy::providers::ProviderBuilder::new().connect_mocked_client(asserter),
+        ));
+        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Some(a(5)));
+        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), None);
         assert!(!call_failed(
             -32000,
             "historical state 0x… is not available"

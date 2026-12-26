@@ -231,8 +231,9 @@ every contract's slots at one block, and from the chain's logs up to that block:
    1.3.0, the first indexed topic from 1.4.1 on. A proxy's is that of the contract that emitted
    `AdminChanged`. Whoever emitted a log, an address counts only if it hashes to a contract
    found. The node must have all logs from the chain's start: an owner whose log is missing is
-   missing in the index, uncounted. On mainnet the seed asks for one old log first and refuses a
-   node without it.
+   missing in the index, uncounted. On mainnet each run that reads logs asks for one old log
+   first and refuses a node without it. A trial can begin at a later block (`--logs-from`); its
+   state is followed into an export only.
 3. **What is left.** A Safe deployed without a listed form of that event has no address yet, nor
    has a proxy whose constructor set the admin without one (as older OpenZeppelin ones do).
    `--addresses <file>` tries a list, `--walk-accounts` looks through all accounts of an Erigon
@@ -295,7 +296,7 @@ dead once its sibling completes, and can go to a `--lower-batch` that outlives i
 
 The answer of step 5 is one of three: **controls**, **refuted** (ended since the base, a
 fingerprint shared with another address, or a false entry), or **could not be proven** (a record
-of state1 is missing or wrong, or `owner()` asked for too much). The last one must not be shown
+of state1 is missing or wrong, or `owner()` asked for too much or ran out of gas). The last one must not be shown
 as the second.
 
 The proof is best made at the newest block with state, not at the head's: that also catches
@@ -368,10 +369,18 @@ keep that state on the export, and upload it with `addr-upload`. A batch is prop
 owner, never bought by a session (`.claude/agent/postage.md`). `control follow` stops once a
 batch's fullest bucket reaches `--max-fill` (0.9).
 
-**A trial** (2026-12-26, an export, nothing uploaded): a state seeded with 191 of those Safes at
-block 26,716,321 and followed for 222 blocks from the nuc's Erigon found the 47 Safes created
-in them. All 322 entries of the base and the slice after it were read again from the chain. It
-took 1.2 s a block through an SSH tunnel; beside the node it should be faster (not measured).
+**Trials** (2026-12-26, into an export, nothing uploaded), from the nuc's Erigon:
+
+- Safes alone: a state seeded with 191 of those Safes at block 26,716,321 and followed for 222
+  blocks found the 47 Safes created in them. All 322 entries of the base and the slice after it
+  were read again from the chain.
+- All kinds: a state seeded at block 26,716,705 with 173 Safes, 2 proxies and the 217 owners
+  named in the 900 blocks up to there, followed for 222 blocks: 31 more Safes and 60 more owners,
+  277 in all, as many as the node's logs name when asked directly. All 583 entries were read
+  again from the chain, each owner by `owner()`, and none was contradicted.
+
+A block took 1.2 to 1.3 s through an SSH tunnel, with all kinds or the Safes alone; beside the
+node it should be faster (not measured).
 
 ## Commands
 

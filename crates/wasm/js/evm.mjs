@@ -11,7 +11,10 @@ export { hex };
 const u32 = (out) => new DataView(out.buffer).getUint32(0, true);
 const ZERO = '0x' + '00'.repeat(20);
 
-/** A call that the module could not run: not a revert, which is an answer. */
+/**
+ * A call that the module could not run: not a revert, which is an answer. `halted` is set
+ * (to the reason) when the code itself stopped without one, at an invalid opcode or jump.
+ */
 export class EvmError extends Error {
   constructor(message) {
     super(message);
@@ -149,7 +152,8 @@ export class World {
    * may hand in a contract's code with its account (`State1.code()` reads both): a call
    * mostly runs the contracts it reaches, so that saves a round per contract. The first
    * round asks for the caller, the target and the block's coinbase.
-   * Throws `EvmError` for a call the module cannot run, state it refuses, a round that asks
+   * Throws `EvmError` for a call the module cannot run or whose code halts (`halted` is
+   * then set: more state changes nothing), state it refuses, a round that asks
    * for what the round before asked or for an account or slot already handed in (the read
    * did not answer it), or more runs than `rounds`; `TypeError` for a read without an
    * account or a state root, or `rounds` that is not a whole number from 1.
@@ -160,7 +164,9 @@ export class World {
     input.set(bytes(to, 20), 20);
     input.set(bytes(data), 40);
     // The caller, the target and the coinbase are read by every call: ask for them at once.
-    return this.#drive((p, n) => this.#x().evm_call(this.h, p, n), input, [addr(from), addr(to), this.coinbase], read, rounds);
+    const out = await this.#drive((p, n) => this.#x().evm_call(this.h, p, n), input, [addr(from), addr(to), this.coinbase], read, rounds);
+    if (out.status === 'halted') throw Object.assign(new EvmError(`execution halted: ${out.reason}`), { halted: out.reason });
+    return out;
   }
 
   /**

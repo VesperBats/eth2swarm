@@ -63,7 +63,8 @@ pub enum Command {
         #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
         chain_id: u64,
         /// The first block whose logs a pass reads: 0 but for a trial, since owners named only
-        /// before it are missing, and not counted. The node must have the logs from there on.
+        /// before it are missing, and not counted; such a state is followed into an export
+        /// only. The node must have the logs from there on.
         #[arg(long, default_value_t = 0)]
         logs_from: u64,
         /// The most blocks asked for in one eth_getLogs; halved when the node refuses

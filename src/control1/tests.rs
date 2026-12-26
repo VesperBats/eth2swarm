@@ -741,6 +741,30 @@ async fn a_state_is_bound_to_a_target_by_what_it_published() {
     assert!(format!("{e:#}").contains("is published by"), "{e:#}");
 }
 
+#[tokio::test]
+async fn a_state_without_the_old_logs_goes_to_no_node() {
+    let chain = story();
+    let mut state = chain.seed(&dir("late"), at(4, 63)).await;
+    state.save(|m| m.logs_since = 100).unwrap();
+    let batch = r#"{"usable":true,"batchTTL":10000000,"immutableFlag":true}"#;
+    let bee = crate::swarm::bee::Bee::new(crate::addr::stamps::tests::serve(vec![Some(batch)]))
+        .unwrap()
+        .with_retries(1);
+    let stamps =
+        crate::addr::stamps::Stamps::open(bee.clone(), B256::repeat_byte(1), vec![], 0, 12)
+            .await
+            .unwrap();
+    let node = crate::sink::Sink::bee(bee, std::sync::Arc::new(stamps), key(), 2);
+    let e = run(&chain, &mut state, &node, &options(5, 5))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{e:#}").contains("the logs from block 100 on"),
+        "{e:#}"
+    );
+    follow(&chain, &mut state, &dir("late-out"), 5, 5).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn catching_up_comes_in_steps() {
     let chain = story();

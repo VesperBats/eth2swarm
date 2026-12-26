@@ -153,6 +153,12 @@ const OLD_LOG: (u64, Address) = (
     address!("0x2ab66030ad84fb99b7bf376fafc05175c044f0a2"),
 );
 
+/// Whether a pass that began at block `since` and has the logs from `next` on to read needs
+/// a node that has [`OLD_LOG`]: also when it goes on past it, perhaps with another node.
+fn needs_old_logs(chain_id: u64, since: u64, next: u64, end: u64) -> bool {
+    chain_id == 1 && next <= end && (since..=end).contains(&OLD_LOG.0)
+}
+
 async fn has_old_logs(rpc: &DynProvider) -> Result<()> {
     let (n, contract) = OLD_LOG;
     let filter = json!([{"fromBlock": format!("{n:#x}"), "toBlock": format!("{n:#x}"),
@@ -208,6 +214,8 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
             // In the chain's order: the last one of a contract counts.
             if let Some((contract, owner)) = transfer(log)? {
                 owners.insert(contract, owner);
+                // It may be a proxy whose admin was set without an event.
+                candidates.push(contract);
             } else if log["topics"][0] == json!(admin_changed()) {
                 candidates.extend(
                     log["address"]
@@ -354,10 +362,15 @@ pub async fn run(
                 m.pass = o.pass;
             })?;
         }
+        let (since, next) = match state.meta().seed {
+            Seed::Resolve { logs_from: 0, .. } => (o.logs_from, o.logs_from),
+            Seed::Resolve { logs_from, .. } => (state.meta().logs_since, logs_from),
+            _ => unreachable!("matched above"),
+        };
+        if needs_old_logs(chain_id, since, next, state.meta().block) {
+            has_old_logs(&rpc).await?;
+        }
         if let Seed::Resolve { logs_from: 0, .. } = state.meta().seed {
-            if chain_id == 1 && o.logs_from <= OLD_LOG.0 && OLD_LOG.0 <= state.meta().block {
-                has_old_logs(&rpc).await?;
-            }
             // Where the pass begins; a later run of it goes on from its place.
             state.save(|m| {
                 m.logs_since = o.logs_from;
@@ -435,6 +448,22 @@ mod tests {
             topics()[1].to_string(),
             "0x4f51faf6c4561ff95f067657e43439f0f856d97c04d9ec9070a6199ad418e235"
         );
+    }
+
+    #[tokio::test]
+    async fn a_node_without_the_old_logs_is_refused_whenever_a_pass_goes_on() {
+        let end = 26_000_000;
+        assert!(needs_old_logs(1, 0, 0, end));
+        assert!(needs_old_logs(1, 0, 5_000_000, end), "gone on past the log");
+        assert!(!needs_old_logs(1, 0, end + 1, end), "all read");
+        assert!(!needs_old_logs(1, 4_000_000, 4_000_000, end), "a trial");
+        assert!(!needs_old_logs(100, 0, 0, end), "another chain");
+        let z = B256::ZERO;
+        let log = json!({"address": OLD_LOG.1, "data": "0x",
+                         "topics": [ownable::TRANSFERRED, z, z]});
+        let rpc = crate::chain::mocked(&[json!([log]), json!([])]);
+        has_old_logs(&rpc).await.unwrap();
+        assert!(has_old_logs(&rpc).await.is_err());
     }
 
     #[test]

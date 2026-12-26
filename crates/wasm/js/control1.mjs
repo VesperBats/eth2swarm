@@ -214,7 +214,11 @@ export class Control1 extends SlicedIndex {
     const world = evm.world(header, this.chainId);
     try {
       const data = this.e2s._call([], () => this.e2s.x.control1_owner_call());
-      const { status, output } = await world.call(contract, hex(data), state);
+      // Code that halts has no answer, over state that is proved: as a revert.
+      const { status, output } = await world.call(contract, hex(data), state).catch((e) => {
+        if (e?.name === 'EvmError' && e.halted) return { status: 'halted' };
+        throw e;
+      });
       const answer = status === 'done' ? bytes(output) : new Uint8Array(0);
       const c = this._json([a, answer], (p, _, o, n) => this.e2s.x.control1_owner_check(p, o, n));
       return { ...c, account };

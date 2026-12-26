@@ -90,6 +90,7 @@ pub struct Meta {
     pub pass: u32,
     /// The first block that pass read (`--logs-from`): an owner named only before it is
     /// missing, and not counted.
+    #[serde(default)]
     pub logs_since: u64,
     pub plan: Option<Plan>,
     /// Units of the last head published.

@@ -489,6 +489,20 @@ fn an_answer_is_held_back_by_a_refused_read_not_by_a_wave_s_notes() {
     // A miss that names nothing, or another failure, is an error.
     assert!(outcome(Err(unavailable()), Needs::default(), true).is_err());
     assert!(outcome(Err(EvmError::OutOfGas), Needs::default(), false).is_err());
+    // A halt is the code's own end, unless a read was refused before it.
+    let halt = || {
+        Err(EvmError::Halted {
+            reason: "InvalidJump".into(),
+        })
+    };
+    assert_eq!(
+        outcome(halt(), noted.clone(), false).unwrap(),
+        Outcome::Halted("InvalidJump".into())
+    );
+    assert_eq!(
+        outcome(halt(), noted.clone(), true).unwrap(),
+        Outcome::Needs(noted)
+    );
 }
 
 #[test]
