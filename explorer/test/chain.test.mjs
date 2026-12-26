@@ -1364,7 +1364,7 @@ function headIndex({ anchored = 103, log = [] } = {}) {
     constructor(e2s_, src, { owner }) { this.owner = owner; }
     async entries(a, h, head) {
       log.push(['tip entries', this.owner, Number(h), head.lastBlock, head.lastBlockHash]);
-      if (Number(h) > anchored) throw named('Missing', `the node did not return addr1 tip:${h}`);
+      if (Number(h) > anchored) throw Object.assign(named('Missing', `the node did not return addr1 tip:${h}`), { noAnchor: true });
       return {
         block: Number(h), roles: 0xcb,
         entries: [{ block: 102, slot: 2, roles: 8 }, { block: 102, slot: 1, roles: 1 }, { block: 99, slot: 1, roles: 1 }],
@@ -1392,7 +1392,7 @@ test('an address\'s appearances past the finalized index, each checked from the 
       { block: 102, slot: 1, roles: 1, state: 'head', from },
       { block: 99, slot: 1, roles: 1, state: 'claim' },
     ],
-    from, roles: 0xcb, slot: 900, participants: 470,
+    from, roles: 0xcb, signed: 103, slot: 900, participants: 470,
   });
   assert.deepEqual(log.find((x) => x[0] === 'tip entries'), ['tip entries', addr(0xee), 103, 98, hash(98)]);
   // A new head since, on another branch: the entry's block is still found from its own.
@@ -1402,6 +1402,13 @@ test('an address\'s appearances past the finalized index, each checked from the 
   assert.equal(v.verifiedRoles, 8);
   assert.equal(v.txHash, txHash(102, 1));
   assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 2]);
+  // A check that needs no receipts reads none.
+  const receipts = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async () => assert.fail('no receipts');
+  const d = with_();
+  await d.addressEntries(addr(7));
+  await d.verifyEntry(addr(7), got.entries[1]);
+  r.Blocks1.prototype.receipts = receipts;
   assert.equal((await c.movement(addr(1), got.entries[1])).dir, 'out');
   // The one that is final by now: as any other.
   assert.equal((await c.verifyEntry(addr(7), got.entries[2])).block, 99);
@@ -1412,7 +1419,7 @@ test('an address\'s appearances past the finalized index, each checked from the 
 test('the tip index: a head block without an anchor is passed over, a few at most', async () => {
   const a = headIndex({ anchored: 101 });
   const got = await a.with_().addressHead(addr(7), { block: 98, hash: hash(98) });
-  assert.deepEqual(got.from, { block: 101, hash: hash(101) });
+  assert.deepEqual([got.from, got.signed], [{ block: 101, hash: hash(101) }, 103]);
   const b = headIndex({ anchored: 0 });
   await assert.rejects(b.with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'Missing' });
   assert.equal(b.log.filter((x) => x[0] === 'tip entries').length, 4);
@@ -1430,13 +1437,19 @@ test('the tip index is read only where the release names it, past an index that 
 });
 
 test('what the page says of the newest blocks', () => {
-  const got = { from: { block: 26_700_000, hash: hash(1) } };
+  const got = { signed: 26_700_000, from: { block: 26_700_000, hash: hash(1) } };
+  assert.match(headReach({ ...got, signed: 26_700_002 }, 0, false), /up to block 26,700,000 \(the sync committee signed up to block 26,700,002, which is not indexed\)/);
   assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000/);
   assert.match(headReach(got, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
-  assert.match(headReach(null, 0, false), /head could not be read/);
+  assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
+  assert.match(noAppearance({ entries: [], unread: null }, null, true), /final blocks/);
   const a = { indexLast: 98, indexEnd: null, finalNumber: 100, lcStale: false };
   assert.equal(indexReach(a, true, true).text, 'The list below reaches block 98, which is final.');
-  assert.equal(indexReach({ ...a, lcStale: true }, true, true).late, true);
+  for (const x of [{ lcStale: true }, { finalNumber: 1000 }]) {
+    const { late, text } = indexReach({ ...a, ...x }, true, true);
+    assert.equal(late, true);
+    assert.doesNotMatch(text, /missing/);
+  }
 });
 
 test('head blocks: shown while blocks1 lags the light client, with no finalized block to stop at', async () => {

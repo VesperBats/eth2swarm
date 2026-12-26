@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, headReach, noAppearance } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, headReach, HEAD_MISSING, noAppearance } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -1669,11 +1669,6 @@ function movementText(m) {
   return h('span', {}, ...parts.flatMap((x, i) => (i ? [h('br'), x] : [x])).flat(Infinity));
 }
 
-// The address page below its heading, which the name page shows too for the name's
-// address: its balance, primary name and token balances from state1, then its
-// appearances from addr1, each row checked against its block. `r` an address route.
-// `keep`: a list that cannot be read is said below the sections, which stand (the name
-// page, whose records stand too), unless it did not verify or the chain or reader changed.
 const entryTable = (rows) => table(['Block', 'Where', 'Roles', 'Amount', 'Checked'], rows.map((x) => x.tr));
 
 // A row of the address page, before its check (`verifyRows` fills it in).
@@ -1703,8 +1698,8 @@ function headRows(address, a, all, seq) {
     } catch (e) {
       if (e.name !== 'Missing') console.warn('the newest blocks\' index:', e);
       return void el.replaceChildren(h('p', { class: e.name === 'Missing' ? 'muted' : 'warn' },
-        e.name === 'Missing' ? 'This node did not return the index of the blocks that are not final yet, so newer transactions can be missing here. They appear in the list once they are final and indexed, usually 15 to 40 minutes after they were sent.'
-          : `The blocks that are not final yet could not be read: ${shownAsData(e.message ?? String(e), 300)}`));
+        e.name === 'Missing' ? `This node did not return the index of the blocks that are not final yet${HEAD_MISSING}`
+          : `The blocks that are not final yet could not be read (${shownAsData(e.message ?? String(e), 300)})${HEAD_MISSING}`));
     }
     const shown = (got?.entries ?? []).filter((e) => all || e.roles & LIST_ROLES);
     el.replaceChildren(h('p', { class: 'muted' }, headReach(got, shown.length, all)));
@@ -1728,6 +1723,11 @@ function headRows(address, a, all, seq) {
   return el;
 }
 
+// The address page below its heading, which the name page shows too for the name's
+// address: its balance, primary name and token balances from state1, then its
+// appearances from addr1, each row checked against its block. `r` an address route.
+// `keep`: a list that cannot be read is said below the sections, which stand (the name
+// page, whose records stand too), unless it did not verify or the chain or reader changed.
 async function addressBody(r, seq, { keep = false } = {}) {
   const out = [];
   if (app.config.owners.state1) out.push(balanceLine(r.address), ensSection(r.address, seq), tokenSection(r.address, seq));
@@ -1751,7 +1751,7 @@ async function addressBody(r, seq, { keep = false } = {}) {
   if (reach) out.push(h('p', { class: reach.late ? 'warn' : 'muted' }, reach.text));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {
-    out.push(h('p', {}, noAppearance(a, r.before)));
+    out.push(h('p', {}, noAppearance(a, r.before, Boolean(newer))));
   } else {
     // Step 2 of the plan: the index's claims at once; step 3: checked against their
     // blocks in the background, in page order as each scrolls into view, at most 4
@@ -1981,15 +1981,18 @@ function fields(pairs) {
 /**
  * Checks the address page's rows against their blocks, at most 4 at a time, in page order,
  * each once it scrolls into view (the owner's request, 2026-12-07: a row never looked at
- * costs no block read). Without IntersectionObserver every row is checked.
+ * costs no block read). Without IntersectionObserver every row is checked. A page's lists
+ * (blocks not final yet, then the rest) share the 4.
  */
+let rowChecks = null; // the shown page's checks: `{mine, running, due}`
 const rowObservers = new Set(); // the address page's IntersectionObservers (`verifyRows`)
 
 function verifyRows(address, rows, mine) {
   // `mine`: the render that draws these rows (`render`'s `seq`).
-  const due = []; // rows in view, not checked yet, in page order
+  if (rowChecks?.mine !== mine) rowChecks = { mine, running: 0, due: [] };
+  const pool = rowChecks;
+  const { due } = pool; // rows in view, not checked yet, in page order
   const done = new Set();
-  let running = 0;
   const check = async (x) => {
     try {
       const v = await askx('verifyEntry', { address, entry: x.e });
@@ -2015,12 +2018,12 @@ function verifyRows(address, rows, mine) {
     }
   };
   const pump = () => {
-    while (running < 4 && due.length) {
+    while (pool.running < 4 && due.length) {
       const x = due.shift();
       if (!x.tr.isConnected) continue; // the page was left
-      running++;
+      pool.running++;
       check(x).finally(() => {
-        running--;
+        pool.running--;
         pump();
       });
     }
@@ -2030,7 +2033,7 @@ function verifyRows(address, rows, mine) {
     done.add(x);
     x.status.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), 'checking…');
     due.push(x);
-    due.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
+    due.sort((a, b) => (a.tr.compareDocumentPosition(b.tr) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     pump();
   };
   // Started once the page is drawn (its rows are in the document by then).

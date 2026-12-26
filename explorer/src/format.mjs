@@ -174,27 +174,36 @@ export function indexReach(a, balances, head = false) {
   const to = Math.min(a.finalNumber, a.indexEnd ?? Infinity);
   const behind = to - a.indexLast;
   if (behind > INDEX_LATE) {
-    return { text: `${reach}, ${count(behind)} blocks short of block ${count(to)}, which is final. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
+    return { text: `${reach}, ${count(behind)} blocks short of block ${count(to)}, which is final. That is more than usual: the index is late${head ? '' : ', and newer transactions are missing here'}.`, late: true };
   }
-  if (a.lcStale) return { text: `${reach}. The light client could not verify a newer finalized block, so newer transactions can be missing here.`, late: true };
+  if (a.lcStale) return { text: `${reach}. The light client could not verify a newer finalized block${head ? '' : ', so newer transactions can be missing here'}.`, late: true };
   if (head) return { text: `${reach}, which is final.`, late: false };
   return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balances ? ' The balances above can already include it.' : ''}`, late: false };
 }
+
+/** What follows when the blocks not final yet could not be read. */
+export const HEAD_MISSING = ', so newer transactions can be missing here. They appear in the list once they are final and indexed, usually 15 to 40 minutes after they were sent.';
 
 /**
  * What the page says of the blocks past the finalized index: `got` is `Chain.addressHead`'s
  * answer, `shown` the number of its entries the page lists, `all` whether it lists every role.
  */
 export function headReach(got, shown, all) {
-  if (!got) return 'No newer block: the head could not be read.';
-  const text = `${shown ? `${count(shown)} newer, up to` : 'Nothing newer up to'} block ${count(got.from.block)}, the newest one the sync committee signed. Blocks not final yet can still be replaced.`;
+  if (!got) return `No newest block signed by the sync committee was found${HEAD_MISSING}`;
+  const { from, signed } = got;
+  const newest = signed === null ? '' : signed > from.block ? ` (the sync committee signed up to block ${count(signed)}, which is not indexed)` : ', the newest one the sync committee signed';
+  const text = `${shown ? `${count(shown)} newer, up to` : 'Nothing newer up to'} block ${count(from.block)}${newest}. Blocks not final yet can still be replaced.`;
   return all ? `${text} Their logs' senders and the words in their data are not listed until they are final.` : text;
 }
 
-/** Why an address page of `a` has no row; `before`: it is a page of older appearances. */
-export function noAppearance(a, before) {
+/**
+ * Why an address page of `a` has no row; `before`: it is a page of older appearances; `head`:
+ * the page lists blocks not final yet on their own.
+ */
+export function noAppearance(a, before, head = false) {
   if (a.entries.length) return 'No transaction or log on this page of its appearances; see every appearance, or older ones.';
   if (a.unread) return `No ${before ? 'older ' : ''}appearance in the index this node returned. There is an older index ${unreadText(a.unread)}, which it did not return.`;
+  if (head) return 'No appearance in this explorer\'s final blocks.';
   return before ? 'No older appearance.' : 'No appearance in this explorer\'s window.';
 }
 
