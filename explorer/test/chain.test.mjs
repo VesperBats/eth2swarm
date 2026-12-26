@@ -1430,6 +1430,10 @@ test('a tip index that states another block than the head\'s is refused', async 
   const { entries } = r.Addr1Tip.prototype;
   r.Addr1Tip.prototype.entries = async function (...a) { return { ...(await entries.apply(this, a)), block: 104 }; };
   await assert.rejects(with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'VerifyError' });
+  // Also where the signed header names no number: the block's own header does.
+  const { head } = r;
+  r.head = async () => ({ ...(await head()), blockNumber: null });
+  await assert.rejects(with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'VerifyError' });
 });
 
 test('the tip index is read only where the release names it, past an index that grows', async () => {
@@ -1449,7 +1453,8 @@ test('what the page says of the newest blocks', () => {
   assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000/);
   assert.match(headReach(got, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
   assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
-  assert.match(noAppearance({ entries: [], unread: null }, null, true), /final blocks/);
+  assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), 'No appearance up to block 98.');
+  assert.match(noAppearance({ entries: [], unread: null, indexLast: null }, null, true), /index of final blocks/);
   const a = { indexLast: 98, indexEnd: null, finalNumber: 100, lcStale: false };
   assert.equal(indexReach(a, true, true).text, 'The list below reaches block 98, which is final.');
   for (const x of [{ lcStale: true }, { finalNumber: 1000 }]) {

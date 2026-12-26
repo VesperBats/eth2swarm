@@ -42,7 +42,8 @@ Five part PRs into `feature/explorer-week`:
    blocks past it, up to the newest one the sync committee signed (`Chain.addressHead`, addr1's
    tip index, [address-index.md](address-index.md)). They are read on their own, so the list
    never waits for them, 25 rows at a time, each marked "not final" and checked like the
-   others, against its block reached by parent hash from the head they were read at. A node
+   others, against its block reached by parent hash from the head they were read at, in at most
+   3 of the 4 checks at a time. A node
    that does not return the tip index leaves the finalized list and a line that says so.
 
 **Token balances** (2026-12-14): the address page reads the ERC-20 balances of the

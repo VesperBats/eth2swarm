@@ -203,7 +203,7 @@ export function headReach(got, shown, all) {
 export function noAppearance(a, before, head = false) {
   if (a.entries.length) return 'No transaction or log on this page of its appearances; see every appearance, or older ones.';
   if (a.unread) return `No ${before ? 'older ' : ''}appearance in the index this node returned. There is an older index ${unreadText(a.unread)}, which it did not return.`;
-  if (head) return 'No appearance in this explorer\'s final blocks.';
+  if (head) return a.indexLast === null ? 'No appearance in this explorer\'s index of final blocks.' : `No appearance up to block ${count(a.indexLast)}.`;
   return before ? 'No older appearance.' : 'No appearance in this explorer\'s window.';
 }
 

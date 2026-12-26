@@ -711,7 +711,8 @@ export class Chain {
         }
       }
       // The anchor states its number; `hash` is verified, so its header's holds.
-      if (number !== null && got.block !== number) throw Object.assign(new Error(`the index of block ${number} says it is of block ${got.block}`), { name: 'VerifyError' });
+      number ??= (await headReader.tip(hash)).number;
+      if (got.block !== number) throw Object.assign(new Error(`the index of block ${number} says it is of block ${got.block}`), { name: 'VerifyError' });
       const from = { block: got.block, hash };
       const final = b.trusted.number;
       const entries = got.entries.map(({ block, slot, roles }) => (block > final ? { block, slot, roles, state: 'head', from } : { block, slot, roles, state: 'claim' }));

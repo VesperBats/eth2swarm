@@ -1978,18 +1978,21 @@ function fields(pairs) {
   return h('dl', {}, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 
+let rowChecks = null; // the shown page's checks: `{mine, running, head, due}` (`verifyRows`)
+const rowObservers = new Set(); // the address page's IntersectionObservers (`verifyRows`)
+const HEAD_CHECKS = 3; // the most of the 4 that rows of blocks not final yet may take
+
 /**
  * Checks the address page's rows against their blocks, at most 4 at a time, in page order,
  * each once it scrolls into view (the owner's request, 2026-12-07: a row never looked at
  * costs no block read). Without IntersectionObserver every row is checked. A page's lists
- * (blocks not final yet, then the rest) share the 4.
+ * (blocks not final yet, then the rest) share the 4, of which the first takes 3 at most:
+ * its blocks are reached header by header, and the rest does not wait for them.
  */
-let rowChecks = null; // the shown page's checks: `{mine, running, due}`
-const rowObservers = new Set(); // the address page's IntersectionObservers (`verifyRows`)
-
 function verifyRows(address, rows, mine) {
   // `mine`: the render that draws these rows (`render`'s `seq`).
-  if (rowChecks?.mine !== mine) rowChecks = { mine, running: 0, due: [] };
+  if (mine !== renderSeq) return; // the page was left while its rows were read
+  if (rowChecks?.mine !== mine) rowChecks = { mine, running: 0, head: 0, due: [] };
   const pool = rowChecks;
   const { due } = pool; // rows in view, not checked yet, in page order
   const done = new Set();
@@ -2018,12 +2021,17 @@ function verifyRows(address, rows, mine) {
     }
   };
   const pump = () => {
-    while (pool.running < 4 && due.length) {
-      const x = due.shift();
+    while (pool.running < 4) {
+      const next = due.findIndex((x) => !x.e.from || pool.head < HEAD_CHECKS);
+      if (next < 0) return;
+      const [x] = due.splice(next, 1);
       if (!x.tr.isConnected) continue; // the page was left
+      const head = x.e.from ? 1 : 0;
       pool.running++;
+      pool.head += head;
       check(x).finally(() => {
         pool.running--;
+        pool.head -= head;
         pump();
       });
     }
