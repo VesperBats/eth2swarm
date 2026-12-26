@@ -295,7 +295,10 @@ impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
         *self.left.lock().unwrap() = left.saturating_sub(started.elapsed());
         match b {
             Ok(b) => b,
-            Err(_) if left < READ_TIME => Ok(None),
+            Err(_) if left < READ_TIME => {
+                tracing::info!("head: block {number} was not read within the {left:?} left for it");
+                Ok(None)
+            }
             Err(_) => anyhow::bail!("block {number}: no answer within {READ_TIME:?}"),
         }
     }
@@ -1470,10 +1473,11 @@ mod tests {
         Some(a)
     }
 
-    /// A chain whose blocks below the head take `delay` each to read; `asked` counts them.
+    /// A chain whose blocks below the head take a while to read, the first of a block's reads
+    /// `delay.0` and each other one `delay.1`; `asked` counts them.
     struct Slow {
         chain: Made,
-        delay: Mutex<Duration>,
+        delay: Mutex<(Duration, Duration)>,
         asked: Mutex<usize>,
     }
 
@@ -1485,8 +1489,13 @@ mod tests {
             self.chain.tip(n, hash, codec).await
         }
         async fn indexed(&self, n: u64, hash: B256) -> Result<Option<Indexed>> {
-            *self.asked.lock().unwrap() += 1;
-            let delay = *self.delay.lock().unwrap();
+            let (first, then) = *self.delay.lock().unwrap();
+            let asked = {
+                let mut n = self.asked.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            let delay = if asked == 1 { first } else { then };
             tokio::time::sleep(delay).await;
             self.chain.indexed(n, hash).await
         }
@@ -1507,8 +1516,9 @@ mod tests {
         let mut index = crate::addr::tip::Published::default();
         let mut n = 1000;
         // Publishes `blocks` blocks a slot apart, and gives the reads of each.
-        let mut run = async |millis: u64, blocks: usize| {
-            *slow.delay.lock().unwrap() = Duration::from_millis(millis);
+        let mut run = async |first: u64, then: u64, blocks: usize| {
+            *slow.delay.lock().unwrap() =
+                (Duration::from_millis(first), Duration::from_millis(then));
             let mut asked = Vec::new();
             for _ in 0..blocks {
                 let (h, start) = (slow.chain.hash(n), tokio::time::Instant::now());
@@ -1528,14 +1538,16 @@ mod tests {
             asked
         };
         // Two groups a block; then as many reads as begin in the first half of the time.
-        assert_eq!(run(100, 1).await, [16]);
-        assert_eq!(run(1100, 6).await, [3; 6]);
-        assert_eq!(run(2499, 4).await, [2; 4]);
-        assert_eq!(run(2501, 4).await, [1; 4]);
+        assert_eq!(run(100, 100, 1).await, [16]);
+        assert_eq!(run(1100, 1100, 6).await, [3; 6]);
+        assert_eq!(run(2499, 2499, 4).await, [2; 4]);
+        assert_eq!(run(2501, 2501, 4).await, [1; 4]);
+        // One cut off for the time those before it took is not the node's fault.
+        assert_eq!(run(1000, 6000, 3).await, [2; 3]);
         // One that has the whole time and does not answer: the node is left alone a minute.
-        assert_eq!(run(6000, 7).await, [1, 0, 0, 0, 0, 0, 1]);
-        assert_eq!(run(100, 5).await, [0; 5]);
-        assert!(run(100, 1).await[0] > 0);
+        assert_eq!(run(6000, 6000, 7).await, [1, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(run(100, 100, 5).await, [0; 5]);
+        assert!(run(100, 100, 1).await[0] > 0);
     }
 
     fn indexing() -> State {

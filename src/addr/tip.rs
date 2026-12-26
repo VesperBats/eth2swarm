@@ -37,7 +37,7 @@ const BACKFILL: usize = 2;
 const QUIET: Duration = Duration::from_secs(60);
 
 /// The same after a block's time for reads was used up, or the node did not have a block: with
-/// the reads before it less than a slot, so that at the head every block goes on with them, and a step that
+/// the reads before it less than a slot of 12 seconds, so that at the head every block goes on with them, and a step that
 /// publishes many blocks does not wait for each.
 const PAUSE: Duration = Duration::from_secs(5);
 

@@ -977,7 +977,7 @@ its node.
 3. Take the pieces above `F`, and check that the group ending at `F` has the hash the
    finalized head states. If it differs, the two are on different branches: no tip entries.
    If the anchor does not reach down to `F`, the anchor of `below` goes on. That one can be missing too,
-   where the publisher started or paused less than 512 blocks before `t`: no tip entries then.
+   where the publisher had not filled the groups below that block yet: no tip entries then.
    An anchor states its block's number, which nothing in it proves: a reader compares it with
    the one it expects.
 4. Read the address's bucket of every piece, all at once: at 100 to 200 blocks, about 12 to 25
