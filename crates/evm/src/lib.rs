@@ -395,8 +395,8 @@ pub enum Outcome {
     Done(Vec<u8>),
     /// It reverted with this data: an answer too, over verified state.
     Reverted(Vec<u8>),
-    /// The code stopped without an answer: an invalid opcode or jump, a stack error (the
-    /// reason, for a person). Not running out of gas, which says as much of the limit here.
+    /// The code stopped without an answer, for a reason that holds under every fork
+    /// ([`halts_for_good`]; the reason, for a person).
     Halted(String),
     /// It needs this state first: hand it in and run the call again.
     Needs(Needs),
@@ -464,9 +464,22 @@ fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Re
     match result {
         Ok(out) => Ok(Outcome::Done(out)),
         Err(EvmError::Reverted { data }) => Ok(Outcome::Reverted(data)),
-        Err(EvmError::Halted { reason }) => Ok(Outcome::Halted(reason)),
+        Err(EvmError::Halted { reason }) if halts_for_good(&reason) => Ok(Outcome::Halted(reason)),
         Err(e) => bail!("{e}"),
     }
+}
+
+/// Whether a halt (revm's name for it) is the code's own end: the opcode made to be invalid, a
+/// jump to nowhere, a stack error. Any other says as much of this build: an opcode it does not
+/// know may be a later fork's, and the gas a call gets is its own limit.
+fn halts_for_good(reason: &str) -> bool {
+    [
+        "InvalidFEOpcode",
+        "InvalidJump",
+        "StackUnderflow",
+        "StackOverflow",
+    ]
+    .contains(&reason)
 }
 
 /// Whether `e` is state the world does not hold yet, which the page can hand in.

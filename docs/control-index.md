@@ -233,7 +233,7 @@ every contract's slots at one block, and from the chain's logs up to that block:
    found. The node must have all logs from the chain's start: an owner whose log is missing is
    missing in the index, uncounted. On mainnet each run that reads logs asks for one old log
    first and refuses a node without it. A trial can begin at a later block (`--logs-from`); its
-   state is followed into an export only.
+   state is followed into an export only, which `addr-upload` refuses.
 3. **What is left.** A Safe deployed without a listed form of that event has no address yet, nor
    has a proxy whose constructor set the admin without one (as older OpenZeppelin ones do).
    `--addresses <file>` tries a list, `--walk-accounts` looks through all accounts of an Erigon

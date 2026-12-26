@@ -185,7 +185,7 @@ async fn every_head_says_who_owns_what_and_more_only_until_the_proof() {
         }
         let report = r.verify(&head, 1).await.unwrap();
         check_chain(&chain, &report).await.unwrap();
-        assert_eq!(check_sample(&chain, &report).await.unwrap(), 0);
+        assert_eq!(check_sample(&chain, &report).await.unwrap(), (0, 0));
     }
     assert_eq!(bases, [4, 9, 14].into());
     assert!(stale > 0, "the story has owners removed between bases");

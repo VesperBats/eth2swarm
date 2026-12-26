@@ -13,7 +13,8 @@ const ZERO = '0x' + '00'.repeat(20);
 
 /**
  * A call that the module could not run: not a revert, which is an answer. `halted` is set
- * (to the reason) when the code itself stopped without one, at an invalid opcode or jump.
+ * (to the reason) when the code itself stopped without one: at opcode 0xfe, a jump to nowhere
+ * or a stack error, but not at an opcode this build does not know.
  */
 export class EvmError extends Error {
   constructor(message) {

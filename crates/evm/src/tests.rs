@@ -503,6 +503,11 @@ fn an_answer_is_held_back_by_a_refused_read_not_by_a_wave_s_notes() {
         outcome(halt(), noted.clone(), true).unwrap(),
         Outcome::Needs(noted)
     );
+    // An opcode this build does not know may be a later fork's.
+    let unknown = EvmError::Halted {
+        reason: "OpcodeNotFound".into(),
+    };
+    assert!(outcome(Err(unknown), Needs::default(), false).is_err());
 }
 
 #[test]

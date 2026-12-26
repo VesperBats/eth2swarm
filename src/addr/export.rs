@@ -120,6 +120,9 @@ pub struct ExportMeta {
     /// `addr1` when absent, as in every export `addr-import` writes.
     #[serde(default = "addr1", skip_serializing_if = "is_addr1")]
     pub dataset: String,
+    /// Why the export is a trial, not to be uploaded: what its index claims and lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<String>,
 }
 
 fn addr1() -> String {
@@ -157,6 +160,7 @@ impl ExportMeta {
             chain_id,
             owner,
             dataset: dataset.into(),
+            trial: None,
         }
     }
 
@@ -836,6 +840,9 @@ pub async fn upload(
     from_start: bool,
 ) -> Result<UploadSummary> {
     let meta = ExportMeta::read(dir)?;
+    if let Some(why) = &meta.trial {
+        bail!("{} is a trial, not to be uploaded: {why}", dir.display());
+    }
     let _lock = DirLock::acquire(dir, UPLOAD_LOCK, "addr-upload")?;
     let committed = read_committed(dir)?.context("the export has no committed length")?;
     let progress_path = dir.join(PROGRESS_FILE);
@@ -1341,6 +1348,21 @@ mod tests {
             !e.contains("cannot take") && e.contains("POST") && e.contains("/soc/"),
             "{e}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_trial_is_not_uploaded() {
+        let dir = tmp("trial");
+        let mut meta = ExportMeta::for_dataset("control1", 1, Address::repeat_byte(1));
+        meta.trial = Some("without the old logs".into());
+        let mut log = ExportLog::open(&dir, &meta, None).unwrap();
+        let end = log.checkpoint().unwrap();
+        log.commit(end).unwrap();
+        drop(log);
+        let bee = Bee::new("http://127.0.0.1:1".parse().unwrap()).unwrap();
+        let e = upload(&bee, Batches::default(), &dir, 1, false).await;
+        let e = format!("{:#}", e.unwrap_err());
+        assert!(e.contains("not to be uploaded: without the old"), "{e}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

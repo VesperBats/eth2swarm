@@ -190,7 +190,13 @@ async fn open_sink(
     let chain = state.meta().chain_id;
     let target = state.meta().target.as_ref();
     if let Some(dir) = out {
-        let meta = ExportMeta::for_dataset("control1", chain, key.address());
+        let mut meta = ExportMeta::for_dataset("control1", chain, key.address());
+        let since = state.meta().logs_since;
+        if since > 0 {
+            meta.trial = Some(format!(
+                "seeded with the logs from block {since} on, so owners are missing"
+            ));
+        }
         // A run stopped in its first unit left a log nothing counts on yet.
         let resume = target
             .and_then(|t| t.export_len)
@@ -403,7 +409,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             let head = head(&r, &chain, source.units).await?;
             let report = r.verify(&head, sample).await?;
             check_chain(&chain, &report).await?;
-            let contradicted = check_sample(&chain, &report).await?;
+            let (contradicted, unknown) = check_sample(&chain, &report).await?;
             for p in &report.parts {
                 println!(
                     "  {}: {} entries of {} controllers, buckets root {}",
@@ -428,6 +434,9 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 report.entries,
                 report.sample.len()
             );
+            if unknown > 0 {
+                println!("{unknown} of those are not checked: the node did not answer owner()");
+            }
             if contradicted > 0 {
                 println!(
                     "{contradicted} of those are owners by an event that the contract's owner() \

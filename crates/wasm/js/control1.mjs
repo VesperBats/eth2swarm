@@ -126,9 +126,10 @@ export class Control1 extends SlicedIndex {
    *   `'notOnList'` (with `singleton`, `version`, `l2`) or `'notListed'` (no Safe on a listed
    *   singleton), for a proxy `'noAdmin'` or `'otherAdmin'` (with `admin`), for an owner
    *   `'otherOwner'` (with `owner`), `'noOwner'` (it answers zero) or `'noAnswer'` (it reverts,
-   *   or returns no address), for any `'noAccount'`;
+   *   halts at `0xfe`, a jump to nowhere or a stack error, or returns no address), for any `'noAccount'`;
    * - `{ result: 'unproven', error }`: a record is missing or wrong, the version has no
-   *   storage, or `owner()` could not be run or reads more than `READ_BUDGET`. This says
+   *   storage, or `owner()` could not be run (an opcode the
+   *   module does not know, out of gas) or reads more than `READ_BUDGET`. This says
    *   nothing about the claim; read again, or from another source.
    */
   async check(controller, { contract, kind }, state1, header, { evm } = {}) {
@@ -214,7 +215,7 @@ export class Control1 extends SlicedIndex {
     const world = evm.world(header, this.chainId);
     try {
       const data = this.e2s._call([], () => this.e2s.x.control1_owner_call());
-      // Code that halts has no answer, over state that is proved: as a revert.
+      // Code that ends itself has no answer, over state that is proved: as a revert.
       const { status, output } = await world.call(contract, hex(data), state).catch((e) => {
         if (e?.name === 'EvmError' && e.halted) return { status: 'halted' };
         throw e;

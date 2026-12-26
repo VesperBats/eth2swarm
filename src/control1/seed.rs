@@ -214,17 +214,12 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
             // In the chain's order: the last one of a contract counts.
             if let Some((contract, owner)) = transfer(log)? {
                 owners.insert(contract, owner);
-                // It may be a proxy whose admin was set without an event.
-                candidates.push(contract);
-            } else if log["topics"][0] == json!(admin_changed()) {
-                candidates.extend(
-                    log["address"]
-                        .as_str()
-                        .and_then(|a| a.parse::<Address>().ok()),
-                );
-            } else {
-                candidates.extend(proxies(log));
             }
+            // The new proxy a factory's log names, and whoever emitted the log: a proxy emits
+            // `AdminChanged` itself, and the owner's event of the code behind it.
+            candidates.extend(proxies(log));
+            let by = log["address"].as_str();
+            candidates.extend(by.and_then(|a| a.parse::<Address>().ok()));
         }
         all += state.resolve(
             &candidates,
@@ -354,6 +349,14 @@ pub async fn run(
             state.meta().hash
         );
         if o.pass > state.meta().pass {
+            // It keeps the owners of the passes before, but would call them missing.
+            ensure!(
+                o.logs_from <= state.meta().logs_since,
+                "--logs-from {}: the pass before read the logs from block {} on, and a later one \
+                 begins no later",
+                o.logs_from,
+                state.meta().logs_since
+            );
             state.save(|m| {
                 m.seed = Seed::Resolve {
                     logs_from: 0,

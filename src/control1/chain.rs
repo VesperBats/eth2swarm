@@ -131,8 +131,8 @@ impl Chain for Rpc {
     }
 }
 
-/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words), or
-/// the node's bound on how long it may run: code that no node runs to its end has no answer.
+/// Whether a node's error to `eth_call` is the code's own end (Erigon's and geth's words). A
+/// timeout is not: a busy node says it of any call.
 fn call_failed(code: i64, message: &str) -> bool {
     let m = message.to_lowercase();
     code == 3
@@ -146,7 +146,6 @@ fn call_failed(code: i64, message: &str) -> bool {
             "write protection",
             "return data out of bounds",
             "gas uint64 overflow",
-            "execution aborted (timeout",
         ]
         .iter()
         .any(|w| m.contains(w))
@@ -294,7 +293,7 @@ mod tests {
             "no answer at all"
         );
         assert!(call_failed(3, "x") && call_failed(-32000, "execution reverted: no"));
-        assert!(call_failed(-32000, "execution aborted (timeout = 5s)"));
+        assert!(!call_failed(-32000, "execution aborted (timeout = 5s)"));
         // A node that failed once is asked again; what the code did is not.
         let asserter = alloy::transports::mock::Asserter::new();
         asserter.push_failure_msg("bad gateway");

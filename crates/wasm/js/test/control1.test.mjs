@@ -386,6 +386,7 @@ test('an owner is proved by running owner() over proved state', async () => {
   assert.equal(await reason({ [contract]: { code: '0x5f56' } }), 'noAnswer', 'a jump to nowhere, as old Solidity throws');
   assert.equal(await reason({ [contract]: { code: '0x00' } }), 'noAnswer', 'nothing returned');
   assert.equal(await reason({}), 'noAccount');
+  assert.equal((await check({ [contract]: { code: '0x0c' } })).result, 'unproven', 'an opcode this module does not know');
   // Through a proxy: DELEGATECALL to `target`, its answer returned.
   const proxy = `0x5f5f5f5f73${target.slice(2)}5af45060205f5f3e60205ff3`;
   const log = [];
