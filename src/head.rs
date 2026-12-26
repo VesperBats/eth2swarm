@@ -8,7 +8,9 @@
 //!
 //! 1. each block's body and lean receipts, then its tip record `blocks1:tip:<hash>`, oldest
 //!    first, for every block not published yet;
-//! 2. the update itself as `lc1:optimistic:<signature slot>`.
+//! 2. with `--addr-tip`, addr1's tip index of each block after its tip record
+//!    (docs/address-index.md, *Tip index*);
+//! 3. the update itself as `lc1:optimistic:<signature slot>`.
 //!
 //! So an optimistic record existing means every block it leads to exists, down to
 //! [`BELOW_FINAL`] blocks below the node's finalized one: a reader walks parent hashes down
@@ -39,6 +41,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::addr::tip::{Indexed, Io, Published, tip_appearances};
 use crate::blocks1::codec::FileRef;
 use crate::blocks1::layout::{TipRecord, tip_id};
 use crate::blocks1::pack::{Compression, pack};
@@ -63,6 +66,10 @@ const BELOW_FINAL: u64 = 128;
 
 /// The most blocks one step walks below a head, or catches up from below.
 const MAX_WALK: u64 = 384;
+
+/// How long one block's tip index waits in all for blocks below the head, which the head
+/// waits for too.
+const READ_TIME: Duration = Duration::from_secs(5);
 
 /// How often the light client may be started again after an update it cannot check.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
@@ -92,6 +99,8 @@ pub struct HeadArgs {
     /// `--blocks1-codec`: how tip records' files are stored from now on; `None` keeps the
     /// state's.
     pub codec: Option<Compression>,
+    /// `--addr-tip`: publish addr1's tip index of each block too.
+    pub addr_tip: bool,
 }
 
 /// What the publisher keeps between runs.
@@ -126,6 +135,12 @@ pub struct State {
     /// build first.
     #[serde(default)]
     pub writes_ahead: bool,
+    /// The pieces of addr1's tip index published (`--addr-tip`).
+    #[serde(default)]
+    pub addr_tip: Published,
+    /// Whether this run publishes it.
+    #[serde(skip)]
+    pub index: bool,
 }
 
 impl State {
@@ -231,6 +246,9 @@ struct Tip {
     receipts: Vec<u8>,
     /// What its files were stored with.
     codec: Compression,
+    /// For the tip index, when it is published: an error here costs the block its index, not
+    /// its tip record.
+    indexed: Option<Result<Indexed>>,
 }
 
 /// Where a step reads blocks: the execution node (tests: a made-up chain).
@@ -243,6 +261,8 @@ trait Blocks {
     /// tells).
     /// Its files stored with `codec`.
     async fn tip(&self, n: u64, hash: B256, codec: Compression) -> Result<Option<Tip>>;
+    /// Block `n` as the tip index reads it, if the node's has hash `hash`.
+    async fn indexed(&self, n: u64, hash: B256) -> Result<Option<Indexed>>;
 }
 
 /// Where a step puts what it publishes: a Bee node (tests: memory).
@@ -250,14 +270,67 @@ trait Out {
     /// A block's body and receipts, then its tip record.
     async fn put_tip(&self, chain_id: u64, t: Tip) -> Result<()>;
     async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()>;
+    /// Objects of the tip index, in any order among themselves; returns once all are stored.
+    async fn put_objects(&self, objects: Vec<Object>) -> Result<()>;
 }
 
-struct Node<'a, P>(&'a P);
+/// The tip index's reads and puts, from the step's.
+struct TipIo<'a, B, O> {
+    blocks: &'a B,
+    out: &'a O,
+    /// What is left of [`READ_TIME`] for this block.
+    left: std::sync::Mutex<Duration>,
+}
+
+impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
+    async fn read(&self, number: u64, hash: B256) -> Result<Option<Indexed>> {
+        let left = *self.left.lock().unwrap();
+        // Not a read that would be cut off for what those before it took.
+        if left < READ_TIME / 2 {
+            return Ok(None);
+        }
+        // tokio's clock, as the timeout's: a test pauses it.
+        let started = tokio::time::Instant::now();
+        let b = tokio::time::timeout(left, self.blocks.indexed(number, hash)).await;
+        *self.left.lock().unwrap() = left.saturating_sub(started.elapsed());
+        match b {
+            Ok(b) => b,
+            Err(_) if left < READ_TIME => {
+                tracing::info!("head: block {number} was not read within the {left:?} left for it");
+                Ok(None)
+            }
+            Err(_) => anyhow::bail!("block {number}: no answer within {READ_TIME:?}"),
+        }
+    }
+
+    async fn put(&self, objects: Vec<Object>) -> Result<()> {
+        self.out.put_objects(objects).await
+    }
+}
+
+/// What the tip index holds of a verified block.
+fn indexed(
+    block: &crate::chain::VerifiedBlock,
+    receipts: &[alloy::rpc::types::TransactionReceipt],
+) -> Result<Indexed> {
+    let data = crate::addr::fetch::block_data(block, receipts)?;
+    Ok(Indexed {
+        number: data.number,
+        parent: data.parent_hash,
+        appearances: tip_appearances(crate::addr::detect::detect(&data)),
+    })
+}
+
+struct Node<'a, P> {
+    provider: &'a P,
+    /// Whether the tip index is published: a tip then carries what it holds of the block.
+    index: bool,
+}
 
 impl<P: Provider> Blocks for Node<'_, P> {
     async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>> {
         Ok(self
-            .0
+            .provider
             .get_block_by_number(BlockNumberOrTag::Number(n))
             .await
             .with_context(|| format!("querying block {n}"))?
@@ -265,7 +338,7 @@ impl<P: Provider> Blocks for Node<'_, P> {
     }
 
     async fn tip(&self, number: u64, hash: B256, codec: Compression) -> Result<Option<Tip>> {
-        let provider = self.0;
+        let provider = self.provider;
         // A block the node no longer has (it rewound since the walk): not yet, no error.
         if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
             return Ok(None);
@@ -280,12 +353,14 @@ impl<P: Provider> Blocks for Node<'_, P> {
             .await
             .with_context(|| format!("querying receipts of block {number}"))?
             .with_context(|| format!("no receipts for block {number}"))?;
-        let rs: Vec<_> = rs
+        let answer = rs;
+        let rs: Vec<_> = answer
             .iter()
             .map(|r| r.inner.clone().into_primitives_receipt())
             .collect();
         // The root check, as blocks1's publisher does for a final block.
         receipts::check(&b.header, &rs)?;
+        let index = self.index.then(|| indexed(&b, &answer));
         let (body, body_codec) = pack(codec, alloy::rlp::encode(&b.body))?;
         let (receipts, receipts_codec) = pack(codec, receipts::encode(&rs))?;
         Ok(Some(Tip {
@@ -305,7 +380,19 @@ impl<P: Provider> Blocks for Node<'_, P> {
             body,
             receipts,
             codec,
+            indexed: index,
         }))
+    }
+
+    async fn indexed(&self, number: u64, hash: B256) -> Result<Option<Indexed>> {
+        if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
+            return Ok(None);
+        }
+        let b = crate::addr::fetch::fetch_full_block_once(self.provider, number).await?;
+        if b.block.hash != hash {
+            return Ok(None);
+        }
+        indexed(&b.block, &b.receipts).map(Some)
     }
 }
 
@@ -328,6 +415,14 @@ impl Out for Sink {
 
     async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()> {
         Sink::put_record(self, id, payload).await
+    }
+
+    async fn put_objects(&self, objects: Vec<Object>) -> Result<()> {
+        let mut w = self.writer(self.stamp(None).await?);
+        for o in objects {
+            w.put(o).await?;
+        }
+        w.finish().await
     }
 }
 
@@ -426,6 +521,10 @@ pub async fn cli<P: Provider + Clone + 'static>(
         tracing::info!(from = %state.codec, to = %c, "head: tip records' files change codec");
         state.codec = c;
     }
+    state.index = args.addr_tip;
+    if state.index {
+        state.addr_tip.use_batch(batch);
+    }
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
@@ -436,7 +535,10 @@ pub async fn cli<P: Provider + Clone + 'static>(
     let mut tries = Tries::default();
     let mut tick = tokio::time::interval(args.poll);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let blocks = Node(provider);
+    let blocks = Node {
+        provider,
+        index: state.index,
+    };
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -697,15 +799,22 @@ async fn publish_tips(
         let Some(t) = blocks.tip(n, h, state.codec_for(&h)).await? else {
             return Ok(Reached::NotYet);
         };
-        put_tip(out, dir, state, t).await?;
+        put_tip(blocks, out, dir, state, t).await?;
     }
     Ok(Reached::Head)
 }
 
 /// Puts a block's tip record, remembers it and saves: a restart does not put again what is
 /// published.
-async fn put_tip(out: &impl Out, dir: &Path, state: &mut State, t: Tip) -> Result<()> {
+async fn put_tip(
+    blocks: &impl Blocks,
+    out: &impl Out,
+    dir: &Path,
+    state: &mut State,
+    mut t: Tip,
+) -> Result<()> {
     let (number, hash, codec) = (t.number, t.hash, t.codec);
+    let index = t.indexed.take();
     if !state.putting.contains(&(hash, codec)) {
         let was = (state.putting.clone(), state.writes_ahead);
         state.putting.push((hash, codec));
@@ -721,6 +830,19 @@ async fn put_tip(out: &impl Out, dir: &Path, state: &mut State, t: Tip) -> Resul
         }
     }
     out.put_tip(state.chain_id, t).await?;
+    // Before the block counts as published: a failed put is made again with it, unchanged.
+    match index.filter(|_| state.index) {
+        Some(Ok(b)) => {
+            let io = TipIo {
+                blocks,
+                out,
+                left: std::sync::Mutex::new(READ_TIME),
+            };
+            state.addr_tip.block(&io, state.chain_id, hash, b).await?;
+        }
+        Some(Err(e)) => tracing::warn!("head: block {number} gets no tip index: {e:#}"),
+        None => {}
+    }
     state.putting.retain(|(h, _)| *h != hash);
     state.tips.push_back((number, hash));
     while state.tips.len() > REMEMBER {
@@ -785,7 +907,7 @@ async fn catch_up(
             );
         }
         parent = Some(h);
-        put_tip(out, dir, state, t).await?;
+        put_tip(blocks, out, dir, state, t).await?;
     }
     tracing::info!(
         to = state.tips.back().map(|(n, _)| *n),
@@ -797,6 +919,7 @@ async fn catch_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::addr::detect::Appearance;
     use crate::blocks1::codec::Codec;
     use alloy::consensus::Header;
     use std::collections::HashMap;
@@ -813,7 +936,7 @@ mod tests {
             let mut m = self.0.lock().unwrap();
             for n in from..=to {
                 let parent = m
-                    .get(&(n - 1))
+                    .get(&n.wrapping_sub(1))
                     .map_or(B256::repeat_byte(0xaa), |h| h.hash_slow());
                 let h = Header {
                     number: n,
@@ -863,6 +986,23 @@ mod tests {
                 body: Vec::new(),
                 receipts: Vec::new(),
                 codec,
+                indexed: Some(Ok(self.indexed(n, hash).await?.unwrap())),
+            }))
+        }
+        async fn indexed(&self, n: u64, hash: B256) -> Result<Option<Indexed>> {
+            let Some((h, parent)) = self.hash_at(n).await? else {
+                return Ok(None);
+            };
+            // One appearance a block: its own address, sender of its first transaction.
+            Ok((h == hash).then(|| Indexed {
+                number: n,
+                parent,
+                appearances: vec![Appearance {
+                    block: n,
+                    slot: 1,
+                    address: alloy::primitives::Address::left_padding_from(&hash[..19]),
+                    roles: 1,
+                }],
             }))
         }
     }
@@ -875,6 +1015,8 @@ mod tests {
         fail_from: Mutex<Option<usize>>,
         /// Every tip tried, put or not, with its body's codec.
         tried: Mutex<Vec<(u64, Codec)>>,
+        /// The tip index's records.
+        index: Mutex<HashMap<B256, Vec<u8>>>,
     }
 
     impl Puts {
@@ -900,6 +1042,23 @@ mod tests {
         async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()> {
             ensure!(!self.fails(), "Bee is down");
             self.records.lock().unwrap().push((id, payload));
+            Ok(())
+        }
+        async fn put_objects(&self, objects: Vec<Object>) -> Result<()> {
+            ensure!(!self.fails(), "Bee is down");
+            let mut index = self.index.lock().unwrap();
+            for o in objects {
+                let Object::Soc {
+                    identifier,
+                    payload,
+                } = o
+                else {
+                    continue;
+                };
+                // Written once: put again, a record is the same.
+                let old = index.insert(identifier, payload.clone());
+                assert!(old.is_none_or(|old| old == payload), "a second version");
+            }
             Ok(())
         }
     }
@@ -1286,5 +1445,190 @@ mod tests {
         let d = dir("lock");
         let _held = StateLock::acquire(&d).unwrap();
         assert!(StateLock::acquire(&d).is_err());
+    }
+
+    /// The anchor of the chain's block `n`, with every bucket it names there.
+    fn anchor(chain: &Made, out: &Puts, n: u64) -> Option<crate::addr::tip::Anchor> {
+        use crate::addr::tip::{Anchor, Bucket, TIP_ROLES, anchor_id, bucket_id, first_of};
+        let index = out.index.lock().unwrap();
+        let hash = chain.hash(n);
+        let a = index.get(&anchor_id(0, TIP_ROLES, &hash))?;
+        let a = Anchor::decode(a, TIP_ROLES, &hash).unwrap();
+        for p in a.pieces() {
+            assert_eq!(p.hash, chain.hash(p.last), "a piece off the chain");
+            let mut records = 0;
+            for k in 0..p.buckets {
+                let b = &index[&bucket_id(0, TIP_ROLES, p.level, &p.hash, k)];
+                let b = Bucket::decode(b, TIP_ROLES, &p, k).unwrap();
+                let crate::addr::layout::BucketBody::Inline(r) = b.body else {
+                    panic!("a paged bucket of a few records")
+                };
+                records += r.len() as u64;
+            }
+            assert_eq!(records, p.last + 1 - first_of(p.level, p.last).unwrap());
+        }
+        if a.first_block() > 0 {
+            assert_eq!(a.below, chain.hash(a.first_block() - 1));
+        }
+        Some(a)
+    }
+
+    /// A chain whose blocks below the head take a while to read, the first of a block's reads
+    /// `delay.0` and each other one `delay.1`; `asked` counts them.
+    struct Slow {
+        chain: Made,
+        delay: Mutex<(Duration, Duration)>,
+        asked: Mutex<usize>,
+    }
+
+    impl Blocks for Slow {
+        async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>> {
+            self.chain.hash_at(n).await
+        }
+        async fn tip(&self, n: u64, hash: B256, codec: Compression) -> Result<Option<Tip>> {
+            self.chain.tip(n, hash, codec).await
+        }
+        async fn indexed(&self, n: u64, hash: B256) -> Result<Option<Indexed>> {
+            let (first, then) = *self.delay.lock().unwrap();
+            let asked = {
+                let mut n = self.asked.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            let delay = if asked == 1 { first } else { then };
+            tokio::time::sleep(delay).await;
+            self.chain.indexed(n, hash).await
+        }
+    }
+
+    /// One block a 12-second slot from a node of any speed: the reads take at most
+    /// `READ_TIME` of it, and go on with every block as long as the node answers one in time.
+    #[tokio::test(start_paused = true)]
+    async fn the_reads_below_the_head_keep_to_their_time() {
+        const SLOT: Duration = Duration::from_secs(12);
+        let slow = Slow {
+            chain: Made::default(),
+            delay: Mutex::default(),
+            asked: Mutex::default(),
+        };
+        slow.chain.extend(1, 1200, 0);
+        let out = Puts::default();
+        let mut index = crate::addr::tip::Published::default();
+        let mut n = 1000;
+        // Publishes `blocks` blocks a slot apart, and gives the reads of each.
+        let mut run = async |first: u64, then: u64, blocks: usize| {
+            *slow.delay.lock().unwrap() =
+                (Duration::from_millis(first), Duration::from_millis(then));
+            let mut asked = Vec::new();
+            for _ in 0..blocks {
+                let (h, start) = (slow.chain.hash(n), tokio::time::Instant::now());
+                let b = slow.chain.indexed(n, h).await.unwrap().unwrap();
+                *slow.asked.lock().unwrap() = 0;
+                let io = TipIo {
+                    blocks: &slow,
+                    out: &out,
+                    left: Mutex::new(READ_TIME),
+                };
+                index.block(&io, 0, h, b).await.unwrap();
+                assert!(start.elapsed() <= READ_TIME, "{:?}", start.elapsed());
+                asked.push(*slow.asked.lock().unwrap());
+                tokio::time::sleep_until(start + SLOT).await;
+                n += 1;
+            }
+            asked
+        };
+        // Two groups a block; then as many reads as begin in the first half of the time.
+        assert_eq!(run(100, 100, 1).await, [16]);
+        assert_eq!(run(1100, 1100, 6).await, [3; 6]);
+        assert_eq!(run(2499, 2499, 4).await, [2; 4]);
+        assert_eq!(run(2501, 2501, 4).await, [1; 4]);
+        // One cut off for the time those before it took is not the node's fault.
+        assert_eq!(run(1000, 6000, 3).await, [2; 3]);
+        // One that has the whole time and does not answer: the node is left alone a minute.
+        assert_eq!(run(6000, 6000, 7).await, [1, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(run(100, 100, 5).await, [0; 5]);
+        assert!(run(100, 100, 1).await[0] > 0);
+    }
+
+    fn indexing() -> State {
+        State {
+            index: true,
+            ..State::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tip_index_fills_below_the_head_then_every_block_has_an_anchor() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("index"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = indexing();
+        chain.extend(1, 1100, 0);
+        let mut first = None;
+        for n in 1000..=1100 {
+            let h = chain.hash(n);
+            let r = publish_tips(&chain, &out, &d, &mut state, 995, n, h, &stop);
+            assert_eq!(r.await.unwrap(), Reached::Head);
+            match (anchor(&chain, &out, n), first) {
+                (Some(_), None) => first = Some(n),
+                (None, Some(_)) => panic!("no anchor for block {n}"),
+                _ => {}
+            }
+        }
+        // Blocks 996 to 1025: two groups below each, and the four that end in between.
+        assert_eq!(first, Some(1025));
+        // A restart goes on at once: what was published is saved.
+        let mut state = load(&d).unwrap().unwrap();
+        state.index = true;
+        chain.extend(1101, 1101, 0);
+        let h = chain.hash(1101);
+        let r = publish_tips(&chain, &out, &d, &mut state, 995, 1101, h, &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert!(anchor(&chain, &out, 1101).is_some());
+        // A lost state fills again, and writes no second version of a record (`Puts` checks).
+        let mut state = indexing();
+        for n in 1050..=1101 {
+            let h = chain.hash(n);
+            let r = publish_tips(&chain, &out, &d, &mut state, 1045, n, h, &stop);
+            assert_eq!(r.await.unwrap(), Reached::Head);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tip_index_follows_a_reorg_across_a_group() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("index-reorg"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = indexing();
+        chain.extend(0, 20, 0); // from genesis: every group is there at once
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, 20, chain.hash(20), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        let before = anchor(&chain, &out, 20).unwrap();
+        assert_eq!((before.groups.len(), before.blocks.len()), (2, 5));
+        chain.extend(14, 21, 1);
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, 21, chain.hash(21), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        for n in 14..=21 {
+            let a = anchor(&chain, &out, n).unwrap();
+            assert_eq!(a.groups[0], before.groups[0]);
+            assert_ne!(a.hash(), before.hash());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_put_of_the_index_is_made_again_with_the_block() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("index-fail"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = indexing();
+        chain.extend(0, 10, 0);
+        // Block 3's tip record is put, its index is not.
+        *out.fail_from.lock().unwrap() = Some(3);
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, 10, chain.hash(10), &stop);
+        assert!(r.await.is_err());
+        assert_eq!(numbers(&state), vec![1, 2]);
+        *out.fail_from.lock().unwrap() = None;
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, 10, chain.hash(10), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        for n in 1..=10 {
+            assert!(anchor(&chain, &out, n).is_some(), "block {n}");
+        }
     }
 }

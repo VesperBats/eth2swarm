@@ -62,8 +62,8 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
   page by page above it.
 - **In the importer:** `--follow` with a frame index (a traced index is extended in steps instead).
 - **Proofs of completeness:** a design sketch is proposed in PR #41 (open).
-- **The tip index** (blocks not final yet, named by block hash): a design sketch, *Tip index
-  (unfinalized blocks)* below.
+- **The tip index** (blocks not final yet, named by block hash): its publisher is built, its
+  reader is not, *Tip index (unfinalized blocks)* below.
 
 **Readers outside this repository:**
 - **Myotis** (VesperBats/myotis#908, merged 2026-11-21): the address history in its Rust
@@ -119,8 +119,8 @@ These follow from how Swarm and the block store work; the discussion is in #5.
   aligned to epochs, and a block is finalized up to about three epochs after it, so the
   index runs about 13–32 minutes behind the tip, plus the time to build and upload a small
   slice (large merges do not hold the head back, see *Writing*). The blocks after that are
-  for the tip index, which names its slices by block hash (*Tip index (unfinalized
-  blocks)*, a design sketch).
+  for the tip index, which names its pieces by block hash (*Tip index (unfinalized
+  blocks)*).
 
 ## Appearances
 
@@ -886,198 +886,136 @@ Oldest first is the same in the opposite order.
 
 ## Tip index (unfinalized blocks)
 
-Status: **design sketch, not implemented.** Nothing below is in the importer or a reader yet.
+Status: **the publisher is built** (`ethswarm head --addr-tip`); no reader yet. The owner
+chose this reduced form on 2026-12-25: two levels, on the head publisher's batch. It replaces
+an earlier sketch with seven levels, a batch of its own and a descriptor per slice, whose
+postage was estimated at 130 to 265 xBZZ a month.
 
-The finalized index runs about 13–32 minutes behind the chain (*Design constraints*). The
-tip index covers the blocks after it, up to the newest block, so that a wallet shows a
-transaction about half a minute after its block instead of half an hour later. It keeps the
-constraints above: nothing is overwritten, entries are found by bucket, not by address,
-and a client avoids asking for chunks that do not exist yet and bounds the misses it
-cannot avoid, as it does for the head (*Identifiers*).
+The finalized index runs about 13 to 32 minutes behind the chain (*Design constraints*), and
+in practice up to 40. The tip index covers the blocks after it, up to the newest one a reader
+verifies through the light client's optimistic updates (`explorer-live.md`, *Head blocks*). It
+keeps the constraints above: nothing is overwritten, entries are found by bucket, not by
+address, and a reader asks only for chunks it knows to exist, except anchors (*Reading*).
 
 ### Naming by block hash
 
-The finalized index names a slice by its position (`L`, `i`), which is why its blocks must be
-final: a slice built from a block that a reorg later replaces would keep that name forever.
-A tip slice is named by the **hash of its last block** instead. A block hash fixes the
-block and, through the parent hashes, every block before it, so a tip slice's content is
-determined by its name and its role set, whatever happens to the chain later:
+The finalized index names a slice by its position, which is why its blocks must be final. A
+**piece** of the tip index is named by the **hash of its last block**, which fixes that block
+and every one before it, so a piece's content is determined by its name and its role set:
+after a reorg the new blocks have other hashes and get their own pieces, and those of the
+replaced blocks are never read again and expire with the batch.
 
-- after a reorg, the new canonical blocks have other hashes and get their own tip slices;
-  nothing is replaced;
-- the slices of orphaned blocks are never read again and expire with their batch.
-
-Tip slices are aligned like the finalized ones, but on single blocks: tip slice `(L, h)`
-covers the `2^L` blocks ending at the block with hash `h`, whose number `b` satisfies
-`(b + 1) mod 2^L = 0`, for tip levels `0 ≤ L ≤ 6`. Level 6 is 64 blocks, one unit: the
-tip index stops where the finalized index takes over.
-
-The **role set** `<r>` (the `roles` byte, in decimal) is part of every tip identifier.
-Built with another role set, the same blocks give other slices (with `TRACE`, more
-entries), so a tip importer that changes its role set publishes under a new `<r>` and never
-a second version of a slice that exists. Today's tip has `<r>` = 223 (`0xDF`, below).
+A piece is one block (level 0) or eight (level 3), aligned: a level-3 piece, a **group**, ends
+at a block `b` with `(b + 1) mod 8 = 0`, so the finalized index, whose units have 64 blocks,
+always ends where a group does. An **anchor** per block names the pieces that cover the blocks
+up to it, with their bucket counts, so a piece needs no descriptor.
 
 | Object | Identifier | Payload |
 |---|---|---|
-| Tip origin | `keccak256("eth:<chain>:addr1:tip:<r>:origin")` | `TipOriginRecord` |
-| Tip anchor | `keccak256("eth:<chain>:addr1:tip:<r>:<h>")` | `TipAnchorRecord` |
-| Tip slice descriptor | `keccak256("eth:<chain>:addr1:tip:<r>:<L>:<h>")` | `SliceRecord` |
-| Tip bucket | `keccak256("eth:<chain>:addr1:tip:<r>:<L>:<h>:<k>")` | `BucketRecord` |
+| Anchor | `keccak256("eth:<chain>:addr1:tip:<r>:<h>")` | `AnchorRecord` |
+| Bucket `k` of a piece | `keccak256("eth:<chain>:addr1:tip:<r>:<L>:<h>:<k>")` | `TipBucketRecord` |
 
-`<h>` is the block hash as `0x` and 64 lowercase hex digits; the other numbers are decimal,
-as in *Identifiers*.
+- `<h>` is a block hash as `0x` and 64 lowercase hex digits (the block's own for an anchor, the
+  piece's last block's for a bucket); the other numbers are decimal. The SOC owner is the
+  head publisher's key.
+- `<r>` is the **role set**, today 203 (`0xCB`): `FROM`, `TO`, `TOPIC`, `BLOCK` and `AUTH`.
+  `TRACE` would need a tracing node. `EMITTER` and `WORD` are left out for their size: an
+  address's list does not show them by default. An appearance with none of the five is not in
+  the tip index, and comes with the finalized one. The records are written once, so a
+  publisher that changes what a piece holds (its roles, the bucket target, the spill
+  threshold, a detection rule) must publish under another identifier.
 
-- `SliceRecord` and `BucketRecord`: the finalized ones, unchanged, with `unit_blocks` = 1
-  (a finalized slice has 64), `level` = `L`, `index` = `b >> L`,
-  `first_block` = `b + 1 − 2^L`, `last_block` = `b`, `last_block_hash` = `h`,
-  `roles` = `<r>`. Buckets, spill files and bucket pages as in a finalized slice of the
-  same blocks, with `T` and the spill threshold unchanged. A reader tells a tip slice by
-  `unit_blocks` = 1 and checks that `last_block_hash` is the hash it asked for.
-- `TipAnchorRecord` (kind 7, one per block `b`): `"E2S" ‖ 0x01 ‖ 0x07`, `block` (u64,
-  `b`), `hash` (32 bytes, `h`), `unit_end_hash` (32 bytes: the hash of block
-  `U·⌊b/U⌋ − 1`, the last block of the previous unit), `count` (u8), then `count` hashes
-  of 32 bytes: the last blocks of the pieces that cover `[U·⌊b/U⌋, b]` with tip levels
-  0–6 (*Reading*, step 4), largest first, `b` itself excluded. A block's anchor is
-  determined by `h`, so it stays write-once.
-- `TipOriginRecord` (kind 8, written once): `"E2S" ‖ 0x01 ‖ 0x08`, `roles` (u8, `<r>`),
-  `first_block` (u64: the first block with tip slices), `block_secs` (u32: the chain's
-  slot time, for the client's `δ`).
+### Records
+
+`AnchorRecord` (kind 7), at most 2,602 bytes:
+
+| Field | Type | Meaning |
+|---|---|---|
+| header | 5 bytes | `"E2S" ‖ 0x01 ‖ 0x07` |
+| `roles` | u8 | `<r>` |
+| `block` | u64 | `b`, the anchor's block |
+| `below` | 32 bytes | the hash of the block before the first one covered; zero if that is block 0 |
+| groups | 36 bytes each | the last `min(64, ⌊(b + 1) / 8⌋)` groups, oldest first: the hash of the last block, the bucket count (u32) |
+| blocks | 36 bytes each | the `(b + 1) mod 8` blocks after them, oldest first, `b` the last: hash, bucket count (u32) |
+
+So an anchor covers 512 to 519 blocks, over an hour and a half. A block that ends a group has
+no level-0 piece: no anchor would name it.
+
+`TipBucketRecord` (kind 8): `"E2S" ‖ 0x01 ‖ 0x08`, `roles` (u8), `level` (u8), `last` (u64: the
+piece's last block), `bucket` (u32), then a paged flag and the records or their pages file as in
+`BucketRecord` (kind 5). Address records, bucket choice, bucket target `T`, spill files and
+bucket pages are the finalized index's, with the piece's first block as the base of the block
+deltas.
 
 ### Writing
 
-The importer follows the newest block (`latest`), not the finalized one, and publishes
-**block by block, in order**: for block `b` it uploads the tip slices that end at `b`
-(level 0, and every level `L ≤ 6` with `(b + 1) mod 2^L = 0`, each buckets first and
-descriptor last, larger levels first), then `b`'s anchor, and only then starts on `b + 1`.
-So when the anchor of `b` exists, every tip slice and anchor of `b` and of its ancestors
-back to where the importer started exists too. A reader may rely on this.
+`ethswarm head --addr-tip` publishes them with each block it publishes, oldest first, in this
+order: the block's tip record; the piece that ends at it (its group, or itself); its anchor,
+once all of that is stored; and after the newest block, the optimistic record that leads readers to
+it. So:
 
-On a reorg it does the same for each new canonical block from the common ancestor on; it
-never deletes or rewrites anything. When it starts, restarts or falls behind, it first
-builds the blocks from the published finalized head's `N·U` up to `latest` in the same
-order, final blocks included: a client covers from that head, not from finality. It
-writes the tip origin once, when it first starts.
+- **everything an anchor names exists;**
+- for blocks below the head the publisher waits at most five seconds per block it publishes,
+  goes on where it stopped with a later block (after a pause of five seconds), and after a failure leaves its node alone for a
+  minute;
+- an anchor may be missing: where the publisher starts, or could not read or build a piece.
+  That never holds the head back. Only a put that Bee refuses does, as for a tip record: the
+  block is published again, unchanged.
 
-Each block is held by one tip slice per level, seven in all, plus its anchor, and the
-finalized slices hold it again once it is final. A tip slice is needed until the published
-finalized head covers its blocks, plus a **tip grace period** for the finalized importer
-being stopped or behind. It can be shorter than the lower levels' `--grace-days`: a
-client always reads the newest finalized head before it covers the rest with tip slices
-(*Reading*), so a client holding an old head does not need old tip slices.
-
-A tip slice needs only the block and its receipts (`eth_getBlockReceipts`), so any RPC
-node can feed it: no archive node, no tracer and no frame index.
+An anchor always names all of its 512 blocks. A publisher that starts, or stopped for long,
+first publishes the groups below the head that are missing, two per block, and no anchor until
+they are there (about 7 minutes from nothing). So does one started with another
+batch: the pieces on the one before end with it. It needs only blocks and receipts from
+its node.
 
 ### Reading
 
-The client needs one thing from a source it already trusts for the chain's head: the hash
-of a recent block `t` (a beacon light client's optimistic header, signed by the sync
-committee, or an RPC node). The hashes of the pieces' ends between the finalized head and
-`t` come from the anchors.
+1. Read the finalized index's newest head as before: it ends at block `F`, hash `last_block_hash`.
+2. Take the newest block `t` a verified optimistic update names, and read `t`'s anchor. It
+   may not be there: a reader tries the parent's a few times, and shows
+   the finalized index alone when none is found.
+3. Take the pieces above `F`, and check that the group ending at `F` has the hash the
+   finalized head states. If it differs, the two are on different branches: no tip entries.
+   If the anchor does not reach down to `F`, the anchor of `below` goes on. That one can be missing too,
+   where the publisher had not filled the groups below that block yet: no tip entries then.
+   An anchor states its block's number, which nothing in it proves: a reader compares it with
+   the one it expects.
+4. Read the address's bucket of every piece, all at once: at 100 to 200 blocks, about 12 to 25
+   groups and up to 7 blocks. Then spill files and bucket pages, where there are any.
+5. Show the entries as **not final**. An entry is checked like a finalized one, against its
+   block's body and receipts, under the header reached from `t` by parent hash. The groups'
+   hashes let a reader fetch those headers eight at a time; the parent hashes still
+   decide.
 
-1. Read the tip origin once per index and role set, and cache it. A miss means the index
-   has no tip for that role set: the client stops here and shows the finalized index
-   only. This costs one timeout, once.
-2. Find the newest finalized head (*Identifiers*) and read the finalized index as before,
-   up to block `N·U − 1`. The head's `last_block_hash` is the hash of block `N·U − 1`.
-3. Take `t` at least `δ` old (`δ` covers the importer's build and upload time, about 30 s
-   on Ethereum). Read `t`'s anchor: it names the piece ends inside `t`'s unit and the hash
-   of the previous unit's last block. While that block is at or after `N·U`, it is the end
-   of a level-6 piece; read its anchor in turn for the unit before. The chain of anchors
-   must end at a `unit_end_hash` equal to the head's `last_block_hash`; if it does not,
-   the importer's tip and its finalized head disagree, and the client shows no tip. With
-   the head up to about 160 blocks behind, that is up to three anchors, one round trip
-   each.
-4. The pieces covering `[N·U, t]` are every complete unit as a level-6 slice and, in
-   `t`'s unit, one slice for each set bit of the remaining length, highest first. Because
-   the range starts on a unit boundary, every piece is aligned. Read their descriptors and
-   buckets: at most two level-6 slices and six smaller ones, so 8 descriptors and
-   8 buckets, in two parallel round trips, and more for a spilled address or a paged
-   bucket, as in a finalized slice. Each new block then costs its anchor, one level-0
-   descriptor and one bucket.
-5. Show these entries as **unconfirmed**. When a head arrives whose `N` covers them, drop
-   the tip entries up to the new `N·U − 1` and show the finalized ones instead. A reorg
-   changes `t`'s hash, so the client follows other anchors and reads other tip slices.
-
-The anchors are the importer's claim about the chain between the finalized head and `t`,
-checked at both ends (the head's hash and `t` from the client's own source). An entry is
-checked like a finalized one once the client has the block's header.
-
-**Misses.** By the in-order rule, only `t`'s anchor can be missing when the tip is alive;
-everything an anchor names exists. On a miss the client tries an older `t`, then backs off
-as it does for the head (*Identifiers*). A tip that stays missing for minutes means the
-tip importer is stopped or far behind; the client shows the finalized index until it
-catches up. If finality stalls, the range grows by one level-6 slice and one anchor per
-unit; an hour without finality adds about five of each.
-
-### No `TRACE` in tip slices
-
-Tip slices carry every role except `TRACE` (internal calls, creations and self-destructs);
-their role set is `0xDF` (223). This is a decision, not a limitation of the tip:
-`trace_block` keeps up with one block every 12 seconds. It is left out because wallets are
-not expected to show what only traces find (Punicus is expected to stop showing `TRACE`
-hits), and without it the tip importer works with any RPC node.
-
-What a reader misses in the tip depends on its filter, because a tip entry lacks the
-`TRACE` bit the finalized entry will have:
-
-- **A filter without `TRACE`**, such as `FROM | TO | TOPIC | BLOCK | AUTH` (`0xCB`): the
-  tip and the finalized index show the same entries. Only the roles grow once final.
-- **A filter with `TRACE`**, such as the transfer filter of *Appearances*
-  (`FROM | TO | TOPIC | TRACE | BLOCK | AUTH`, `0xEB`): an entry with
-  `roles & filter == TRACE` is shown from a finalized slice and hidden in the tip. That is
-  the `TRACE`-only entries, and also entries that are `WORD | TRACE` or
-  `EMITTER | TRACE`. Example: a Safe payout names the recipient in the calldata of
-  `execTransaction` (a `WORD`) and pays it in an internal call.
-- **Internal ETH transfers** are among those: a withdrawal paid out by a contract, a
-  multisig payout or a swap paying out ETH changes the recipient's balance, and the only
-  role the wallet's filter keeps for it is `TRACE`. A wallet that drops `TRACE` does not
-  show them at all, in the tip or after finality. Token transfers are not affected: they
-  are `TOPIC` appearances, in the tip as well.
-
-Under a filter with `TRACE`, the delayed entries show up once a finalized slice holds the
-block with `TRACE`: about 13–32 minutes later for a finalized index built with traces that
-follows the chain. No deployment does that today: `--follow` refuses `--trace-index`, and
-the month index, the one deployment that follows the chain, has no `TRACE` at all.
-
-Which filter wallets use (whether `TRACE` stays in the transfer filter of *Appearances*)
-is the readers' decision; `addr-stats` reporting the share of entries with
-`roles & 0xEB == TRACE` next to `TRACE` only would give it a number. Adding `TRACE` to the
-tip later is a new role set (`<r>` = 255) with its own tip origin.
+**What it proves.** As for the finalized index, an entry is the publisher's claim until its
+block shows it, and an entry the publisher left out goes unnoticed until then.
+Internal ETH transfers need `TRACE`, so they never appear here.
 
 ### Postage
 
-Tip slices are dead within an hour, but a batch cannot release single chunks, and Bee
-refuses a batch living a day or less. They therefore go to their own `--tip-batch`, never
-to the permanent or the lower batches: one immutable batch bought per week, which takes
-that week's tip slices and lives the week plus the tip grace period, about ten days with a
-grace period of three. A mutable batch, which overwrites its oldest stamps, would fit the
-tip's access pattern, but the project refuses mutable batches (`.claude/agent/postage.md`).
+The records go on the head publisher's batch (owner's decision, 2026-12-25). Its lifetime ends it,
+not its fill, so the tip index needs no postage of its own.
 
-An estimate for Ethereum, not measured yet. Without `TRACE`-only entries (13.9 % of today's
-sample, *Slice length*) a block has about 1,640 appearances. Tip level 6 is a 64-block
-slice, measured at 3.17 chunks per 1000 appearances (*Measurements*); smaller tip levels
-are sparser, down to level 0, where each one-block slice carries a descriptor, a rounded-up
-bucket count and an address record for few entries: perhaps 6 chunks per block. All seven
-levels and the anchor come to about 40 chunks per block, 290 K a day and 2.0 M per weekly
-batch, a mean of about 31 per batch bucket. For a uniform hash the fullest bucket is then
-near 57, under depth 23's half-full line of 64, but the estimate is not tight enough to
-tell 23 from 24 (at 2.3 M chunks it sits on the line). At the price of 2026-12-02
-(211,170 PLUR per chunk per Gnosis block) a ten-day batch costs about 31 BZZ at depth 23
-and 61 BZZ at depth 24: **about 130–265 BZZ a month**, 5–10 % of the permanent and lower
-batches. Depth 24 is the safe one to buy until `addr-stats` measures one-block slices.
-Gnosis Chain has 2.4 times as many blocks a day, but far fewer appearances per block.
+Computed from 48 mainnet blocks on 2026-12-26 by the rules above, without `AUTH`:
+
+| Piece | Appearances | Addresses | Record bytes | Buckets | Spill file chunks |
+|---|---|---|---|---|---|
+| one block | 1,444 | 1,253 | 16,251 | 6.2 (at most 18) | 0 |
+| a group | 11,078 | 7,687 | 105,504 | 37.8 | 3.2 |
+
+With one anchor a block that is 11.6 chunks per block, about 83,000 a day. The head publisher
+wrote about 225,000 a day without it (batch of 2026-12-24, its first 26 hours), so a depth-23
+batch of nine days ends with its fullest bucket at an estimated 55 to 60 %, not 45 %.
+That is with zstd bodies and receipts, as the mainnet head has them; without compression a
+block's tip record alone takes about three times the chunks (`rolling-batches.md`). At the
+measured 3 µxBZZ a chunk the pushes cost about 7.5 xBZZ a month.
 
 ### Open points
 
-- **`δ`.** How long after a block the client asks for its anchor; the importer's latency
-  on mainnet is not measured yet.
-- **Long non-finality.** Hours without finality make the anchor chain and the cover long;
-  anchors that also name earlier unit ends, and tip levels above 6, would shorten them, at
-  the cost of more writes.
-- **Several importers.** Tip slices and anchors are as deterministic as finalized slices,
-  so the comparison under *Verification* applies to them as well.
-- **The wallet filter.** Whether `TRACE` stays in it (above).
+- **Long non-finality.** An anchor covers over 1.5 hours; beyond that a reader follows the
+  chain of anchors, one more read per 512 blocks.
+- **Several publishers.** Pieces and anchors are as deterministic as finalized slices, so the
+  comparison under *Verification* applies to them as well.
 
 ## Measurements
 

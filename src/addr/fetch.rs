@@ -222,10 +222,34 @@ async fn fetch_block_data_with(
         verified_receipts_with(provider, early, number, &block),
         traces_fut
     )?;
+    let mut data = block_data(&block, &receipts)?;
+    if let Some(traces) = &traces {
+        let tx_hashes: Vec<_> = block
+            .body
+            .transactions
+            .iter()
+            .map(|tx| *tx.tx_hash())
+            .collect();
+        let mut beneficiaries = data.uncle_beneficiaries.clone();
+        beneficiaries.push(block.header.beneficiary);
+        check_traces(traces, hash, &tx_hashes, &beneficiaries)
+            .with_context(|| format!("block {number}: traces from trace_block"))?;
+    }
+    data.traces = traces;
+    Ok(data)
+}
+
+/// What detection reads from a verified block and its receipts (matched to its transactions),
+/// without traces.
+pub fn block_data(
+    block: &crate::chain::VerifiedBlock,
+    receipts: &[alloy::rpc::types::TransactionReceipt],
+) -> Result<BlockData> {
+    let number = block.header.number;
     let txs = &block.body.transactions;
     let tx_data = txs
         .iter()
-        .zip(&receipts)
+        .zip(receipts)
         .enumerate()
         .map(|(i, (tx, receipt))| {
             let sender = sender(tx)
@@ -254,22 +278,13 @@ async fn fetch_block_data_with(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let uncle_beneficiaries: Vec<_> = block.body.ommers.iter().map(|u| u.beneficiary).collect();
-    if let Some(traces) = &traces {
-        let tx_hashes: Vec<_> = txs.iter().map(|tx| *tx.tx_hash()).collect();
-        let mut beneficiaries = uncle_beneficiaries.clone();
-        beneficiaries.push(block.header.beneficiary);
-        check_traces(traces, hash, &tx_hashes, &beneficiaries)
-            .with_context(|| format!("block {number}: traces from trace_block"))?;
-    }
-
     Ok(BlockData {
         number,
-        hash,
+        hash: block.hash,
         parent_hash: block.header.parent_hash,
         timestamp: block.header.timestamp,
         beneficiary: block.header.beneficiary,
-        uncle_beneficiaries,
+        uncle_beneficiaries: block.body.ommers.iter().map(|u| u.beneficiary).collect(),
         withdrawal_recipients: block
             .body
             .withdrawals
@@ -277,7 +292,7 @@ async fn fetch_block_data_with(
             .map(|w| w.iter().map(|w| w.address).collect())
             .unwrap_or_default(),
         txs: tx_data,
-        traces,
+        traces: None,
     })
 }
 
@@ -474,17 +489,20 @@ pub struct FullBlock {
 /// Fetches block `number` with its receipts ([`FullBlock`]), retried as [`fetch_appearances`]
 /// retries a block.
 pub async fn fetch_full_block(provider: &impl Provider, number: u64) -> Result<FullBlock> {
-    with_retry(number, || async {
-        let early = if number < MAINNET_BYZANTIUM {
-            prepare_early_receipts(provider).await?
-        } else {
-            None
-        };
-        let block = fetch_verified_block(provider, number).await?;
-        let receipts = verified_receipts_with(provider, early, number, &block).await?;
-        Ok(FullBlock { block, receipts })
-    })
-    .await
+    with_retry(number, || fetch_full_block_once(provider, number)).await
+}
+
+/// [`fetch_full_block`] without the retries, for a caller that does better without the block
+/// than waiting for it.
+pub async fn fetch_full_block_once(provider: &impl Provider, number: u64) -> Result<FullBlock> {
+    let early = if number < MAINNET_BYZANTIUM {
+        prepare_early_receipts(provider).await?
+    } else {
+        None
+    };
+    let block = fetch_verified_block(provider, number).await?;
+    let receipts = verified_receipts_with(provider, early, number, &block).await?;
+    Ok(FullBlock { block, receipts })
 }
 
 /// Where `TRACE` comes from: nowhere, `trace_block` (Erigon, Reth, Anvil), or an archive
