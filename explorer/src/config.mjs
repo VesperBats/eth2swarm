@@ -52,6 +52,8 @@ function parseSegments(k, list) {
  * `funding` null and `fundingError` its reason (null otherwise), shown in the settings.
  * `catalog`, optional: the owner of the catalog feed (docs/catalog-feed.md) whose entries
  * replace the owners here (catalog.mjs); these are then the shipped copy. Null: none is read.
+ * `addrTip`, optional: true when the head's publisher also publishes addr1's tip index
+ * (docs/address-index.md, *Tip index*), so an address page lists blocks not final yet.
  * Throws on anything else.
  */
 export function parseConfig(text, base = globalThis.location?.href) {
@@ -89,6 +91,7 @@ export function parseConfig(text, base = globalThis.location?.href) {
     if (SEGMENTED.includes(d) && !segments[d]) segments[d] = [];
   }
   if (c.release !== undefined && typeof c.release !== 'string') throw new Error('config: release is not a string');
+  if (c.addrTip !== undefined && typeof c.addrTip !== 'boolean') throw new Error('config: addrTip is not true or false');
   const catalog = c.catalog ?? null;
   if (catalog !== null && !(typeof catalog === 'string' && OWNER.test(catalog))) throw new Error('config: catalog: not an owner address');
   let node = null;
@@ -108,6 +111,7 @@ export function parseConfig(text, base = globalThis.location?.href) {
     // part, null for a whole base (`parseState1`). `owners.state1` is the first one's owner.
     state1Sources,
     release: c.release ?? null,
+    addrTip: c.addrTip ?? false,
     node,
     catalog: catalog && catalog.toLowerCase(),
     ...funding(c.funding),

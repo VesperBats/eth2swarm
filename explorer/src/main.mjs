@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, noAppearance } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, headReach, HEAD_MISSING, noAppearance } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -1669,6 +1669,60 @@ function movementText(m) {
   return h('span', {}, ...parts.flatMap((x, i) => (i ? [h('br'), x] : [x])).flat(Infinity));
 }
 
+const entryTable = (rows) => table(['Block', 'Where', 'Roles', 'Amount', 'Checked'], rows.map((x) => x.tr));
+
+// A row of the address page, before its check (`verifyRows` fills it in).
+function entryRow(e, blocksFirst) {
+  const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
+  const status = h('td', {},
+    e.state === 'above' ? "the index's claim: newer than the light client's verified block"
+      : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(blocksFirst)})`
+        : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
+  // What the transaction moved for the address: filled in once its row is checked.
+  const amount = h('td', {});
+  // The block's time, under its number: from its header, once the row's check has read it.
+  const time = h('div', { class: 'muted' });
+  const tr = h('tr', e.state === 'head' ? { class: 'newest' } : {}, h('td', {}, blockLink(e.block), time, e.state === 'head' ? h('div', { class: 'tag' }, 'not final') : null), item, h('td', {}, roleNames(e.roles)), amount, status);
+  return { e, item, status, amount, time, tr };
+}
+
+// The newest page's appearances in the blocks past the finalized index `a` (chain.mjs,
+// `addressHead`), above its list: read on their own, so that the list never waits for them.
+const HEAD_ROWS = 25; // drawn at once; the rest on a click
+function headRows(address, a, all, seq) {
+  const el = h('section', { class: 'newer' }, h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the blocks that are not final yet…'));
+  const read = async () => {
+    let got;
+    try {
+      got = await askx('addressHead', { address, above: a.indexTop, listed: all ? 0xff : LIST_ROLES });
+    } catch (e) {
+      if (e.name !== 'Missing') console.warn('the newest blocks\' index:', e);
+      return void el.replaceChildren(h('p', { class: e.name === 'Missing' ? 'muted' : 'warn' },
+        e.name === 'Missing' ? `This node did not return the index of the blocks that are not final yet${HEAD_MISSING}`
+          : `The blocks that are not final yet could not be read (${shownAsData(e.message ?? String(e), 300)})${HEAD_MISSING}`));
+    }
+    const shown = (got?.entries ?? []).filter((e) => all || e.roles & LIST_ROLES);
+    el.replaceChildren(h('p', { class: 'muted' }, headReach(got, shown.length, all)));
+    const draw = (list) => {
+      if (!list.length) return;
+      const rows = list.slice(0, HEAD_ROWS).map((e) => entryRow(e, a.blocksFirst));
+      const rest = list.slice(HEAD_ROWS);
+      el.append(entryTable(rows));
+      if (rest.length) {
+        const more = h('button', { type: 'button', onclick: () => {
+          more.remove();
+          draw(rest);
+        } }, `Show ${count(Math.min(rest.length, HEAD_ROWS))} more of ${count(rest.length)}`);
+        el.append(more);
+      }
+      verifyRows(address, rows, seq, true);
+    };
+    draw(shown);
+  };
+  read();
+  return el;
+}
+
 // The address page below its heading, which the name page shows too for the name's
 // address: its balance, primary name and token balances from state1, then its
 // appearances from addr1, each row checked against its block. `r` an address route.
@@ -1691,28 +1745,19 @@ async function addressBody(r, seq, { keep = false } = {}) {
   out.push(h('p', {},
     all ? 'Every appearance. ' : 'Transactions from or to this address, its authorizations, and transactions with a log naming it (token transfers). ',
     h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
-  const reach = r.before ? null : indexReach(a, Boolean(app.config.owners.state1));
+  const newer = !r.before && app.config.addrTip && a.indexTop;
+  if (newer) out.push(headRows(r.address, a, all, seq));
+  const reach = r.before ? null : indexReach(a, Boolean(app.config.owners.state1), Boolean(newer));
   if (reach) out.push(h('p', { class: reach.late ? 'warn' : 'muted' }, reach.text));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {
-    out.push(h('p', {}, noAppearance(a, r.before)));
+    out.push(h('p', {}, noAppearance(a, r.before, Boolean(newer))));
   } else {
     // Step 2 of the plan: the index's claims at once; step 3: checked against their
     // blocks in the background, in page order as each scrolls into view, at most 4
     // blocks at a time (`verifyRows`).
-    const rows = shown.map((e) => {
-      const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
-      const status = h('td', {},
-        e.state === 'above' ? "the index's claim: newer than the light client's verified block"
-          : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(a.blocksFirst)})`
-            : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
-      // What the transaction moved for the address: filled in once its row is checked.
-      const amount = h('td', {});
-      // The block's time, under its number: from its header, once the row's check has read it.
-      const time = h('div', { class: 'muted' });
-      return { e, item, status, amount, time, tr: h('tr', {}, h('td', {}, blockLink(e.block), time), item, h('td', {}, roleNames(e.roles)), amount, status) };
-    });
-    out.push(table(['Block', 'Where', 'Roles', 'Amount', 'Checked'], rows.map((x) => x.tr)));
+    const rows = shown.map((e) => entryRow(e, a.blocksFirst));
+    out.push(entryTable(rows));
     // Nothing is awaited after this: `render` draws before verifyRows' timeout runs.
     verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'), seq);
   }
@@ -1933,18 +1978,24 @@ function fields(pairs) {
   return h('dl', {}, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 
+let rowChecks = null; // the shown page's checks: `{mine, running, head, due}` (`verifyRows`)
+const rowObservers = new Set(); // the address page's IntersectionObservers (`verifyRows`)
+const HEAD_CHECKS = 3; // the most of the 4 that the list of blocks not final yet may take
+
 /**
  * Checks the address page's rows against their blocks, at most 4 at a time, in page order,
  * each once it scrolls into view (the owner's request, 2026-12-07: a row never looked at
- * costs no block read). Without IntersectionObserver every row is checked.
+ * costs no block read). Without IntersectionObserver every row is checked. A page's lists
+ * (blocks not final yet, then the rest) share the 4, of which the first takes 3 at most:
+ * its blocks are reached header by header, and the rest does not wait for them.
  */
-let rowObserver = null; // the address page's IntersectionObserver (`verifyRows`)
-
-function verifyRows(address, rows, mine) {
-  // `mine`: the render that draws these rows (`render`'s `seq`).
-  const due = []; // rows in view, not checked yet, in page order
+function verifyRows(address, rows, mine, newest = false) {
+  // `mine`: the render that draws these rows (`render`'s `seq`); `newest`: the list of blocks not final yet.
+  if (mine !== renderSeq) return; // the page was left while its rows were read
+  if (rowChecks?.mine !== mine) rowChecks = { mine, running: 0, head: 0, due: [] };
+  const pool = rowChecks;
+  const { due } = pool; // rows in view, not checked yet, in page order
   const done = new Set();
-  let running = 0;
   const check = async (x) => {
     try {
       const v = await askx('verifyEntry', { address, entry: x.e });
@@ -1970,12 +2021,17 @@ function verifyRows(address, rows, mine) {
     }
   };
   const pump = () => {
-    while (running < 4 && due.length) {
-      const x = due.shift();
+    while (pool.running < 4) {
+      const next = due.findIndex((x) => !x.newest || pool.head < HEAD_CHECKS);
+      if (next < 0) return;
+      const [x] = due.splice(next, 1);
       if (!x.tr.isConnected) continue; // the page was left
-      running++;
+      const head = x.newest ? 1 : 0;
+      pool.running++;
+      pool.head += head;
       check(x).finally(() => {
-        running--;
+        pool.running--;
+        pool.head -= head;
         pump();
       });
     }
@@ -1984,8 +2040,9 @@ function verifyRows(address, rows, mine) {
     if (done.has(x)) return;
     done.add(x);
     x.status.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), 'checking…');
+    x.newest = newest;
     due.push(x);
-    due.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
+    due.sort((a, b) => (a.tr.compareDocumentPosition(b.tr) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     pump();
   };
   // Started once the page is drawn (its rows are in the document by then).
@@ -2003,10 +2060,13 @@ function verifyRows(address, rows, mine) {
         want(byTr.get(en.target));
       }
       // Every row wanted: nothing more to watch. (A page left: `render` lets go of it.)
-      if (done.size === rows.length) seen.disconnect();
+      if (done.size === rows.length) {
+        seen.disconnect();
+        rowObservers.delete(seen);
+      }
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
     for (const x of rows) seen.observe(x.tr);
-    rowObserver = seen;
+    rowObservers.add(seen);
   }, 0);
 }
 
@@ -2222,7 +2282,10 @@ const pages = {
         'Completeness: an appearance the importer left out.',
         'A dropped role: a check confirms the roles an entry claims, not that it claims all of them. An entry left with none of its from, to and authorization roles is hidden from "Only transactions", though it still shows under "Every appearance".',
         'One view: different readers could be served different lists.',
-        'Head blocks: like tx1, the index reaches the finalized block. Nothing before the index\'s first block is claimed.',
+        app.config.addrTip
+          ? 'Blocks not final yet: listed apart, from an index the head\'s publisher writes, another key than the importer\'s. It leaves out internal calls, log emitters and words in data, and its rows are checked like the others, up to 256 blocks below the head.'
+          : 'Head blocks: like tx1, the index reaches the finalized block.',
+        'Nothing before the index\'s first block is claimed.',
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
       ...part('State (state1)', 'an account, and an account\'s absence, against the block\'s state root.', [
         wholeStateInRelease()
@@ -2449,8 +2512,8 @@ async function render() {
   if (seq !== renderSeq) return; // a newer navigation won
   // Every page drawn lets go of the last address page's row observer; an address page
   // with rows to check installs its own right after (`verifyRows`, from a timeout).
-  rowObserver?.disconnect();
-  rowObserver = null;
+  for (const o of rowObservers) o.disconnect();
+  rowObservers.clear();
   app.drawn = location.hash;
   app.resync.drew(resyncSeen);
   clear(view);

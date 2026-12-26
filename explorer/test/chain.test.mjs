@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, indexReach, INDEX_LATE, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, indexReach, headReach, INDEX_LATE, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -1346,6 +1346,144 @@ test('head blocks: the optimistic head, walked down to the newest finalized bloc
   r.head = async () => null;
   assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false, finalized: 100 });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).headBlocks(), null, 'no head publisher named');
+});
+
+// Blocks 101 to 103 not final; the finalized index ends at 98, addr1's tip index at `anchored`.
+function headIndex({ anchored = 103, log = [] } = {}) {
+  const r = readers({ log });
+  r.Addr1.prototype.head = async () => ({ firstBlock: 40, lastBlock: 98, lastBlockHash: hash(98) });
+  r.Blocks1.prototype.tip = async (h) => {
+    log.push(['tip', Number(h)]);
+    return header(Number(h));
+  };
+  r.Blocks1.prototype.tips = async function (top, count) {
+    log.push(['tips', top.blockNumber, count]);
+    return { headers: Array.from({ length: count }, (_, i) => header(top.blockNumber - i)) };
+  };
+  r.Addr1Tip = class {
+    constructor(e2s_, src, { owner }) { this.owner = owner; }
+    async entries(a, h, head) {
+      log.push(['tip entries', this.owner, Number(h), head.lastBlock, head.lastBlockHash]);
+      if (Number(h) > anchored) throw Object.assign(named('Missing', `the node did not return addr1 tip:${h}`), { noAnchor: true });
+      return {
+        block: Number(h), roles: 0xcb,
+        entries: [{ block: 102, slot: 2, roles: 8 }, { block: 102, slot: 1, roles: 1 }, { block: 99, slot: 1, roles: 1 }],
+        pieces: [{ last: Number(h), hash: h }, { last: 100, hash: hash(100) }],
+      };
+    }
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const with_ = (x) => new Chain({ e2s, src: {}, config: { ...config, addrTip: true, owners: { ...config.owners, head: addr(0xee) }, ...x }, trust: t, readers: r });
+  return { r, log, with_ };
+}
+
+test('an address\'s appearances past the finalized index, each checked from the head they were read at', async () => {
+  const { r, log, with_ } = headIndex();
+  const c = with_();
+  const { indexTop } = await c.addressEntries(addr(7));
+  assert.deepEqual(indexTop, { block: 98, hash: hash(98) });
+  const got = await c.addressHead(addr(7), indexTop);
+  const from = { block: 103, hash: hash(103) };
+  assert.deepEqual(got, {
+    entries: [
+      { block: 102, slot: 2, roles: 8, state: 'head', from },
+      { block: 102, slot: 1, roles: 1, state: 'head', from },
+      { block: 99, slot: 1, roles: 1, state: 'claim' },
+    ],
+    from, roles: 0xcb, signed: 103, slot: 900, participants: 470,
+  });
+  assert.deepEqual(log.find((x) => x[0] === 'tip entries'), ['tip entries', addr(0xee), 103, 98, hash(98)]);
+  // A new head since, on another branch: the entry's block is still found from its own.
+  r.head = async () => assert.fail('no head is read for a check');
+  const v = await c.verifyEntry(addr(7), got.entries[0]);
+  assert.equal(v.block, 102);
+  assert.equal(v.verifiedRoles, 8);
+  assert.equal(v.txHash, txHash(102, 1));
+  assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 2]);
+  // A check that needs no receipts reads none.
+  const receipts = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async () => assert.fail('no receipts');
+  const d = with_();
+  await d.addressEntries(addr(7));
+  await d.verifyEntry(addr(7), got.entries[1]);
+  r.Blocks1.prototype.receipts = receipts;
+  assert.equal((await c.movement(addr(1), got.entries[1])).dir, 'out');
+  // The one that is final by now: as any other.
+  assert.equal((await c.verifyEntry(addr(7), got.entries[2])).block, 99);
+  assert.ok(log.some((x) => x[0] === 'header' && x[1] === 99));
+  await assert.rejects(c.verifyEntry(addr(7), { ...got.entries[0], from: { block: 500, hash: hash(500) } }), { name: 'BelowHead' });
+});
+
+test('a block final for the light client, past the one blocks1 verifies, is no block that can be replaced', async () => {
+  const { log, with_ } = headIndex();
+  const c = with_();
+  await c.addressEntries(addr(7));
+  const { refresh } = c.trust;
+  c.trust.refresh = async () => { const s = await refresh.call(c.trust); return { ...s, state: { ...s.state, blockNumber: 102 } }; };
+  log.length = 0;
+  const { entries } = await c.addressHead(addr(7), { block: 98, hash: hash(98) }, 1);
+  // Another address's answer, ended later, leaves this one's as it is.
+  await c.addressHead(addr(8), { block: 98, hash: hash(98) }, 0x40);
+  assert.deepEqual(entries.map((e) => [e.block, e.state, e.from?.block]), [[102, 'claim', 103], [102, 'claim', 103], [99, 'claim', undefined]]);
+  // No header is read ahead before a row is checked.
+  assert.equal(log.filter((x) => x[0] === 'tip').length, 0);
+  // The other one lists none of its rows: nothing to read ahead.
+  await c.verifyEntry(addr(8), entries[1]);
+  assert.equal(log.filter((x) => x[0] === 'tip').length, 0);
+  assert.equal((await c.verifyEntry(addr(7), entries[1])).block, 102);
+  // Down to the only listed row that is not blocks1's, block 102.
+  assert.deepEqual(log.filter((x) => x[0] === 'tip').map((x) => x[1]).sort(), [102, 103]);
+});
+
+test('the tip index: a head block without an anchor is passed over, a few at most', async () => {
+  const a = headIndex({ anchored: 101 });
+  const got = await a.with_().addressHead(addr(7), { block: 98, hash: hash(98) });
+  assert.deepEqual([got.from, got.signed], [{ block: 101, hash: hash(101) }, 103]);
+  const b = headIndex({ anchored: 0 });
+  await assert.rejects(b.with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'Missing' });
+  assert.equal(b.log.filter((x) => x[0] === 'tip entries').length, 4);
+});
+
+test('a tip index that states another block than the head\'s is refused', async () => {
+  const { r, with_ } = headIndex();
+  const { entries } = r.Addr1Tip.prototype;
+  r.Addr1Tip.prototype.entries = async function (...a) { return { ...(await entries.apply(this, a)), block: 104 }; };
+  await assert.rejects(with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'VerifyError' });
+  // Also where the signed header names no number: the block's own header does.
+  const { head } = r;
+  r.head = async () => ({ ...(await head()), blockNumber: null });
+  await assert.rejects(with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'VerifyError' });
+});
+
+test('the tip index is read only where the release names it, past an index that grows', async () => {
+  const above = { block: 98, hash: hash(98) };
+  const { log, with_ } = headIndex();
+  assert.equal(await with_({ addrTip: false }).addressHead(addr(7), above), null);
+  await assert.rejects(with_({ owners: config.owners }).addressHead(addr(7), above), { name: 'NoDataset' });
+  assert.equal(await with_().addressHead(addr(7), null), null);
+  assert.equal(log.length, 0);
+  const segments = { ...segConfig.segments, blocks1: [{ owner: addr(0xb1), first: null, last: null }], addr1: [{ owner: addr(0xad), first: 40, last: 90 }] };
+  assert.equal((await with_({ segments }).addressEntries(addr(7))).indexTop, null, 'an index with an end');
+});
+
+test('what the page says of the newest blocks', () => {
+  const got = { signed: 26_700_000, from: { block: 26_700_000, hash: hash(1) }, entries: [] };
+  const paid = { ...got, entries: [{ block: 26_700_000, slot: 0, roles: 0x40 }] };
+  assert.match(headReach(paid, 0, false), /^No newer transaction or token transfer up to block 26,700,000.* 1 more under "Every appearance"\./);
+  assert.match(headReach({ ...got, signed: 26_700_002 }, 0, false), /up to block 26,700,000 \(the sync committee signed up to block 26,700,002, which is not indexed\)/);
+  assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000/);
+  assert.match(headReach(paid, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
+  assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
+  assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), "No appearance in this explorer's index of final blocks, up to block 98.");
+  const a = { indexLast: 98, indexEnd: null, finalNumber: 100, lcStale: false };
+  assert.equal(indexReach(a, true, true).text, 'The list below reaches block 98, which is final.');
+  for (const x of [{ lcStale: true }, { finalNumber: 1000 }]) {
+    const { late, text } = indexReach({ ...a, ...x }, true, true);
+    assert.equal(late, true);
+    assert.doesNotMatch(text, /missing/);
+  }
 });
 
 test('head blocks: shown while blocks1 lags the light client, with no finalized block to stop at', async () => {

@@ -887,7 +887,8 @@ Oldest first is the same in the opposite order.
 ## Tip index (unfinalized blocks)
 
 Status: **the publisher is built** (`ethswarm head --addr-tip`) and so is
-the browser's reader (`crates/wasm/js/addr1-tip.mjs`); the address page does not use it yet. The owner
+the browser's reader (`crates/wasm/js/addr1-tip.mjs`), which the address page uses where a release's config says
+`addrTip`. The owner
 chose this reduced form on 2026-12-25: two levels, on the head publisher's batch. It replaces
 an earlier sketch with seven levels, a batch of its own and a descriptor per slice, whose
 postage was estimated at 130 to 265 xBZZ a month.
@@ -1173,8 +1174,8 @@ receipts on top for log roles.
   transaction when it is opened. If post-merge history expiry follows, Swarm takes over
   block ranges as they leave the devp2p window.
 - **Head of chain.** The index runs up to about 32 minutes behind. A wallet that needs "paid just
-  now" uses RPC or a light client for the last blocks until the tip index (*Tip index
-  (unfinalized blocks)*, a design sketch) covers them.
+  now" uses RPC or a light client for the last blocks, or the tip index (*Tip index
+  (unfinalized blocks)*) where a release's config names it.
 - **Privacy default.** `T` sets the k-anonymity of a single bucket request, but a whole
   lookup can be intersected across slices (see *Design constraints*). A wallet may fetch
   decoy buckets or use its own Bee node; how much that buys is open.

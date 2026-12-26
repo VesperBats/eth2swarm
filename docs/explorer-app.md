@@ -37,6 +37,16 @@ Five part PRs into `feature/explorer-week`:
    units of 64 finalized blocks, so a transaction appears usually 15 to 40 minutes after it was
    sent, while the balances can be read a few blocks behind the head. More than 256
    blocks behind the light client's finalized block, it says that the index is late.
+   **Blocks not final yet** (the owner's request, 2026-12-25): where the config says
+   `"addrTip": true`, the newest page lists above that list the address's appearances in the
+   blocks past it, up to the newest one the sync committee signed (`Chain.addressHead`, addr1's
+   tip index, [address-index.md](address-index.md)). They are read on their own, so the list
+   never waits for them, 25 rows at a time, each marked
+   "not final" if its block was newer than the light client's finalized one when the list was read.
+   Each is checked like the others, against its block reached by parent hash from the head they were read at, in at most
+   3 of the 4 checks at a time. Appearances only "Every appearance" lists (withdrawals, fees) are
+   counted in the line above. A node
+   that does not return the tip index leaves the finalized list and a line that says so.
 
 **Token balances** (2026-12-14): the address page reads the ERC-20 balances of the
 chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH, wstETH, LINK, UNI, MKR, BZZ,

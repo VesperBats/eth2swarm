@@ -53,6 +53,14 @@ export function notARecords(e) {
 export const BLOCK_CACHE = 16;
 /** The most head blocks a block page walks down from the head for (`#headBlock`). */
 export const TIP_WALK_MAX = 256;
+/** Blocks from the head down whose tip index anchor is asked for (`addressHead`). */
+const ANCHOR_TRIES = 4;
+/** Entries of `addressHead` whose headers are read ahead: a first screen of rows. */
+const READ_AHEAD = 25;
+/** Answers of `addressHead` whose headers wait to be read ahead: pages opened one after another. */
+const AHEAD_KEPT = 4;
+/** Head blocks whose body and receipts are kept (`#tipBlock`). */
+const TIP_FILES = 16;
 
 /** A dataset has no owner in this release's config. */
 export class NoDataset extends Error {
@@ -146,6 +154,11 @@ export class Chain {
     // the address page no wait. The last base is read without asking.
     for (const b of this.state1.slice(0, -1)) this.#hasBase(b).catch(() => {});
     this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
+    // addr1's tip index: the blocks not final yet, by the head's publisher.
+    this.addrTip = this.headReader && this.addr1 && this.config.addrTip && this.readers.Addr1Tip
+      ? new this.readers.Addr1Tip(this.e2s, src, { chainId: chain, owner: owners.head }) : null;
+    this.ahead = new Map(); // address and head → reads the headers `addressHead`'s first screen of rows needs
+    this.tipFiles = new Map(); // block hash → its body and receipts being read, or read
     this.#retire(this.head);
     this.head = null;
     // A head still being found belongs to the old reader: it is retired when it ends.
@@ -625,8 +638,8 @@ export class Chain {
   /**
    * A block above the newest finalized one, from the head (`headBlocks`): its tip header,
    * reached by parent hash from the newest optimistic update, and its body and receipts
-   * checked against it. Not final: `{header, body, receipts, receiptsAnswer, top}`, never
-   * cached. Null when there is no head, or the walk does not reach `n` (a reorg, a record
+   * checked against it. Not final: `{header, body, receipts, receiptsAnswer, top}`. Only its
+   * files are kept, by its hash (`#tipBlock`), never the block for its number. Null when there is no head, or the walk does not reach `n` (a reorg, a record
    * not there).
    */
   async #headBlock(n) {
@@ -648,9 +661,107 @@ export class Chain {
     }
     const header = walk.headers.find((x) => x.number === n);
     if (!header) return null;
-    const body = await reader.body(header);
-    const receiptsAnswer = await reader.receipts(header, body);
-    return { header, body, receipts: receiptsAnswer.receipts, receiptsAnswer, top: this.#topOut(walk.top) };
+    const { body, receipts, receiptsAnswer } = await this.#tipBlock(reader, header);
+    return { header, body, receipts, receiptsAnswer, top: this.#topOut(walk.top) };
+  }
+
+  // A head block's body and receipts, checked against its verified `header`, as `#block`
+  // gives them (no receipts with `receipts` false). Kept by hash, as an address page's rows
+  // ask for one block more than once.
+  async #tipBlock(reader, header, { receipts = true } = {}) {
+    const kept = this.tipFiles;
+    let read = kept.get(header.hash);
+    if (!read) {
+      read = reader.body(header).then((body) => ({ header, body, receipts: null, receiptsAnswer: null, receiptsRead: null }));
+      kept.set(header.hash, read);
+      read.catch(() => kept.get(header.hash) === read && kept.delete(header.hash));
+      while (kept.size > TIP_FILES) kept.delete(kept.keys().next().value);
+    }
+    const b = await read;
+    return receipts ? this.#withReceipts(b, reader) : b;
+  }
+
+  /**
+   * The address's appearances in the blocks past the finalized index (docs/address-index.md,
+   * *Tip index*), all of them, newest first, as the head publisher claims them. `above`: the
+   * index's last block, `addressEntries`' `indexTop`. `{entries, from, slot, participants,
+   * roles}`: `entries` as there, but `state` `head` for a block not final yet, with `from` in
+   * each past the one blocks1 verifies; `from` `{block, hash}` the newest block they reach, from which `verifyEntry` and
+   * `movement` find an entry's block by parent hash, so that a reorg since does not make a
+   * claim wrong; `signed` the newest signed head's block (null where its header names none), `slot`
+   * and `participants` its signature's. `listed`: the role bits of the entries that will be
+   * shown (their headers are read ahead once the first of them is checked). Null when the
+   * release names no tip index or no head is within reach; `Missing` when the node returns no
+   * index for the newest blocks; `NoDataset` when the release names one that cannot be read.
+   */
+  async addressHead(address, above, listed = 0xff) {
+    if (!this.config.addrTip || !above) return null;
+    const { addrTip, headReader } = this;
+    if (!addrTip) throw new NoDataset('this page has no reader or no publisher for their index');
+    return this.#use(async ({ lc, head: b }) => {
+      const top = await this.#optimistic();
+      if (!top) return null;
+      let hash = top.blockHash;
+      let number = top.blockNumber; // null where the signed header names none
+      let got;
+      // A block whose index could not be built has no anchor: its parent's then.
+      for (let i = 1; !got; i++) {
+        try {
+          got = await addrTip.entries(address, hash, { lastBlock: above.block, lastBlockHash: above.hash });
+        } catch (e) {
+          if (!e?.noAnchor || i === ANCHOR_TRIES) throw e;
+          const { parentHash, number: n } = await headReader.tip(hash);
+          hash = parentHash;
+          number = n - 1;
+        }
+      }
+      // The anchor states its number; `hash` is verified, so its header's holds.
+      number ??= (await headReader.tip(hash)).number;
+      if (got.block !== number) throw Object.assign(new Error(`the index of block ${number} says it is of block ${got.block}`), { name: 'VerifyError' });
+      const from = { block: got.block, hash };
+      // blocks1 can lag the light client: a block between the two is final, but reached from here.
+      const trusted = b.trusted.number;
+      const final = Math.max(trusted, lc.state.blockNumber ?? trusted);
+      const entries = got.entries.map(({ block, slot, roles }) => ({ block, slot, roles, state: block > final ? 'head' : 'claim', ...(block > trusted ? { from } : {}) }));
+      const ahead = entries.filter((e) => e.roles & listed).slice(0, READ_AHEAD).filter((e) => e.from && got.block - e.block < TIP_WALK_MAX).at(-1);
+      if (ahead && this.headReader === headReader) {
+        const key = `${address}:${hash}`;
+        this.ahead.delete(key); // renewed: the last to be let go
+        this.ahead.set(key, () => this.#readAhead(headReader, got.pieces, ahead.block));
+        while (this.ahead.size > AHEAD_KEPT) this.ahead.delete(this.ahead.keys().next().value);
+      }
+      return { entries, from, roles: got.roles, signed: top.blockNumber, slot: top.signatureSlot, participants: top.participants };
+    });
+  }
+
+  // Reads the tip headers down to block `n` ahead, each piece's from its last block on, at
+  // once: the walk by parent hash then finds them kept (`keepTips`). A hint only.
+  #readAhead(reader, pieces, n) {
+    pieces.forEach(async ({ last, hash }, i) => {
+      const stop = Math.max(n, (pieces[i + 1]?.last ?? n - 1) + 1);
+      try {
+        for (let at = last; at >= stop; at--) ({ parentHash: hash } = await reader.tip(hash));
+      } catch {
+        // The walk says what is wrong with it.
+      }
+    });
+  }
+
+  // The block of an entry of `addressHead`, as `#block` gives one: reached from the block its
+  // index was read at, which that call verified.
+  async #entryBlock(address, entry, options) {
+    if (!entry.from) return this.#block(entry.block, options);
+    const { block, hash } = entry.from;
+    const reader = this.headReader;
+    const count = block - entry.block + 1;
+    if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is too far below the head to be checked before it is in the archive of final blocks`), { name: 'BelowHead' });
+    const key = `${address}:${hash}`;
+    this.ahead.get(key)?.();
+    this.ahead.delete(key);
+    const { headers } = await reader.tips({ blockNumber: block, blockHash: hash }, count, null);
+    const header = headers.find((x) => x.number === entry.block);
+    if (!header) throw Object.assign(new Error(`block ${entry.block} is not in the archive of final blocks yet, and this node did not return the headers from the head down to it`), { name: 'Missing' });
+    return this.#tipBlock(reader, header, options);
   }
 
   // A block's verified header and body, and its receipts unless `receipts` is false, from
@@ -674,8 +785,14 @@ export class Chain {
       }
       b = await pending;
     }
-    if (receipts && !b.receiptsAnswer) {
-      b.receiptsRead ??= (this.blocks1 ?? b.reader).receipts(b.header, b.body).then(
+    return receipts ? this.#withReceipts(b, this.blocks1 ?? b.reader) : b;
+  }
+
+  // `b` (`{header, body, receipts, receiptsAnswer, receiptsRead}`) with its receipts, read
+  // once.
+  async #withReceipts(b, reader) {
+    if (!b.receiptsAnswer) {
+      b.receiptsRead ??= reader.receipts(b.header, b.body).then(
         (r) => {
           b.receiptsAnswer = r;
           b.receipts = r.receipts;
@@ -972,6 +1089,7 @@ export class Chain {
       let indexFirst = null;
       let indexRoles = null; // the roles every segment read detects
       let indexLast = null; // the newest block of the newest segment read
+      let indexTop = null; // the newest index's last block, while it grows: `addressHead` goes on there
       let indexEnd = null; // the last block the newest segment's index can reach, once it ended
       const gaps = [];
       let unread = null; // from the older segment on that this node did not return
@@ -996,6 +1114,7 @@ export class Chain {
         indexLast ??= seg.last === null ? head.lastBlock : Math.min(head.lastBlock, seg.last);
         // An ended window holds no block after its last one, whatever end the segment names.
         const end = i === 0 && b.ended ? Math.min(seg.last ?? b.trusted.number, b.trusted.number) : seg.last;
+        if (i === 0 && end === null && head.lastBlockHash) indexTop = { block: head.lastBlock, hash: head.lastBlockHash };
         if (i === 0) indexEnd = end === null ? null : end - ((end + 1) % 64);
         if (end !== null && head.lastBlock < end) gaps.push({ first: head.lastBlock + 1, last: end });
         if (seg.first !== null && head.firstBlock > seg.first) gaps.push({ first: seg.first, last: head.firstBlock - 1 });
@@ -1048,6 +1167,7 @@ export class Chain {
         blocksFirst: firstBlock,
         trustedNumber: top,
         finalNumber: lc.state.blockNumber ?? top,
+        indexTop,
         indexEnd,
         lcStale: Boolean(lc.behind || lc.refreshError),
       };
@@ -1799,14 +1919,14 @@ export class Chain {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet');
     const addr1 = this.addr1;
     const claim = { block: entry.block, slot: entry.slot, roles: entry.roles };
-    let b = await this.#block(entry.block, { receipts: false });
+    let b = await this.#entryBlock(address, entry, { receipts: false });
     let v;
     if (addr1.verify) {
       // Its contract (docs/wasm-readers.md, *addr1*): receipts are optional, given when the
       // claim has `EMITTER` or `TOPIC`, and given on a second call when it could not decide
       // without them (`undecided`).
       const withReceipts = async () => {
-        b = await this.#block(entry.block);
+        b = await this.#entryBlock(address, entry);
         return addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer });
       };
       // A creation's `TO` is the receipt's created address (`needsReceipts`), which the
@@ -1819,7 +1939,7 @@ export class Chain {
         if (v.undecided && !given) v = await withReceipts();
       }
     } else {
-      if (needsReceipts(claim, b.body)) b = await this.#block(entry.block);
+      if (needsReceipts(claim, b.body)) b = await this.#entryBlock(address, entry);
       v = detectRoles(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer?.receipts ?? [] });
     }
     return { block: entry.block, timestamp: b.header.timestamp, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
@@ -1832,7 +1952,7 @@ export class Chain {
    */
   async movement(address, entry) {
     if (!(entry.slot > 0)) return null;
-    const b = await this.#block(entry.block);
+    const b = await this.#entryBlock(address, entry);
     const tx = b.body.transactions[entry.slot - 1];
     if (!tx) return null;
     return movementOf(address, tx, b.receiptsAnswer?.receipts?.[entry.slot - 1] ?? b.receipts?.[entry.slot - 1], (a) => this.#addr(a));

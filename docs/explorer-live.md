@@ -201,8 +201,9 @@ about 16 slots old.
   verified against the tip header's transactions root). A search by hash finds them only
   once their block is final and its tx1 unit published, up to about half an hour; tx1's tip
   index is M10's rest.
-- **Address pages:** finalized blocks only, until a reader of addr1's tip index is built (its
-  publisher is, above).
+- **Address pages:** also the blocks not final yet, listed apart, where the config says
+  `"addrTip": true` ([explorer-app.md](explorer-app.md), *Blocks not final yet*); else finalized
+  blocks only.
 
 ## Order of work
 
