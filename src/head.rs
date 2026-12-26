@@ -1453,7 +1453,7 @@ mod tests {
         let index = out.index.lock().unwrap();
         let hash = chain.hash(n);
         let a = index.get(&anchor_id(0, TIP_ROLES, &hash))?;
-        let a = Anchor::decode(a, TIP_ROLES, &hash).unwrap();
+        let a = Anchor::decode(a, TIP_ROLES, &hash, None).unwrap();
         for p in a.pieces() {
             assert_eq!(p.hash, chain.hash(p.last), "a piece off the chain");
             let mut records = 0;
