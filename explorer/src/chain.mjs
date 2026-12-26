@@ -57,6 +57,8 @@ export const TIP_WALK_MAX = 256;
 const ANCHOR_TRIES = 4;
 /** Entries of `addressHead` whose headers are read ahead: a first screen of rows. */
 const READ_AHEAD = 25;
+/** Answers of `addressHead` whose headers wait to be read ahead: pages opened one after another. */
+const AHEAD_KEPT = 4;
 /** Head blocks whose body and receipts are kept (`#tipBlock`). */
 const TIP_FILES = 16;
 
@@ -155,7 +157,7 @@ export class Chain {
     // addr1's tip index: the blocks not final yet, by the head's publisher.
     this.addrTip = this.headReader && this.addr1 && this.config.addrTip && this.readers.Addr1Tip
       ? new this.readers.Addr1Tip(this.e2s, src, { chainId: chain, owner: owners.head }) : null;
-    this.ahead = null; // the headers `addressHead`'s first screen of rows needs, not asked for yet
+    this.ahead = new Map(); // address and head → reads the headers `addressHead`'s first screen of rows needs
     this.tipFiles = new Map(); // block hash → its body and receipts being read, or read
     this.#retire(this.head);
     this.head = null;
@@ -722,7 +724,10 @@ export class Chain {
       const final = Math.max(trusted, lc.state.blockNumber ?? trusted);
       const entries = got.entries.map(({ block, slot, roles }) => ({ block, slot, roles, state: block > final ? 'head' : 'claim', ...(block > trusted ? { from } : {}) }));
       const ahead = entries.filter((e) => e.roles & listed).slice(0, READ_AHEAD).filter((e) => e.from && got.block - e.block < TIP_WALK_MAX).at(-1);
-      this.ahead = ahead ? { hash, start: () => this.#readAhead(headReader, got.pieces, ahead.block) } : null;
+      if (ahead && this.headReader === headReader) {
+        this.ahead.set(`${address}:${hash}`, () => this.#readAhead(headReader, got.pieces, ahead.block));
+        while (this.ahead.size > AHEAD_KEPT) this.ahead.delete(this.ahead.keys().next().value);
+      }
       return { entries, from, roles: got.roles, signed: top.blockNumber, slot: top.signatureSlot, participants: top.participants };
     });
   }
@@ -742,20 +747,18 @@ export class Chain {
 
   // The block of an entry of `addressHead`, as `#block` gives one: reached from the block its
   // index was read at, which that call verified.
-  async #entryBlock(entry, options) {
+  async #entryBlock(address, entry, options) {
     if (!entry.from) return this.#block(entry.block, options);
     const { block, hash } = entry.from;
     const reader = this.headReader;
     const count = block - entry.block + 1;
-    if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is not final yet and too far below the head to be checked`), { name: 'BelowHead' });
-    if (this.ahead?.hash === hash) {
-      const { start } = this.ahead;
-      this.ahead = null;
-      start();
-    }
+    if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is newer than those this node's archive holds, and too far below the head to be checked`), { name: 'BelowHead' });
+    const key = `${address}:${hash}`;
+    this.ahead.get(key)?.();
+    this.ahead.delete(key);
     const { headers } = await reader.tips({ blockNumber: block, blockHash: hash }, count, null);
     const header = headers.find((x) => x.number === entry.block);
-    if (!header) throw Object.assign(new Error(`block ${entry.block} is not final yet, and this node did not return the headers down to it`), { name: 'Missing' });
+    if (!header) throw Object.assign(new Error(`block ${entry.block} is newer than those this node's archive holds, and it did not return the headers from the head down to it`), { name: 'Missing' });
     return this.#tipBlock(reader, header, options);
   }
 
@@ -1914,14 +1917,14 @@ export class Chain {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet');
     const addr1 = this.addr1;
     const claim = { block: entry.block, slot: entry.slot, roles: entry.roles };
-    let b = await this.#entryBlock(entry, { receipts: false });
+    let b = await this.#entryBlock(address, entry, { receipts: false });
     let v;
     if (addr1.verify) {
       // Its contract (docs/wasm-readers.md, *addr1*): receipts are optional, given when the
       // claim has `EMITTER` or `TOPIC`, and given on a second call when it could not decide
       // without them (`undecided`).
       const withReceipts = async () => {
-        b = await this.#entryBlock(entry);
+        b = await this.#entryBlock(address, entry);
         return addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer });
       };
       // A creation's `TO` is the receipt's created address (`needsReceipts`), which the
@@ -1934,7 +1937,7 @@ export class Chain {
         if (v.undecided && !given) v = await withReceipts();
       }
     } else {
-      if (needsReceipts(claim, b.body)) b = await this.#entryBlock(entry);
+      if (needsReceipts(claim, b.body)) b = await this.#entryBlock(address, entry);
       v = detectRoles(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer?.receipts ?? [] });
     }
     return { block: entry.block, timestamp: b.header.timestamp, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
@@ -1947,7 +1950,7 @@ export class Chain {
    */
   async movement(address, entry) {
     if (!(entry.slot > 0)) return null;
-    const b = await this.#entryBlock(entry);
+    const b = await this.#entryBlock(address, entry);
     const tx = b.body.transactions[entry.slot - 1];
     if (!tx) return null;
     return movementOf(address, tx, b.receiptsAnswer?.receipts?.[entry.slot - 1] ?? b.receipts?.[entry.slot - 1], (a) => this.#addr(a));

@@ -1424,11 +1424,17 @@ test('a block final for the light client, past the one blocks1 verifies, is no b
   c.trust.refresh = async () => { const s = await refresh.call(c.trust); return { ...s, state: { ...s.state, blockNumber: 102 } }; };
   log.length = 0;
   const { entries } = await c.addressHead(addr(7), { block: 98, hash: hash(98) }, 1);
+  // Another address's answer, ended later, leaves this one's as it is.
+  await c.addressHead(addr(8), { block: 98, hash: hash(98) }, 0x40);
   assert.deepEqual(entries.map((e) => [e.block, e.state, e.from?.block]), [[102, 'claim', 103], [102, 'claim', 103], [99, 'claim', undefined]]);
   // No header is read ahead before a row is checked.
   assert.equal(log.filter((x) => x[0] === 'tip').length, 0);
+  // The other one lists none of its rows: nothing to read ahead.
+  await c.verifyEntry(addr(8), entries[1]);
+  assert.equal(log.filter((x) => x[0] === 'tip').length, 0);
   assert.equal((await c.verifyEntry(addr(7), entries[1])).block, 102);
-  assert.ok(log.some((x) => x[0] === 'tip'));
+  // Down to the only listed row that is not blocks1's, block 102.
+  assert.deepEqual(log.filter((x) => x[0] === 'tip').map((x) => x[1]).sort(), [102, 103]);
 });
 
 test('the tip index: a head block without an anchor is passed over, a few at most', async () => {
