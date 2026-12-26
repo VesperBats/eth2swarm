@@ -354,7 +354,8 @@ impl Published {
                         Ok(Some(b)) => e.insert(b),
                         Ok(None) => {
                             self.quiet = Some(Instant::now() + PAUSE);
-                            // As designed while a slow node fills the index: no warning.
+                            // As designed while a slow node fills the index: no warning (a block the
+                            // node does not have is the reader's to warn of).
                             tracing::info!(
                                 "head: the tip index waits for block {n} {h}, not read yet"
                             );

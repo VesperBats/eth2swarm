@@ -1437,6 +1437,24 @@ test('a block final for the light client, past the one blocks1 verifies, is no b
   assert.deepEqual(log.filter((x) => x[0] === 'tip').map((x) => x[1]).sort(), [102, 103]);
 });
 
+test('the headers of 25 rows are read ahead at a time, once one of them is checked', async () => {
+  const { r, log, with_ } = headIndex();
+  const { entries } = r.Addr1Tip.prototype;
+  // 25 rows of block 103, then 5 of block 102.
+  const rows = Array.from({ length: 30 }, (_, i) => ({ block: i < 25 ? 103 : 102, slot: 100 - i, roles: 1 }));
+  r.Addr1Tip.prototype.entries = async function (...a) { return { ...(await entries.apply(this, a)), entries: rows }; };
+  const c = with_();
+  await c.addressEntries(addr(7));
+  const got = await c.addressHead(addr(7), { block: 98, hash: hash(98) });
+  const tips = () => log.filter((x) => x[0] === 'tip').map((x) => x[1]);
+  await c.verifyEntry(addr(7), got.entries[0]);
+  await c.verifyEntry(addr(7), got.entries[24]);
+  assert.deepEqual(tips(), [103]);
+  await c.verifyEntry(addr(7), got.entries[25]);
+  await c.verifyEntry(addr(7), got.entries[29]);
+  assert.deepEqual(tips(), [103, 102]);
+});
+
 test('the tip index: a head block without an anchor is passed over, a few at most', async () => {
   const a = headIndex({ anchored: 101 });
   const got = await a.with_().addressHead(addr(7), { block: 98, hash: hash(98) });
@@ -1473,7 +1491,7 @@ test('what the page says of the newest blocks', () => {
   const paid = { ...got, entries: [{ block: 26_700_000, slot: 0, roles: 0x40 }] };
   assert.match(headReach(paid, 0, false), /^No newer transaction or token transfer up to block 26,700,000.* 1 more under "Every appearance"\./);
   assert.match(headReach({ ...got, signed: 26_700_002 }, 0, false), /up to block 26,700,000 \(the sync committee signed up to block 26,700,002, which is not indexed\)/);
-  assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000/);
+  assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000, the newest signed one this node returned\./);
   assert.match(headReach(paid, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
   assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
   assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), "No appearance in this explorer's index of final blocks, up to block 98.");

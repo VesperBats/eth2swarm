@@ -60,7 +60,7 @@ export const TIP_WALK_MAX = 256;
 const ANCHOR_TRIES = 8;
 /** Entries of `addressHead` whose headers are read ahead at once: the rows a page draws at once. */
 const READ_AHEAD = 25;
-/** Answers of `addressHead` whose headers wait to be read ahead: pages opened one after another. */
+/** Answers of `addressHead` whose headers can still be read ahead: the last pages looked at. */
 const AHEAD_KEPT = 4;
 /** Head blocks whose body and receipts are kept (`#tipBlock`). */
 const TIP_FILES = 16;
@@ -764,7 +764,13 @@ export class Chain {
     const reader = this.headReader;
     const count = block - entry.block + 1;
     if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is too far below the head to be checked before it is in the archive of final blocks`), { name: 'BelowHead' });
-    this.ahead.get(`${address}:${hash}`)?.(entry.block);
+    const key = `${address}:${hash}`;
+    const ahead = this.ahead.get(key);
+    if (ahead) {
+      this.ahead.delete(key); // renewed: the last to be let go
+      this.ahead.set(key, ahead);
+      ahead(entry.block);
+    }
     const { headers } = await reader.tips({ blockNumber: block, blockHash: hash }, count, null);
     const header = headers.find((x) => x.number === entry.block);
     if (!header) throw Object.assign(new Error(`block ${entry.block} is not in the archive of final blocks yet, and this node did not return the headers from the head down to it`), { name: 'Missing' });

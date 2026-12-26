@@ -578,6 +578,16 @@ mod tests {
         );
         assert!(Bucket::decode(&enc, TIP_ROLES, &piece, 1).is_err());
         assert!(Bucket::decode(&enc, 0xdf, &piece, 0).is_err());
+        // An entry of a role the index says it does not hold.
+        let mut wrong = b.clone();
+        let BucketBody::Inline(records) = &mut wrong.body else {
+            unreachable!()
+        };
+        let Entries::Inline(e) = &mut records[0].entries else {
+            unreachable!()
+        };
+        e[0].roles = 0x20;
+        assert!(Bucket::decode(&wrong.encode().unwrap(), TIP_ROLES, &piece, 0).is_err());
         let other = Piece {
             last: 1015,
             ..piece

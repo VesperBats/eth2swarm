@@ -294,7 +294,12 @@ impl<B: Blocks, O: Out> Io for TipIo<'_, B, O> {
         let b = tokio::time::timeout(left, self.blocks.indexed(number, hash)).await;
         *self.left.lock().unwrap() = left.saturating_sub(started.elapsed());
         match b {
-            Ok(b) => b,
+            Ok(b) => {
+                if matches!(b, Ok(None)) {
+                    tracing::warn!("head: the node has no block {number} {hash} for the tip index");
+                }
+                b
+            }
             Err(_) if left < READ_TIME => {
                 tracing::info!("head: block {number} was not read within the {left:?} left for it");
                 Ok(None)

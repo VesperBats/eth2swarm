@@ -39,7 +39,7 @@ Five part PRs into `feature/explorer-week`:
    blocks behind the light client's finalized block, it says that the index is late.
    **Blocks not final yet** (the owner's request, 2026-12-25): where the config says
    `"addrTip": true`, the newest page lists above that list the address's appearances in the
-   blocks past it, up to the newest one the sync committee signed (`Chain.addressHead`, addr1's
+   blocks past it, up to the newest signed one the node returns (`Chain.addressHead`, addr1's
    tip index, [address-index.md](address-index.md)). They are read on their own, so the list
    never waits for them, 25 rows at a time, each marked
    "not final" if its block was newer than the light client's finalized one when the list was read.
