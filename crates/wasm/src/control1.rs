@@ -1,5 +1,5 @@
 //! control1 behind the module's exports (docs/wasm-readers.md, *control1*): its records checked
-//! and decoded, the parts a lookup reads, and what proven slots say of a Safe's owner.
+//! and decoded, the parts a lookup reads, and what proven state says of an entry.
 //! Stateless: `js/control1.mjs` keeps the verified payloads and hands them back. Units and
 //! blocks stay below 2^53; the counts and the timestamp are the publisher's, written as
 //! numbers too (`JSON.parse` would round one from 2^53 on, which no honest publisher reaches,
@@ -11,7 +11,7 @@ use ethswarm_verify::control1::layout::{
     head_id, origin_id, part_id, spill_pages,
 };
 use ethswarm_verify::control1::read::{self, BucketHit};
-use ethswarm_verify::control1::{KindRule, kind_name, safe};
+use ethswarm_verify::control1::{KindRule, admin, kind_name, ownable, safe};
 use serde_json::{Value, json};
 
 use crate::{finish, fixed, input, json_out};
@@ -257,9 +257,9 @@ pub unsafe extern "C" fn control1_safe_slots(address_ptr: *const u8) -> i32 {
 }
 
 /// What the proven values of [`control1_safe_slots`]'s slots (four of 32 bytes at
-/// `values_ptr`) say of the address: `{ result: "owner", singleton, version, l2, threshold,
-/// owners }` (the last two decimal strings), `{ result: "notOwner", reason: "notOnList",
-/// singleton, version, l2 }`, or `{ result: "notOwner", reason: "notListed" }` for a contract
+/// `values_ptr`) say of the address: `{ result: "controls", singleton, version, l2, threshold,
+/// owners }` (the last two decimal strings), `{ result: "refuted", reason: "notOnList",
+/// singleton, version, l2 }`, or `{ result: "refuted", reason: "notListed" }` for a contract
 /// that is no Safe on a listed singleton.
 ///
 /// # Safety
@@ -279,18 +279,82 @@ pub unsafe extern "C" fn control1_safe_check(address_ptr: *const u8, values_ptr:
                 threshold,
             } => {
                 let mut v = named(singleton);
-                v["result"] = "owner".into();
+                v["result"] = "controls".into();
                 v["owners"] = owners.to_string().into();
                 v["threshold"] = threshold.to_string().into();
                 v
             }
             safe::Check::NotOwner { singleton } => {
                 let mut v = named(singleton);
-                v["result"] = "notOwner".into();
+                v["result"] = "refuted".into();
                 v["reason"] = "notOnList".into();
                 v
             }
-            safe::Check::NotListed => json!({ "result": "notOwner", "reason": "notListed" }),
+            safe::Check::NotListed => json!({ "result": "refuted", "reason": "notListed" }),
+        })
+    })())
+}
+
+/// The slot of an EIP-1967 proxy's admin, 32 bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn control1_admin_slot() -> i32 {
+    finish(Ok(admin::ADMIN_SLOT.to_vec()))
+}
+
+/// What the proven value of [`control1_admin_slot`] (32 bytes at `value_ptr`) says of the
+/// 20-byte address at `address_ptr`: `{ result: "controls" }`, or `{ result: "refuted",
+/// reason }`, `reason` `"otherAdmin"` (with `admin`) or `"noAdmin"`.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn control1_admin_check(address_ptr: *const u8, value_ptr: *const u8) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's inputs.
+        let a = unsafe { address(address_ptr) }?;
+        let v = B256::from(unsafe { fixed::<32>(value_ptr) }?);
+        json_out(match admin::admin(&v) {
+            Some(x) if x == a => json!({ "result": "controls" }),
+            Some(x) => {
+                json!({ "result": "refuted", "reason": "otherAdmin", "admin": x.to_string() })
+            }
+            None => json!({ "result": "refuted", "reason": "noAdmin" }),
+        })
+    })())
+}
+
+/// The call data of `owner()`, 4 bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn control1_owner_call() -> i32 {
+    finish(Ok(ownable::OWNER_CALL.to_vec()))
+}
+
+/// What `owner()` returned, run over proven state, says of the 20-byte address at
+/// `address_ptr`: `{ result: "controls" }`, or `{ result: "refuted", reason }`, `reason`
+/// `"otherOwner"` (with `owner`), `"noOwner"` (it answers zero: the ownership was given up)
+/// or `"noAnswer"` (it returns no address).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn control1_owner_check(
+    address_ptr: *const u8,
+    ptr: *const u8,
+    len: usize,
+) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's inputs.
+        let a = unsafe { address(address_ptr) }?;
+        let refuted = |reason| json!({ "result": "refuted", "reason": reason });
+        json_out(match ownable::answer(unsafe { input(ptr, len) }) {
+            None => refuted("noAnswer"),
+            Some(x) if x.is_zero() => refuted("noOwner"),
+            Some(x) if x == a => json!({ "result": "controls" }),
+            Some(x) => {
+                let mut v = refuted("otherOwner");
+                v["owner"] = x.to_string().into();
+                v
+            }
         })
     })())
 }

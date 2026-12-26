@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { load, bytes, hex, VerifyError } from '../e2s.mjs';
-import { Control1, KINDS, Missing } from '../control1.mjs';
+import { Control1, KINDS, Missing, READ_BUDGET } from '../control1.mjs';
+import { load as loadEvm } from '../evm.mjs';
 import { searchSorted } from '../sliced.mjs';
 import { NoStorage, State1 } from '../state1.mjs';
 
@@ -21,7 +22,7 @@ const call = (inputs, f) => e2s._json(e2s._call(inputs, f));
 
 // ---- the conformance vectors ----
 
-const vectors = { ids: [], heads: [], cases: [], safes: [] };
+const vectors = { ids: [], heads: [], cases: [], safes: [], admins: [], answers: [] };
 for (const line of readFileSync(`${repo}testdata/control1-reader-vectors.txt`, 'utf8').split('\n')) {
   if (!line || line.startsWith('#')) continue;
   const [what, ...f] = line.split(' ');
@@ -35,6 +36,10 @@ for (const line of readFileSync(`${repo}testdata/control1-reader-vectors.txt`, '
   else if (what === 'controller') c.found.push({ a: bytes(f[0], 20), form: f[1], want: f[2].split(',') });
   else if (what === 'absent') c.found.push({ a: bytes(f[0], 20), form: null, want: [] });
   else if (what === 'safe') vectors.safes.push(f);
+  else if (what === 'adminSlot') [vectors.adminSlot] = f;
+  else if (what === 'admin') vectors.admins.push(f);
+  else if (what === 'answer') vectors.answers.push(f);
+  else if (what === 'event') continue; // the publisher's rule: no reader decodes a log
   else throw new Error(`unknown line ${what}`);
 }
 
@@ -113,9 +118,35 @@ test('what a Safe\'s slots say, as the vectors have it', () => {
     assert.equal(hex(slots.slice(32, 64)), `0x${slot}`);
     const values = bytes(slot0 + link + count + threshold);
     const c = call([a, values], (p, _, v) => e2s.x.control1_safe_check(p, v));
-    const says = c.result === 'owner' ? `owner:${c.version}` : c.reason === 'notOnList' ? `notOnList:${c.version}` : c.reason;
+    const says = c.result === 'controls' ? `owner:${c.version}` : c.reason === 'notOnList' ? `notOnList:${c.version}` : c.reason;
     assert.equal(says, want);
-    if (c.result === 'owner') assert.deepEqual([c.owners, c.threshold], ['3', '2']);
+    if (c.result === 'controls') assert.deepEqual([c.owners, c.threshold], ['3', '2']);
+  }
+});
+
+test('what an admin slot and an answer of owner() say, as the vectors have it', () => {
+  assert.equal(hex(e2s._call([], () => e2s.x.control1_admin_slot())), `0x${vectors.adminSlot}`);
+  assert.equal(hex(e2s._call([], () => e2s.x.control1_owner_call())), '0x8da5cb5b');
+  const zero = '0'.repeat(40);
+  const says = (c, by) => (c.result === 'controls' ? 'controls' : [c.reason, c[by]?.slice(2).toLowerCase()]);
+  for (const [value, want] of vectors.admins) {
+    const check = (a) => call([bytes(a, 20), bytes(value)], (x, _, v) => e2s.x.control1_admin_check(x, v));
+    if (want === 'none') assert.deepEqual(says(check(zero), 'admin'), ['noAdmin', undefined]);
+    else {
+      assert.equal(says(check(want), 'admin'), 'controls');
+      assert.deepEqual(says(check(zero), 'admin'), ['otherAdmin', want]);
+    }
+  }
+  for (const [output, want] of vectors.answers) {
+    const o = output === '-' ? new Uint8Array(0) : bytes(output);
+    const check = (a) => call([bytes(a, 20), o], (x, _, v, n) => e2s.x.control1_owner_check(x, v, n));
+    const other = '11'.repeat(20);
+    if (want === 'none') assert.deepEqual(says(check(other), 'owner'), ['noAnswer', undefined]);
+    else if (want === zero) assert.deepEqual(says(check(zero), 'owner'), ['noOwner', undefined], 'nobody is no owner');
+    else {
+      assert.equal(says(check(want), 'owner'), 'controls');
+      assert.deepEqual(says(check(other), 'owner'), ['otherOwner', want]);
+    }
   }
 });
 
@@ -160,7 +191,7 @@ test('a lookup reads the base and the slices since', async () => {
   let r = await c.candidates(meta.busy, head);
   assert.equal(r.entries.length, 501, 'the one in two slices once');
   assert.deepEqual([r.block, r.blockHash, r.unresolved, r.next], [block(13), head.lastBlockHash, 3, null]);
-  assert.deepEqual(r.kinds.map((k) => k.name), ['safe-owner']);
+  assert.deepEqual(r.kinds.map((k) => k.name), ['safe-owner', 'proxy-admin', 'owner']);
   assert.equal((await c.candidates(meta.late, head)).entries.length, 1);
   assert.equal((await c.candidates(meta.one, head)).entries.length, 1);
   assert.deepEqual((await c.candidates(meta.absent, head)).entries, []);
@@ -170,7 +201,10 @@ test('a lookup reads the base and the slices since', async () => {
   head = await c.head(block(15) + 5);
   assert.deepEqual([head.firstUnit, head.slices, head.settled], [14, [[0, 0], [255, 0]], null]);
   r = await c.candidates(meta.few, head);
-  assert.deepEqual(contracts(r), [meta.kept, meta.left, meta.other, meta.none].sort());
+  const of = (kind) => contracts({ entries: r.entries.filter((e) => e.kind === kind) });
+  assert.deepEqual(of(KINDS.SAFE_OWNER), [meta.kept, meta.left, meta.other, meta.none].sort());
+  assert.deepEqual(of(KINDS.PROXY_ADMIN), [meta.proxy, meta.moved]);
+  assert.deepEqual(of(KINDS.OWNER), [meta.other]);
   assert.deepEqual((await c.candidates(meta.busy, head)).entries, []);
   head = await c.head(block(16));
   assert.equal(head.lastBlock, block(15));
@@ -242,7 +276,7 @@ test('a claim is proved, refuted, or left unproven', async () => {
   assert.deepEqual(
     { ...yes, singleton: yes.singleton.toLowerCase() },
     {
-      result: 'owner',
+      result: 'controls',
       block: meta.header.number,
       blockHash: hex(e2s.keccak256(bytes(meta.header.rlp))),
       threshold: 2n,
@@ -258,13 +292,13 @@ test('a claim is proved, refuted, or left unproven', async () => {
     assert.equal(r.block, meta.header.number);
     return [r.result, r.reason];
   };
-  assert.deepEqual(await no(meta.left), ['notOwner', 'notOnList']);
-  assert.deepEqual(await no(meta.other), ['notOwner', 'notListed']);
-  assert.deepEqual(await no(meta.none), ['notOwner', 'noAccount']);
-  assert.deepEqual(await no(meta.kept, state(), meta.busy), ['notOwner', 'notOnList']);
+  assert.deepEqual(await no(meta.left), ['refuted', 'notOnList']);
+  assert.deepEqual(await no(meta.other), ['refuted', 'notListed']);
+  assert.deepEqual(await no(meta.none), ['refuted', 'noAccount']);
+  assert.deepEqual(await no(meta.kept, state(), meta.busy), ['refuted', 'notOnList']);
   // The list's start and the zero address have a link in every Safe, and own none.
   const sentinel = `0x${'0'.repeat(39)}1`;
-  assert.deepEqual(await no(meta.kept, state(), sentinel), ['notOwner', 'notOnList']);
+  assert.deepEqual(await no(meta.kept, state(), sentinel), ['refuted', 'notOnList']);
 
   // Whatever record is missing or wrong, it is not "not an owner".
   const seen = [];
@@ -284,4 +318,98 @@ test('a claim is proved, refuted, or left unproven', async () => {
   // At another block than the base's: from a version.
   const later = at({ base: async () => ({ block: 1 }), storageAt: async () => ({ account: null, block: 7 }) });
   assert.deepEqual([(await check(meta.kept, later)).reason], ['noAccount']);
+});
+
+test('the admin of a proxy is proved by its slot', async () => {
+  const c = index();
+  const check = (contract, src) => c.check(meta.few, { contract, kind: KINDS.PROXY_ADMIN }, state(source(src)), meta.header);
+  const at = { block: meta.header.number, blockHash: hex(e2s.keccak256(bytes(meta.header.rlp))) };
+  assert.deepEqual(await check(meta.proxy), { result: 'controls', ...at, codeHash: meta.codeHash });
+  const { admin, ...moved } = await check(meta.moved);
+  assert.deepEqual(moved, { result: 'refuted', reason: 'otherAdmin', ...at });
+  assert.match(admin, /^0x0e/i);
+  assert.deepEqual(await check(meta.kept), { result: 'refuted', reason: 'noAdmin', ...at });
+  assert.deepEqual(await check(meta.none), { result: 'refuted', reason: 'noAccount', ...at });
+  const seen = [];
+  await check(meta.proxy, { seen });
+  for (const a of new Set(seen)) assert.equal((await check(meta.proxy, { drop: [a] })).result, 'unproven');
+});
+
+// ---- owner(), run by the EVM module over a state1 made up here ----
+
+const evm = await loadEvm(readFileSync(process.env.E2S_EVM_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm`));
+const evmWorld = JSON.parse(readFileSync(`${repo}crates/evm/tests/world.json`, 'utf8'));
+
+/** A state1 that takes its answers for proved: `{ address: { code, slots } }`. */
+function madeUp(contracts, { missing = [], log = [] } = {}) {
+  const at = { block: evmWorld.header.number, blockHash: '0xb10c' };
+  const known = (a) => contracts[a.toLowerCase()];
+  const codeOf = (a) => bytes(known(a).code);
+  const account = (a) =>
+    known(a) ? { nonce: 1n, balance: 0n, storageRoot: `0x${'00'.repeat(32)}`, codeHash: hex(e2s.keccak256(codeOf(a))) } : null;
+  const read = (what, answer) => async (address, ...args) => {
+    log.push(`${what} ${address}`);
+    if (missing.includes(`${what} ${address}`)) throw new Missing(what);
+    return { ...at, account: account(address), ...answer(address, ...args) };
+  };
+  return {
+    base: async () => ({ block: at.block }),
+    account: read('account', () => ({})),
+    code: read('code', (a) => (known(a) ? { code: codeOf(a) } : {})),
+    storage: read('storage', (a, slots) => ({ slots: new Map(slots.map((s) => [s, known(a)?.slots?.[BigInt(s)] ?? 0n])) })),
+  };
+}
+
+test('an owner is proved by running owner() over proved state', async () => {
+  const c = index();
+  const me = `0x${'0e'.repeat(20)}`;
+  const contract = `0x${'c0'.repeat(20)}`;
+  const target = `0x${'c1'.repeat(20)}`;
+  const check = (contracts, opts, who = me) =>
+    c.check(who, { contract, kind: KINDS.OWNER }, madeUp(contracts, opts), evmWorld.header, { evm });
+  // Returns slot 0, whatever is asked: PUSH0 SLOAD PUSH0 MSTORE PUSH1 32 PUSH0 RETURN.
+  const code = '0x5f545f5260205ff3';
+  const owned = { [contract]: { code, slots: { 0: BigInt(me) } } };
+  const at = { block: evmWorld.header.number, blockHash: '0xb10c' };
+  assert.deepEqual(await check(owned), { result: 'controls', ...at, codeHash: hex(e2s.keccak256(bytes(code))) });
+  const { owner, ...other } = await check(owned, {}, target);
+  assert.deepEqual(other, { result: 'refuted', reason: 'otherOwner', ...at });
+  assert.equal(owner.toLowerCase(), me);
+  const reason = async (contracts) => {
+    const r = await check(contracts);
+    assert.equal(r.result, 'refuted');
+    return r.reason;
+  };
+  assert.equal(await reason({ [contract]: { code } }), 'noOwner');
+  assert.equal(await reason({ [contract]: { code: '0x5f5ffd' } }), 'noAnswer', 'a revert');
+  assert.equal(await reason({ [contract]: { code: '0xfe' } }), 'noAnswer', 'an invalid opcode');
+  assert.equal(await reason({ [contract]: { code: '0x5f56' } }), 'noAnswer', 'a jump to nowhere, as old Solidity throws');
+  assert.equal(await reason({ [contract]: { code: '0x60205f5f3e' } }), 'noAnswer', 'more than what was returned');
+  assert.equal(await reason({ [contract]: { code: '0x00' } }), 'noAnswer', 'nothing returned');
+  assert.equal(await reason({}), 'noAccount');
+  assert.equal((await check({ [contract]: { code: '0x0c' } })).result, 'unproven', 'an opcode this module does not know');
+  // Through a proxy: DELEGATECALL to `target`, its answer returned.
+  const proxy = `0x5f5f5f5f73${target.slice(2)}5af45060205f5f3e60205ff3`;
+  const log = [];
+  const behind = { [contract]: { code: proxy, slots: { 0: BigInt(me) } }, [target]: { code } };
+  assert.equal((await check(behind, { log })).result, 'controls');
+  // A failure one frame down may be the module's own: it refutes nothing.
+  const oz = `0x5f5f5f5f73${target.slice(2)}5af4503d5f5f3e3d5ffd`; // passes the failure on
+  for (const [outer, inner] of [[proxy, '0x0c'], [oz, '0x0c'], [oz, '0x5f5ffd']]) {
+    const r = await check({ [contract]: { code: outer }, [target]: { code: inner } });
+    assert.deepEqual([r.result, r.error?.name], ['unproven', 'EvmError'], `${outer} ${inner}`);
+  }
+  // Each read that failed leaves it open, but for the coinbase's code, which never runs.
+  for (const missing of new Set(log)) {
+    const r = await check(behind, { missing: [missing] });
+    const needed = !missing.startsWith('code') || missing.includes(contract) || missing.includes(target);
+    assert.equal(r.result, needed ? 'unproven' : 'controls', missing);
+    if (needed) assert.ok(r.error instanceof Missing, `${missing}: ${r.error}`);
+  }
+  // A contract that reads without end costs a bounded number of reads:
+  // JUMPDEST PUSH0 MLOAD DUP1 SLOAD POP PUSH1 1 ADD PUSH0 MSTORE PUSH0 JUMP.
+  const endless = await check({ [contract]: { code: '0x5b5f518054506001015f525f56' } });
+  assert.equal(endless.result, 'unproven');
+  assert.ok(READ_BUDGET < 100);
+  await assert.rejects(c.check(me, { contract, kind: KINDS.OWNER }, madeUp(owned), evmWorld.header), /give evm/);
 });

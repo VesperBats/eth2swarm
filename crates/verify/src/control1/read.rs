@@ -2,8 +2,8 @@
 //! "Client lookup"): a head against the origin, a part's descriptor against the part and the
 //! head it was read for, a bucket and a page against the controller looked up. The SOC
 //! signatures and the files' chunks are checked by the caller ([`crate::soc`],
-//! [`crate::file`]). What comes out is the publisher's claim: [`super::safe::check`] proves or
-//! refutes one entry, and nothing shows an entry that was left out.
+//! [`crate::file`]). What comes out is the publisher's claim: [`super::safe::check`],
+//! [`super::admin::admin`] and [`super::ownable::answer`] prove or refute one entry, and nothing shows an entry that was left out.
 
 use std::cmp::Ordering;
 

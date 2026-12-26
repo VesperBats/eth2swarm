@@ -391,6 +391,18 @@ pub fn system_slots(number: u64, timestamp: u64) -> Vec<(Address, B256)> {
 }
 
 pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -> Result<Value> {
+    let v = call_unless(p, method, params, |_, _| false).await?;
+    v.context("an answer")
+}
+
+/// [`call`], but `None` for an error of the node (its code and message) that `answers` takes
+/// for the answer.
+pub(crate) async fn call_unless(
+    p: &DynProvider,
+    method: &'static str,
+    params: Value,
+    answers: fn(i64, &str) -> bool,
+) -> Result<Option<Value>> {
     let mut wait = Duration::from_secs(1);
     for attempt in 1..=5 {
         match tokio::time::timeout(
@@ -400,7 +412,13 @@ pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -
         )
         .await
         {
-            Ok(Ok(v)) => return Ok(v),
+            Ok(Ok(v)) => return Ok(Some(v)),
+            Ok(Err(e))
+                if e.as_error_resp()
+                    .is_some_and(|e| answers(e.code, &e.message)) =>
+            {
+                return Ok(None);
+            }
             // The cause chain: a timeout is the source of the transport error.
             Ok(Err(e)) if attempt < 5 => {
                 tracing::warn!("{method} failed ({attempt}): {:#}", anyhow::Error::from(e))

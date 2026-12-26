@@ -7,7 +7,8 @@
 //! owns 500 Safes in base 10 (a spill file of three pages) and one more from unit 11 on;
 //! 400 more owners make its one bucket a paged one. `late` is in slice (0, 2) only. On base 14
 //! `few` owns four contracts, as the index says: a Safe that is one, a Safe that has removed
-//! it, a contract that is no Safe, and an address without an account.
+//! it, a contract that is no Safe, and an address without an account; it is the admin of two
+//! proxies, one of which has another by now; and the owner of one contract.
 //!
 //! Two more indexes, each under an owner of its own: `forged`, whose base covers another kind
 //! than its head says and whose second head's base names a spill file of too few pages; and
@@ -26,6 +27,7 @@ use ethswarm_verify::state1::testkit;
 use serde_json::json;
 
 use super::KindRule;
+use super::admin::ADMIN_SLOT;
 use super::build::{Built, Output, Part, build, sorted};
 use super::layout::{
     BASE, BucketBody, BucketRecord, Entries, Entry, HeadRecord, bucket_id, head_id, origin_id,
@@ -39,6 +41,9 @@ use crate::swarm::file::{chunk_wire, file_tree};
 use crate::swarm::soc::{sign, soc_address};
 
 const SAFE: KindRule = KindRule { kind: 1, rule: 1 };
+const ADMIN: KindRule = KindRule { kind: 2, rule: 1 };
+const OWNER: KindRule = KindRule { kind: 3, rule: 1 };
+const ALL: [KindRule; 3] = [SAFE, ADMIN, OWNER];
 
 #[derive(Default)]
 struct Store(BTreeMap<B256, Vec<u8>>);
@@ -130,20 +135,23 @@ fn fixture() -> Vec<u8> {
 
     let mut base10: Vec<_> = (0..500).map(|n| entry(busy, safe(n), 1)).collect();
     base10.extend((0..400).map(|n| entry(owner(n), safe(1000 + n), 1)));
-    store.part(&good, part(10, BASE, &[SAFE], base10));
+    store.part(&good, part(10, BASE, &ALL, base10));
     let u11 = entry(busy, safe(5000), 1);
     let u13 = [entry(late, safe(5001), 1), entry(busy, safe(5000), 1)];
-    store.part(&good, part(10, (0, 0), &[SAFE], vec![u11]));
-    store.part(&good, part(10, (1, 0), &[SAFE], vec![u11]));
-    store.part(&good, part(10, (0, 2), &[SAFE], u13.to_vec()));
+    store.part(&good, part(10, (0, 0), &ALL, vec![u11]));
+    store.part(&good, part(10, (1, 0), &ALL, vec![u11]));
+    store.part(&good, part(10, (0, 2), &ALL, u13.to_vec()));
     // On base 14: what the state below proves, and does not.
     let (kept, left, other, none) = (safe(1), safe(2), addr(0xcc, 1), addr(0xcc, 2));
     let four = [kept, left, other, none].map(|c| entry(few, c, 1));
-    store.part(&good, part(14, BASE, &[SAFE], four.to_vec()));
-    store.part(&good, part(14, (0, 0), &[SAFE], vec![]));
+    let (proxy, moved) = (addr(0xad, 1), addr(0xad, 2));
+    let mut seven = four.to_vec();
+    seven.extend([(proxy, 2), (moved, 2), (other, 3)].map(|(c, kind)| entry(few, c, kind)));
+    store.part(&good, part(14, BASE, &ALL, seven));
+    store.part(&good, part(14, (0, 0), &ALL, vec![]));
     let units = [(10, 10), (10, 11), (10, 12), (10, 13), (14, 14), (14, 15)];
     for (n, (base, units)) in units.into_iter().enumerate() {
-        store.head(&good, n as u64, &head(base, units, &[SAFE]));
+        store.head(&good, n as u64, &head(base, units, &ALL));
     }
 
     // The base covers a kind more than its head.
@@ -207,6 +215,8 @@ fn fixture() -> Vec<u8> {
         (kept, slots(&three, singleton)),
         (left, slots(&without, singleton)),
         (other, slots(&three, addr(0x99, 1).into_word())),
+        (proxy, vec![(ADMIN_SLOT, uint(few.into_word()))]),
+        (moved, vec![(ADMIN_SLOT, uint(owner(1).into_word()))]),
     ] {
         let (by_key, storage_root) = testkit::small_storage(&s);
         let account = Account {
@@ -242,6 +252,7 @@ fn fixture() -> Vec<u8> {
         "busy": lower(busy), "late": lower(late), "few": lower(few), "one": lower(owner(7)),
         "absent": lower(owner(999_999)),
         "kept": lower(kept), "left": lower(left), "other": lower(other), "none": lower(none),
+        "proxy": lower(proxy), "moved": lower(moved),
         "singleton": lower(SINGLETONS[8].address),
         "codeHash": code_hash.to_string(),
         "header": { "number": at, "rlp": alloy::hex::encode_prefixed(&rlp) },

@@ -10,7 +10,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::build::Output;
-use super::chain::{Chain, Rpc};
+use super::chain::{Chain, Rpc, timed_out};
 use super::layout::{BASE, HeadRecord, origin_id};
 use super::state::{Seed, State};
 use super::verify::{IndexReader, Store, check_chain, check_sample};
@@ -47,9 +47,10 @@ pub struct Source {
 #[derive(clap::Subcommand)]
 #[allow(clippy::large_enum_variant)] // made once, by clap
 pub enum Command {
-    /// Begin the index's state from a copy of state1's storage database: find every contract
-    /// of a covered kind (Safes on a listed singleton), then their addresses from the
-    /// ProxyCreation logs of --rpc. Goes on where a stopped run was.
+    /// Begin the index's state from a copy of state1's storage database: find every Safe on a
+    /// listed singleton and every EIP-1967 proxy with an admin; then read the logs of --rpc
+    /// for their addresses, and for the owners OwnershipTransferred names. Goes on where a
+    /// stopped run was.
     Seed {
         /// A COPY of the storage database (`state1-storage`). Never the live follower's own:
         /// opening it takes its lock and writes to it. Not read any more once the scan is done.
@@ -61,7 +62,9 @@ pub enum Command {
         /// Chain ID of the index.
         #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
         chain_id: u64,
-        /// The first block whose logs are read.
+        /// The first block whose logs a pass reads: 0 but for a trial, since owners named only
+        /// before it are missing, and not counted; such a state is followed into an export
+        /// only. The node must have the logs from there on.
         #[arg(long, default_value_t = 0)]
         logs_from: u64,
         /// The most blocks asked for in one eth_getLogs; halved when the node refuses
@@ -129,8 +132,8 @@ pub enum Command {
         #[arg(long)]
         to_unit: Option<u32>,
         /// Stop after this many hours of catching up (at most 8), with an error status: the same
-        /// command goes on. The first base's upload (about 13,000 chunks) and following at the
-        /// chain's end are not counted.
+        /// command goes on. Not counted are the first base's upload (about 30,000 chunks), what
+        /// a stopped run left to upload, and following at the chain's end.
         #[arg(long, default_value_t = 7.5)]
         hours: f64,
         /// Blocks read from --rpc at a time.
@@ -187,7 +190,10 @@ async fn open_sink(
     let chain = state.meta().chain_id;
     let target = state.meta().target.as_ref();
     if let Some(dir) = out {
-        let meta = ExportMeta::for_dataset("control1", chain, key.address());
+        let mut meta = ExportMeta::for_dataset("control1", chain, key.address());
+        meta.trial = state.meta().late_logs().map(|n| {
+            format!("its state was seeded with the logs from block {n} on, so owners are missing")
+        });
         // A run stopped in its first unit left a log nothing counts on yet.
         let resume = target
             .and_then(|t| t.export_len)
@@ -400,7 +406,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             let head = head(&r, &chain, source.units).await?;
             let report = r.verify(&head, sample).await?;
             check_chain(&chain, &report).await?;
-            check_sample(&chain, &report).await?;
+            let (contradicted, unknown) = check_sample(&chain, &report).await?;
             for p in &report.parts {
                 println!(
                     "  {}: {} entries of {} controllers, buckets root {}",
@@ -423,8 +429,17 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 report.buckets,
                 report.files,
                 report.entries,
-                report.sample.len()
+                report.sample.len() as u64 - unknown
             );
+            if unknown > 0 {
+                println!("{unknown} more were not checked: the node ran out of time in owner()");
+            }
+            if contradicted > 0 {
+                println!(
+                    "{contradicted} of the entries read are owners by an event that the contract's owner() \
+                     did not answer then: the browser's proof refutes such an entry"
+                );
+            }
             Ok(())
         }
         Command::Stats { state, since } => {
@@ -459,10 +474,29 @@ async fn served(rpc: &DynProvider, chain_id: u64) -> Result<()> {
 
 /// What the chain's newest state says of one entry of `address`.
 async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) -> Result<String> {
-    if e.kind != super::SAFE_OWNER {
-        return Ok("  not checked: a kind this build does not know".into());
-    }
     let newest = chain.latest().await?;
+    let n = newest.number;
+    let named = |what: &str, is: Option<Address>| match is {
+        Some(a) if a == address => format!("  {what} at block {n}"),
+        Some(a) => format!("  not at block {n}: its {what} is {a}"),
+        None => format!("  not at block {n}: it names no {what}"),
+    };
+    match e.kind {
+        super::SAFE_OWNER => {}
+        super::PROXY_ADMIN => {
+            let v = chain
+                .slot(newest.hash, e.contract, super::admin::ADMIN_SLOT)
+                .await?;
+            return Ok(named("admin", super::admin::admin(&v)));
+        }
+        super::OWNER => {
+            return match chain.owner(newest.hash, e.contract).await {
+                Err(e) if timed_out(&e) => Ok("  not checked: the node ran out of time".into()),
+                r => Ok(named("owner", r?)),
+            };
+        }
+        _ => return Ok("  not checked: a kind this build does not know".into()),
+    }
     let mut values = [B256::ZERO; 4];
     for (v, slot) in values.iter_mut().zip(safe::check_slots(&address)) {
         *v = chain.slot(newest.hash, e.contract, slot).await?;
@@ -485,17 +519,27 @@ async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) ->
 
 fn print_counts(s: &State) -> Result<()> {
     let c = s.counts()?;
+    let kinds: Vec<_> = (c.kinds.iter())
+        .map(|(k, n)| {
+            let name = ethswarm_verify::control1::kind_name(*k).unwrap_or("unknown kind");
+            format!("{n} {name}")
+        })
+        .collect();
     println!(
-        "Block {}: {} contracts with controllers, {} pairs; {} not set up, {} with a broken \
-         list; {} without an address, {} of them with controllers",
+        "Block {}: {} contracts with controllers ({}), {} pairs; {} not set up, {} with a \
+         broken list; {} without an address, {} of them with controllers",
         s.meta().block,
         c.whole,
+        kinds.join(", "),
         c.pairs,
         c.not_set_up,
         c.broken,
         c.unresolved,
         c.unresolved_whole
     );
+    if let Some(n) = s.meta().late_logs() {
+        println!("The logs were read from block {n} on: owners named only before it are missing.");
+    }
     Ok(())
 }
 

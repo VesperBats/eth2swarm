@@ -13,6 +13,8 @@
 
 use alloy_primitives::{Address, B256, U256, address, keccak256};
 
+use super::as_address;
+
 /// The version of the rule: [`SINGLETONS`], the slots and [`MAX_OWNERS`]. Any change of them
 /// is a new version.
 pub const RULE: u16 = 1;
@@ -125,14 +127,6 @@ pub fn owner_slot(a: &Address) -> B256 {
     buf[12..32].copy_from_slice(a.as_slice());
     buf[63] = 2;
     keccak256(buf)
-}
-
-/// A slot's value read as an address: `None` with anything above its low 20 bytes.
-fn as_address(v: &B256) -> Option<Address> {
-    v[..12]
-        .iter()
-        .all(|b| *b == 0)
-        .then(|| Address::from_slice(&v[12..]))
 }
 
 /// The listed singleton slot 0's value `v` names. The whole word counts: a proxy writes it

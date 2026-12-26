@@ -1,8 +1,9 @@
 //! Reader conformance vectors for control1: parts built at the edges of the format (an empty
 //! slice, the most entries a record holds and one more, spill files of a full page and of
 //! three, a bucket of one chunk's bytes at most and one that needs pages, a kind no reader
-//! knows), heads and the parts each reads, and Safes' slots with what they prove, written to
-//! `testdata/control1-reader-vectors.txt` for independent readers to decode and compare.
+//! knows), heads and the parts each reads, and Safes' slots, admin slots and answers of
+//! `owner()` with what they prove, written to `testdata/control1-reader-vectors.txt` for
+//! independent readers to decode and compare.
 //! Everything the file states is read back from the bytes it lists before it is written, and
 //! the test fails when the builder's output changes. Two controllers of one fingerprint are not
 //! in the file, since no two known addresses share one: `tests.rs` has them, with a made-up hash.
@@ -23,6 +24,7 @@ use super::layout::{
 use super::read;
 use super::safe::{self, SINGLETONS};
 use super::testkit::{addr, word};
+use super::{admin, ownable};
 use crate::addr::layout::PAGE_SIZE;
 use crate::addr::slice::SliceId;
 
@@ -188,7 +190,12 @@ fn render() -> String {
          #   controller <address> <inline|paged>[+spilled] <contract:kind,...>\n\
          #   absent <address>\n\
          #   safe <owner> <slot 0> <owners[owner]> <owner count> <threshold> <slot of\n\
-         #     owners[owner]> <owner:version|notOnList:version|notListed>\n",
+         #     owners[owner]> <owner:version|notOnList:version|notListed>\n\
+         #   adminSlot <slot>\n\
+         #   admin <value of the slot> <admin|none>\n\
+         #   answer <what owner() returned, - for nothing> <owner, zeros for nobody|none>\n\
+         #   event <topics, comma-separated> <data, - for none> <new owner, zeros for\n\
+         #     nobody|none: the log does not count>\n",
     );
     let ids = [
         ("origin", origin_id(1)),
@@ -334,6 +341,43 @@ fn render() -> String {
             hex::encode(safe::owner_slot(&a))
         )
         .unwrap();
+    }
+    let none = |a: Option<Address>| a.map_or("none".into(), hex::encode);
+    let some = |b: &[u8]| {
+        if b.is_empty() {
+            "-".into()
+        } else {
+            hex::encode(b)
+        }
+    };
+    writeln!(out, "adminSlot {}", hex::encode(admin::ADMIN_SLOT)).unwrap();
+    for v in [next, B256::ZERO, dirty] {
+        writeln!(out, "admin {} {}", hex::encode(v), none(admin::admin(&v))).unwrap();
+    }
+    let two = [next, end].concat();
+    for v in [
+        next.as_slice(),
+        B256::ZERO.as_slice(),
+        dirty.as_slice(),
+        &[],
+        &two,
+        &two[..31],
+    ] {
+        writeln!(out, "answer {} {}", some(v), none(ownable::answer(v))).unwrap();
+    }
+    let t = ownable::TRANSFERRED;
+    for (topics, data) in [
+        (vec![t, end, next], &[][..]),
+        (vec![t, next, B256::ZERO], &[]),
+        (vec![t], &two),
+        (vec![t, end], next.as_slice()),
+        (vec![t, end, dirty], &[]),
+        (vec![t, end, next], &two),
+        (vec![end, end, next], &[]),
+    ] {
+        let new = none(ownable::transferred(&topics, data));
+        let topics: Vec<_> = topics.iter().map(hex::encode).collect();
+        writeln!(out, "event {} {} {new}", topics.join(","), some(data)).unwrap();
     }
     out
 }

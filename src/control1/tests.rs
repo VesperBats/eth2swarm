@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use alloy::primitives::{Address, B256, keccak256};
 
+use super::admin::ADMIN_SLOT;
 use super::build::Output;
 use super::detect::{Detector, Standing};
 use super::follow::{build_part, run};
@@ -22,6 +23,14 @@ const SEEDED_AT: u64 = 2 * 64 + 17;
 
 fn safe(n: u32) -> Address {
     addr(0x5a, n)
+}
+
+fn proxy(n: u32) -> Address {
+    addr(0xad, n)
+}
+
+fn owned(n: u32) -> Address {
+    addr(0x0c, n)
 }
 
 fn owner(n: u32) -> Address {
@@ -95,6 +104,34 @@ fn story() -> TestChain {
             w.proxy(safe(6), 7);
             w.set(safe(1), SINGLETON_SLOT, addr(0x99, 6).into_word());
         }
+        // Proxies: one from before the seed with its admin changed and dropped, one new with
+        // an admin that is a Safe, one deleted, and one whose slot holds no address.
+        if n == at(1, 1) {
+            w.admin(proxy(1), owner(1)).admin(proxy(2), owner(2));
+            w.set(proxy(3), ADMIN_SLOT, B256::repeat_byte(7));
+        }
+        if n == at(5, 7) {
+            w.admin(proxy(1), owner(3)).admin(proxy(4), safe(3));
+        }
+        if n == at(8, 8) {
+            w.set(proxy(1), ADMIN_SLOT, B256::ZERO);
+            w.delete(proxy(2));
+        }
+        // Owners by event: passed on before the seed, between it and the base, there and
+        // back within a unit, given up; and of a contract that is a proxy as well.
+        if n == at(0, 9) || n == at(6, 2) {
+            w.owned(owned(1), Some(owner(1)));
+            w.owned(owned(2), Some(owner(n as u32 / 64 + 1)));
+        }
+        if n == at(2, 1) || n == at(6, 1) {
+            w.owned(owned(1), Some(owner(2)));
+        }
+        if n == at(3, 3) {
+            w.owned(proxy(1), Some(owner(1)));
+        }
+        if n == at(9, 1) {
+            w.owned(owned(1), None).owned(owned(3), None);
+        }
         // Within the listed ones: nothing for the index.
         if n == at(10, 0) {
             w.proxy(safe(2), 9);
@@ -112,13 +149,13 @@ fn story() -> TestChain {
 }
 
 /// What the index of `out` says of every owner of the story at the head of `units`.
-async fn said(out: &std::path::Path, units: u32) -> BTreeSet<(Address, Address)> {
+async fn said(out: &std::path::Path, units: u32) -> BTreeSet<(Address, Entry)> {
     let r = reader(out);
     let head = r.head_at(units).await.unwrap();
     let mut all = BTreeSet::new();
     for a in (0..12).map(owner).chain([SENTINEL, safe(3)]) {
         let found = r.lookup(a, &head).await.unwrap();
-        all.extend(found.entries.iter().map(|e| (a, e.contract)));
+        all.extend(found.entries.iter().map(|e| (a, *e)));
     }
     all
 }
@@ -148,7 +185,7 @@ async fn every_head_says_who_owns_what_and_more_only_until_the_proof() {
         }
         let report = r.verify(&head, 1).await.unwrap();
         check_chain(&chain, &report).await.unwrap();
-        check_sample(&chain, &report).await.unwrap();
+        assert_eq!(check_sample(&chain, &report).await.unwrap(), (0, 0));
     }
     assert_eq!(bases, [4, 9, 14].into());
     assert!(stale > 0, "the story has owners removed between bases");
@@ -178,6 +215,15 @@ async fn a_run_keeps_its_start_until_it_breaks_at_a_units_end() {
     assert_eq!(start(&state, 3, 1), SINCE_SEED, "a break within a unit");
     assert_eq!(start(&state, 8, 8), 8);
     assert_eq!(start(&state, 6, 1), 9, "upgraded to a listed singleton");
+    let row = |s: &State, c: Address, kind| s.rows(&[c], kind).unwrap().remove(0);
+    let one = |s: &State, c, kind| row(s, c, kind).unwrap().controllers;
+    assert_eq!(one(&state, proxy(4), 2), [(safe(3), 5)]);
+    assert_eq!(row(&state, proxy(1), 2), None, "dropped");
+    assert_eq!(row(&state, proxy(2), 2), None, "deleted");
+    assert_eq!(row(&state, proxy(3), 2), None, "no address");
+    assert_eq!(one(&state, proxy(1), 3), [(owner(1), 3)]);
+    assert_eq!(one(&state, owned(2), 3), [(owner(7), 6)]);
+    assert_eq!(row(&state, owned(1), 3), None, "given up");
     assert_eq!(state.rows(&[safe(1)], 1).unwrap(), [None]);
     assert_eq!(state.rows(&[safe(9)], 1).unwrap(), [None]);
     // The slice that unit 3 would fall into does not exist: the base came after it.
@@ -200,7 +246,8 @@ async fn lists_not_set_up_or_broken_give_no_entry_until_they_are_lists() {
         [Some(Standing::NotSetUp), Some(Standing::Broken), None]
     );
     let c = state.counts().unwrap();
-    assert_eq!((c.whole, c.not_set_up, c.broken, c.pairs), (3, 1, 1, 6));
+    assert_eq!((c.whole, c.not_set_up, c.broken, c.pairs), (7, 1, 1, 10));
+    assert_eq!(c.kinds, [(1, 3), (2, 2), (3, 2)].into());
 }
 
 fn log(out: &std::path::Path) -> Vec<u8> {
@@ -326,7 +373,8 @@ async fn a_contract_found_without_its_address_is_counted_until_a_change_shows_it
     let h = r.head_at(6).await.unwrap();
     let of = async |o| {
         let f = r.lookup(owner(o), &h).await.unwrap();
-        f.entries.iter().map(|e| e.contract).collect::<Vec<_>>()
+        let safes = f.entries.iter().filter(|e| e.kind == 1);
+        safes.map(|e| e.contract).collect::<Vec<_>>()
     };
     assert_eq!(of(5).await, [safe(3)]);
     assert!(!of(3).await.contains(&safe(3)));
@@ -469,7 +517,7 @@ async fn forged_records_are_refused() {
     assert!(format!("{e:#}").contains("holds"), "{e:#}");
     // A head that covers more than its parts do.
     let more = HeadRecord {
-        kinds: vec![head.kinds[0], super::KindRule { kind: 2, rule: 1 }],
+        kinds: vec![head.kinds[0], super::KindRule { kind: 200, rule: 1 }],
         ..head.clone()
     };
     let r = with(id, more.encode(), &me);
@@ -490,7 +538,7 @@ async fn a_base_is_built_from_the_saved_state() {
         Ok(())
     })
     .unwrap();
-    assert_eq!((b.record.entries, buckets), (6, 1));
+    assert_eq!((b.record.entries, buckets), (10, 1));
     assert!(
         State::create(&d, 1, 1, B256::ZERO).is_err(),
         "not begun twice"
@@ -512,11 +560,35 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     let block = json!({"number": format!("{:#x}", b.number), "hash": b.hash,
                        "parentHash": b.parent, "timestamp": "0x1"});
     let word = |a: Address| a.into_word().to_string();
+    let t = |event: &str| keccak256(event).to_string();
+    let (created, passed) = (
+        t("ProxyCreation(address)"),
+        t("OwnershipTransferred(address,address)"),
+    );
+    let by = |a: Address, topics: Vec<String>, data: String| json!({"address": a, "topics": topics, "data": data});
+    let (factory, admin) = (addr(0xfa, 1), t("AdminChanged(address,address)"));
     let logs = json!([
-        {"topics": ["0x00"], "data": word(safe(1))},
-        {"topics": ["0x00", word(safe(4))], "data": word(safe(9))},
+        by(factory, vec![created.clone()], word(safe(1))),
+        by(factory, vec![created.clone(), word(safe(4))], word(safe(9))),
         // A log that names an address which is no contract found.
-        {"topics": ["0x00"], "data": word(owner(1))},
+        by(factory, vec![created], word(owner(1))),
+        by(proxy(1), vec![admin.clone()], word(owner(1))),
+        by(proxy(2), vec![admin], word(owner(2))),
+        by(
+            owned(1),
+            vec![passed.clone(), word(owner(9)), word(owner(1))],
+            "0x".into()
+        ),
+        by(
+            owned(2),
+            vec![passed.clone(), word(owner(9)), word(owner(1))],
+            "0x".into()
+        ),
+        by(
+            owned(1),
+            vec![passed, word(owner(1)), word(owner(2))],
+            "0x".into()
+        ),
     ]);
     let options = |accept, addresses, walk| Options {
         accept,
@@ -547,6 +619,19 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     // Safes 2, 3 and 5 (broken: no controllers) are left; two would be missing.
     let r = run(&[block.clone(), json!([])], options(1, vec![], false)).await;
     assert!(r.is_err(), "a node without the logs");
+    // A later pass begins no later, and refused so, the pass before keeps its place.
+    let mut o = options(1, vec![], false);
+    (o.pass, o.logs_from) = (2, 5);
+    let r = run(std::slice::from_ref(&block), o).await;
+    let e = format!("{:#}", r.err().unwrap());
+    assert!(e.contains("begins no later"), "{e}");
+    let s = super::state::State::open(&d).unwrap().unwrap();
+    let read = Seed::Resolve {
+        logs_from: SEEDED_AT + 1,
+        walk: None,
+    };
+    assert_eq!((s.meta().pass, &s.meta().seed), (1, &read));
+    drop(s);
     // The place is past them: only another pass reads them. Out of time, it is begun.
     let pass = |n| Options {
         pass: n,
@@ -615,6 +700,12 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     let all: Vec<Address> = (0..10).map(safe).collect();
     let direct = chain.seed(&dir("seed-direct"), SEEDED_AT).await;
     assert_eq!(state.rows(&all, 1).unwrap(), direct.rows(&all, 1).unwrap());
+    let more: Vec<Address> = (0..4).flat_map(|n| [proxy(n), owned(n)]).collect();
+    for kind in [2, 3] {
+        let same = direct.rows(&more, kind).unwrap();
+        assert_eq!(same.iter().flatten().count(), 2);
+        assert_eq!(state.rows(&more, kind).unwrap(), same);
+    }
     state.check().unwrap();
     drop(state);
     let mut late = options(0, vec![], false);
@@ -661,6 +752,30 @@ async fn a_state_is_bound_to_a_target_by_what_it_published() {
         .await
         .unwrap_err();
     assert!(format!("{e:#}").contains("is published by"), "{e:#}");
+}
+
+#[tokio::test]
+async fn a_state_without_the_old_logs_goes_to_no_node() {
+    let chain = story();
+    let mut state = chain.seed(&dir("late"), at(4, 63)).await;
+    state.save(|m| m.logs_since = Some(100)).unwrap();
+    let batch = r#"{"usable":true,"batchTTL":10000000,"immutableFlag":true}"#;
+    let bee = crate::swarm::bee::Bee::new(crate::addr::stamps::tests::serve(vec![Some(batch)]))
+        .unwrap()
+        .with_retries(1);
+    let stamps =
+        crate::addr::stamps::Stamps::open(bee.clone(), B256::repeat_byte(1), vec![], 0, 12)
+            .await
+            .unwrap();
+    let node = crate::sink::Sink::bee(bee, std::sync::Arc::new(stamps), key(), 2);
+    let e = run(&chain, &mut state, &node, &options(5, 5))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{e:#}").contains("the logs from block 100 on"),
+        "{e:#}"
+    );
+    follow(&chain, &mut state, &dir("late-out"), 5, 5).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

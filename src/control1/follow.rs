@@ -1,8 +1,8 @@
 //! `control follow`: the state brought forward by one unit of 64 finalized blocks at a time,
 //! and what is published of it (`docs/control-index.md`, "Following").
 //!
-//! A unit is: read its blocks' storage changes, read the contracts they concern again at the
-//! unit's last block, move the state and decide the unit's head in one transaction, then put
+//! A unit is: read its blocks' storage changes and the owners their logs name, read the
+//! contracts the changes concern again at the unit's last block, move the state and decide the unit's head in one transaction, then put
 //! the parts the head needs and the head. What is put follows from the saved state alone, so
 //! a run stopped anywhere puts the same bytes again; the state moves on only once the head is
 //! put.
@@ -16,10 +16,10 @@ use futures::{StreamExt, TryStreamExt};
 use tracing::info;
 
 use super::build::{Built, Output, Part, Scan, build, sorted};
-use super::chain::{Block, Chain, Changes};
+use super::chain::{Block, Chain, Changes, Transfers};
 use super::detect::{Detector, Reading, Touched};
 use super::layout::{BASE, Entry, HeadRecord, bucket_id, head_id, origin_id, part_id};
-use super::state::{Plan, Seed, State};
+use super::state::{Plan, Seed, State, owned};
 use crate::addr::layout::UNIT_BLOCKS;
 use crate::addr::slice::{SliceId, new_slice, units};
 use crate::addr::stamps::life_units;
@@ -88,27 +88,29 @@ async fn read_again<C: Chain>(
 }
 
 /// The blocks up to and including the last of the unit the state's next block is in, checked
-/// to be one chain on the state's block: the last one, and what they changed.
+/// to be one chain on the state's block: the last one, what they changed, and the last owner
+/// each contract's logs name.
 async fn unit_changes<C: Chain>(
     chain: &C,
     state: &State,
     concurrency: usize,
-) -> Result<(Block, Changes)> {
+) -> Result<(Block, Changes, Transfers)> {
     let first = state.meta().block + 1;
     let last = (first / UNIT_BLOCKS + 1) * UNIT_BLOCKS - 1;
     let mut blocks = std::pin::pin!(
         futures::stream::iter(first..=last)
             .map(|n| async move {
                 let b = chain.block(n).await?;
-                let c = chain.changes(&b).await?;
-                Ok::<_, anyhow::Error>((b, c))
+                let (c, t) = futures::try_join!(chain.changes(&b), chain.transfers(&b))?;
+                Ok::<_, anyhow::Error>((b, c, t))
             })
             .buffered(concurrency.max(1))
     );
     let mut parent = state.meta().hash;
     let mut all: BTreeMap<Address, Touched> = BTreeMap::new();
+    let mut owners = Transfers::new();
     let mut end = None;
-    while let Some((b, changes)) = blocks.try_next().await? {
+    while let Some((b, changes, transfers)) = blocks.try_next().await? {
         ensure!(
             b.parent == parent,
             "block {} is on {}, not on block {}'s hash {parent}: the node's chain is not the \
@@ -121,9 +123,10 @@ async fn unit_changes<C: Chain>(
         for (a, t) in changes {
             all.entry(a).or_default().merge(t);
         }
+        owners.extend(transfers);
         end = Some(b);
     }
-    Ok((end.context("a unit of no block")?, all))
+    Ok((end.context("a unit of no block")?, all, owners))
 }
 
 /// The head for `units`, the state having just reached them: none while the index has not
@@ -306,8 +309,9 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
             behind = Instant::now();
             continue;
         }
-        let (end, changes) = unit_changes(chain, state, o.concurrency).await?;
-        let (known, read) = read_again(chain, state, &changes, end.hash).await?;
+        let (end, changes, owners) = unit_changes(chain, state, o.concurrency).await?;
+        let (known, mut read) = read_again(chain, state, &changes, end.hash).await?;
+        read.extend(owned(&owners));
         let caught_up =
             finalized + 1 < (next + 1) * UNIT_BLOCKS || o.to_unit == Some(u32::try_from(next)?);
         let plan = plan(state, &end, caught_up, o)?;
@@ -335,6 +339,14 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
 /// Records where the index goes, once: heads of one index under two owners, or half in an
 /// export, would be two indexes with holes.
 fn set_target(state: &mut State, sink: &Sink) -> Result<()> {
+    // A trial's: the base would claim owners it does not have, and nothing in it says so.
+    if let Some(n) = state.meta().late_logs() {
+        ensure!(
+            sink.is_export(),
+            "the state was seeded with the logs from block {n} on: owners named only before it \
+             are missing, so it goes to an export (--out), not to a node"
+        );
+    }
     match &state.meta().target {
         // Until something may have been put, a trial with another key or target binds nothing.
         Some(t) if t.begun => ensure!(

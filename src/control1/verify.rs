@@ -8,13 +8,13 @@ use std::path::Path;
 use alloy::primitives::{Address, B256, keccak256};
 use anyhow::{Context, Result, ensure};
 
-use super::chain::Chain;
+use super::chain::{Chain, timed_out};
 use super::detect::Detector;
 use super::layout::{
     BASE, BucketBody, ControllerRecord, Entries, Entry, HeadRecord, PartRecord, bucket_id,
     decode_page, decode_spill_page, head_id, origin_id, pages_file, part_id, spill_pages,
 };
-use super::{layout, read};
+use super::{OWNER, layout, read};
 use crate::accumulator::{depth_for, root_of};
 use crate::addr::export::{self, ExportMeta, Records};
 use crate::addr::layout::{MAX_FILE, PAGE_SIZE, UNIT_BLOCKS};
@@ -351,20 +351,44 @@ pub async fn check_chain<C: Chain>(chain: &C, report: &Report) -> Result<()> {
     Ok(())
 }
 
+/// Sampled owners in a row left unchecked for the node's time before the sample is given up.
+const TIMEOUTS_MAX: u64 = 10;
+
 /// Reads the sampled entries' contracts at the block their part ends with: a controller with
-/// the entry's fingerprint must control each. The node needs those blocks' state.
-pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<()> {
+/// the entry's fingerprint must control each. The node needs those blocks' state. An owner is
+/// an event's word, which the contract may not stand by: how many `owner()` contradicts is
+/// returned, and no error; with it, how many calls of it ran out of the node's time.
+pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, u64)> {
+    let (mut contradicted, mut unknown, mut in_a_row) = (0, 0, 0);
     for (p, fp, e) in &report.sample {
         let rec = report
             .parts
             .iter()
             .find(|r| r.part == *p)
             .context("a sampled part")?;
+        let at = rec.last_block_hash;
+        if e.kind == OWNER {
+            let owner = match chain.owner(at, e.contract).await {
+                Ok(owner) => {
+                    in_a_row = 0;
+                    owner
+                }
+                // One contract's code may keep a node busy; more of them is the node.
+                Err(e) if timed_out(&e) && in_a_row < TIMEOUTS_MAX => {
+                    tracing::warn!("{e:#}");
+                    (unknown, in_a_row) = (unknown + 1, in_a_row + 1);
+                    continue;
+                }
+                Err(e) => return Err(e.context("the sample was given up")),
+            };
+            let same = owner.is_some_and(|a| fingerprint(&keccak256(a)) == *fp);
+            contradicted += u64::from(!same);
+            continue;
+        }
         let d = Detector::ALL
             .into_iter()
             .find(|d| d.kind() == e.kind)
             .with_context(|| format!("kind {} is not one this build reads", e.kind))?;
-        let at = rec.last_block_hash;
         let r = d
             .read(|slot| chain.slot(at, e.contract, slot))
             .await
@@ -381,5 +405,5 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<()> {
             rec.last_block()
         );
     }
-    Ok(())
+    Ok((contradicted, unknown))
 }

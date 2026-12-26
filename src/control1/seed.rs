@@ -1,19 +1,21 @@
 //! `control seed`: the first state (`docs/control-index.md`, "The first state"). It reads a
-//! copy of state1's storage database for the contracts of a covered kind, then finds their
-//! addresses, which that database has only as hashes. Every phase keeps its place in the
+//! copy of state1's storage database for the contracts of the kinds that are found there,
+//! then the chain's logs for their addresses, which that database has only as hashes, and for
+//! the owners `OwnershipTransferred` names. Every phase keeps its place in the
 //! state, so a stopped run goes on.
 
 use std::path::Path;
 use std::time::Instant;
 
-use alloy::primitives::{Address, B256, keccak256};
+use alloy::primitives::{Address, B256, address, keccak256};
 use alloy::providers::{DynProvider, Provider};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tracing::info;
 
-use super::chain::{Chain, Rpc};
-use super::detect::Detector;
+use super::chain::{Chain, Rpc, Transfers, transfer};
+use super::detect::{Detector, MARKS};
+use super::ownable;
 use super::state::{Seed, State};
 use crate::state1::erigon::next_address;
 use crate::state1::storage::Store;
@@ -27,7 +29,7 @@ const WALK_PAGE: u64 = 8192;
 pub struct Options {
     /// `--accept-unresolved`.
     pub accept: u64,
-    /// The first block whose logs are read.
+    /// The first block whose logs a new pass reads.
     pub logs_from: u64,
     /// The most blocks one `eth_getLogs` asks for.
     pub logs_range: u64,
@@ -42,11 +44,6 @@ pub struct Options {
     pub until: Instant,
 }
 
-/// Slot 0's key in the database.
-fn slot0() -> B256 {
-    keccak256(B256::ZERO)
-}
-
 fn full(v: &[u8]) -> B256 {
     B256::left_padding_from(v)
 }
@@ -57,23 +54,21 @@ pub async fn scan(db: &Store, state: &mut State, until: Instant) -> Result<()> {
         return Ok(());
     };
     let (mut read, mut hits, begun) = (0u64, 0u64, Instant::now());
-    let slot0 = slot0();
+    let marks = MARKS.map(keccak256);
     let view = db.view(&[]);
     loop {
         let mut some = Vec::new();
         let (mut n, mut last) = (0u64, None);
-        db.for_each_contract_at_slot(&from, &slot0, |key, v| {
+        db.for_each_contract_at_slots(&from, &marks, |key, v| {
             n += 1;
             last = Some(key);
-            if let Some(v) = v {
-                let v = full(v);
-                some.extend(
-                    Detector::ALL
-                        .into_iter()
-                        .filter(|d| d.starts_with(&v))
-                        .map(|d| (key, d)),
-                );
-            }
+            let v = v.map(full);
+            some.extend(
+                Detector::ALL
+                    .into_iter()
+                    .filter(|d| d.marked(&v))
+                    .map(|d| (key, d)),
+            );
             Ok(n < SCAN_SAVE)
         })?;
         let mut found = Vec::new();
@@ -136,21 +131,60 @@ fn proxies(log: &Value) -> Vec<Address> {
         .collect()
 }
 
-/// The first topic of either event.
-fn topics() -> [B256; 2] {
+/// The first topics of the logs read: `ProxyCreation` in either form, `AdminChanged`, which a
+/// proxy emits itself, and `OwnershipTransferred`.
+fn topics() -> [B256; 4] {
     [
         keccak256("ProxyCreation(address)"),
         keccak256("ProxyCreation(address,address)"),
+        admin_changed(),
+        ownable::TRANSFERRED,
     ]
 }
 
-/// Phase 2: addresses from the factories' logs, up to the state's block, until none is open.
+fn admin_changed() -> B256 {
+    keccak256("AdminChanged(address,address)")
+}
+
+/// An old `OwnershipTransferred` of mainnet (asked of an archive node on 2026-12-26), a sample:
+/// not known to be the first, and it says nothing about the blocks before it. A node that has dropped its oldest logs may
+/// answer with an empty list, and nothing else would show that owners are missing.
+const OLD_LOG: (u64, Address) = (
+    3_600_927,
+    address!("0x2ab66030ad84fb99b7bf376fafc05175c044f0a2"),
+);
+
+/// Whether a pass that began at block `since` and has the logs from `next` on to read needs
+/// a node that has [`OLD_LOG`]: also when it goes on past it, perhaps with another node.
+fn needs_old_logs(chain_id: u64, since: u64, next: u64, end: u64) -> bool {
+    chain_id == 1 && next <= end && (since..=end).contains(&OLD_LOG.0)
+}
+
+async fn has_old_logs(rpc: &DynProvider) -> Result<()> {
+    let (n, contract) = OLD_LOG;
+    let filter = json!([{"fromBlock": format!("{n:#x}"), "toBlock": format!("{n:#x}"),
+                         "topics": [ownable::TRANSFERRED]}]);
+    let logs = call(rpc, "eth_getLogs", filter).await?;
+    let has = logs.as_array().is_some_and(|l| {
+        l.iter()
+            .any(|l| matches!(transfer(l), Ok(Some((a, _))) if a == contract))
+    });
+    ensure!(
+        has,
+        "the node does not have block {n}'s logs: the owners need every log since the chain's \
+         start (docs/control-index.md, \"The first state\")"
+    );
+    Ok(())
+}
+
+/// Phase 2: the logs up to the state's block: the owners they name, and the addresses of the
+/// contracts found.
 async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Result<()> {
     let (mut step, begun, mut all) = (o.logs_range.max(1), Instant::now(), 0);
     let mut last_info = Instant::now();
     while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
-        let (from, end) = (logs_from.max(o.logs_from), state.meta().block);
-        if from > end || !state.some_open()? || Instant::now() >= o.until {
+        let (from, end) = (logs_from, state.meta().block);
+        if from > end || Instant::now() >= o.until {
             break;
         }
         let to = (from + step - 1).min(end);
@@ -173,14 +207,24 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
                 }
             }
         };
-        let candidates: Vec<Address> = logs
+        let (mut candidates, mut owners) = (Vec::new(), Transfers::new());
+        for log in logs
             .as_array()
             .with_context(|| format!("logs of blocks {from}..={to}: {logs}"))?
-            .iter()
-            .flat_map(proxies)
-            .collect();
+        {
+            // In the chain's order: the last one of a contract counts.
+            if let Some((contract, owner)) = transfer(log)? {
+                owners.insert(contract, owner);
+            }
+            // The new proxy a factory's log names, and whoever emitted the log: a proxy emits
+            // `AdminChanged` itself, and the owner's event of the code behind it.
+            candidates.extend(proxies(log));
+            let by = log["address"].as_str();
+            candidates.extend(by.and_then(|a| a.parse::<Address>().ok()));
+        }
         all += state.resolve(
             &candidates,
+            &owners,
             Seed::Resolve {
                 logs_from: to + 1,
                 walk,
@@ -236,6 +280,7 @@ async fn resolve_walk(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
         );
         found += state.resolve(
             &page,
+            &Transfers::new(),
             Seed::Resolve {
                 logs_from,
                 walk: Some(next),
@@ -304,7 +349,25 @@ pub async fn run(
             b.hash,
             state.meta().hash
         );
-        if o.pass > state.meta().pass {
+        let another = o.pass > state.meta().pass;
+        let (since, next) = match state.meta().seed {
+            Seed::Resolve { logs_from, .. } if logs_from > 0 && !another => {
+                (state.meta().logs_since.unwrap_or(0), logs_from)
+            }
+            _ => (o.logs_from, o.logs_from),
+        };
+        // A later pass keeps the owners of the ones before, but would call them missing.
+        // Refused, and the node asked, before the running pass loses its place.
+        ensure!(
+            state.meta().logs_since.is_none_or(|n| since <= n),
+            "--logs-from {since}: a pass before read the logs from block {} on, and a later one \
+             begins no later",
+            state.meta().logs_since.unwrap_or(0)
+        );
+        if needs_old_logs(chain_id, since, next, state.meta().block) {
+            has_old_logs(&rpc).await?;
+        }
+        if another {
             state.save(|m| {
                 m.seed = Seed::Resolve {
                     logs_from: 0,
@@ -313,10 +376,29 @@ pub async fn run(
                 m.pass = o.pass;
             })?;
         }
+        if let Seed::Resolve { logs_from: 0, .. } = state.meta().seed {
+            // Where the pass begins; a later run of it goes on from its place.
+            state.save(|m| {
+                m.logs_since = Some(o.logs_from);
+                m.seed = Seed::Resolve {
+                    logs_from: o.logs_from,
+                    walk: None,
+                };
+            })?;
+        }
         let seed = state.meta().seed.clone();
-        info!("control1 seed: pass {}, at {seed:?}", state.meta().pass);
-        state.resolve(&o.addresses, seed)?;
+        info!(
+            "control1 seed: pass {}, with the logs from block {} on, at {seed:?}",
+            state.meta().pass,
+            state.meta().logs_since.unwrap_or(0)
+        );
+        state.resolve(&o.addresses, &Transfers::new(), seed)?;
         resolve_logs(&rpc, &mut state, o).await?;
+        if let Seed::Resolve { logs_from, .. } = state.meta().seed
+            && logs_from <= state.meta().block
+        {
+            return Ok(None);
+        }
         if o.walk {
             resolve_walk(&rpc, &mut state, o).await?;
         }
@@ -324,14 +406,25 @@ pub async fn run(
             return Ok(None);
         }
         let (unresolved, left_out) = state.unresolved()?;
+        let walked = matches!(
+            state.meta().seed,
+            Seed::Resolve {
+                walk: Some(None),
+                ..
+            }
+        );
         ensure!(
             left_out <= o.accept,
             "{unresolved} contracts have no address yet, {left_out} of them with controllers, \
              which a base would leave out (their account keys: {:?}, …). Give their addresses \
-             with --addresses, read the logs from another block or node with --pass {} (an \
-             account walk begins again too then), look at every account with --walk-accounts, or \
-             accept the gap with --accept-unresolved {left_out}; the base states it",
+             with --addresses, {}read the logs and the accounts anew with --pass {}, or accept \
+             the gap with --accept-unresolved {left_out}; the base states it",
             state.some_unresolved(5)?,
+            if walked {
+                ""
+            } else {
+                "look at every account with --walk-accounts, "
+            },
             state.meta().pass + 1
         );
         state.save(|m| m.seed = Seed::Done { accepted: left_out })?;
@@ -365,6 +458,22 @@ mod tests {
             topics()[1].to_string(),
             "0x4f51faf6c4561ff95f067657e43439f0f856d97c04d9ec9070a6199ad418e235"
         );
+    }
+
+    #[tokio::test]
+    async fn a_node_without_the_old_logs_is_refused_whenever_a_pass_goes_on() {
+        let end = 26_000_000;
+        assert!(needs_old_logs(1, 0, 0, end));
+        assert!(needs_old_logs(1, 0, 5_000_000, end), "gone on past the log");
+        assert!(!needs_old_logs(1, 0, end + 1, end), "all read");
+        assert!(!needs_old_logs(1, 4_000_000, 4_000_000, end), "a trial");
+        assert!(!needs_old_logs(100, 0, 0, end), "another chain");
+        let z = B256::ZERO;
+        let log = json!({"address": OLD_LOG.1, "data": "0x",
+                         "topics": [ownable::TRANSFERRED, z, z]});
+        let rpc = crate::chain::mocked(&[json!([log]), json!([])]);
+        has_old_logs(&rpc).await.unwrap();
+        assert!(has_old_logs(&rpc).await.is_err());
     }
 
     #[test]
