@@ -430,11 +430,12 @@ writes the old one (kind 43, every code a record) until it is told to pack:
 
 1. Release a reader that takes kinds 43 and 49 and knows 48 and 49 in a catalog: a release after
    webapp-v0.6.0. webapp-v0.6.0 reads their records, but takes a catalog entry that lists them
-   for one it cannot read. webapp-v0.5.0 and older refuse a version of kind 49, account reads
+   for one it cannot read. The newer release comes first even while no catalog is
+   published, so that a catalog can list the kinds later. webapp-v0.5.0 and older refuse a version of kind 49, account reads
    included.
 2. Where a catalog is published ([catalog-feed.md](catalog-feed.md)), list every kind the
    follower will write in its state1 entry, 48 and 49 included, at least two days
-   before the first such record, counted from when the update reads back: readers fetch the
+   (*Settings* there) before the first such record, counted from when the update reads back: readers fetch the
    feed once a day. A reader that does not know them then sees that it needs a newer version.
    (The explorer says so too, but may go on reading the owner it shipped with, and fails on a
    kind it does not read.)

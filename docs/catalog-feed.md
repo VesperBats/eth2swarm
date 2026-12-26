@@ -283,7 +283,7 @@ not public and never goes into the catalog; it is a separate, private file.
 ## Settings
 
 Confirmed by the owner on 2026-12-24, but for the batch, which is proposed when it is to be
-bought. None changes the format.
+bought, and the notice of a new record kind, proposed on 2026-12-26. None changes the format.
 
 | Setting | Value |
 |---|---|
@@ -291,6 +291,7 @@ bought. None changes the format.
 | Key | a new one, on the host that runs the mainnet uploads, in a file of its own, with a copy in the owner's password manager; updates are automatic, weekly at least. The alternative, a key kept off that host and used by hand, was not taken: then there is no weekly update, and an old `updated` says nothing about the publisher. A stolen key cannot be taken back from the apps that ship it |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
+| Notice of a new record kind | proposed: listed in `kinds` at least 2 days before its first record. Readers fetch the feed once a day, so that leaves a day for reads that fail |
 | Batch | proposed: immutable, depth 18 (4 chunks a bucket; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
 
 ## The software
