@@ -80,10 +80,10 @@ pub enum Command {
         /// states how many they are.
         #[arg(long, default_value_t = 0)]
         accept_unresolved: u64,
-        /// Which pass over the logs (and with --walk-accounts the accounts) this is: a number
-        /// higher than the last starts from the beginning again, after a run with too high a
-        /// --logs-from or against a node without the old logs. The same number goes on.
-        #[arg(long, default_value_t = 1)]
+        /// Which pass over the logs and the accounts this is: a number higher than the last
+        /// starts both from the beginning again, after a run with too high a --logs-from or
+        /// against a node without the old logs. Any other goes on with the last pass.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
         pass: u32,
         /// Stop after this many hours (at most 8), with an error status: the same command goes on.
         #[arg(long, default_value_t = 7.5)]
@@ -129,7 +129,8 @@ pub enum Command {
         #[arg(long)]
         to_unit: Option<u32>,
         /// Stop after this many hours of catching up (at most 8), with an error status: the same
-        /// command goes on. Following at the chain's end has no limit.
+        /// command goes on. The first base's upload (about 13,000 chunks) and following at the
+        /// chain's end are not counted.
         #[arg(long, default_value_t = 7.5)]
         hours: f64,
         /// Blocks read from --rpc at a time.

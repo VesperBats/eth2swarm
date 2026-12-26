@@ -35,8 +35,8 @@ pub struct Options {
     pub addresses: Vec<Address>,
     /// Walk all accounts for what the logs leave open.
     pub walk: bool,
-    /// A pass later than the state's reads the logs, and walks, from the start again; the same
-    /// one goes on.
+    /// A pass later than the state's reads the logs, and walks, from the start again; any
+    /// other goes on with the state's.
     pub pass: u32,
     /// When to stop, between two saves.
     pub until: Instant,
@@ -306,15 +306,15 @@ pub async fn run(
         );
         if o.pass > state.meta().pass {
             state.save(|m| {
-                let walk = match &m.seed {
-                    Seed::Resolve { walk, .. } if !o.walk => *walk,
-                    _ => None,
+                m.seed = Seed::Resolve {
+                    logs_from: 0,
+                    walk: None,
                 };
-                m.seed = Seed::Resolve { logs_from: 0, walk };
                 m.pass = o.pass;
             })?;
         }
         let seed = state.meta().seed.clone();
+        info!("control1 seed: pass {}, at {seed:?}", state.meta().pass);
         state.resolve(&o.addresses, seed)?;
         resolve_logs(&rpc, &mut state, o).await?;
         if o.walk {

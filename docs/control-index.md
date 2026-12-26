@@ -194,8 +194,8 @@ every contract's slots at one block:
 
 Each step keeps its place: a stopped run goes on, and one stops by itself after `--hours`
 (7.5), with an error status, so that whatever starts it starts it again. The place in the logs
-only moves forward; a higher `--pass` number reads them from the start once more, after a run
-with a wrong `--logs-from` or against a node without the old logs. The same number goes on.
+and in the account walk only moves forward; a higher `--pass` number begins both once more,
+after a run with a wrong `--logs-from` or against a node without the old logs.
 
 **The database must be a copy, never the one a running follower uses.** Opening it takes its
 lock and can write to it. It is read once, for the scan, and not needed afterwards.
