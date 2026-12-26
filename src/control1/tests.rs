@@ -571,6 +571,23 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
         let e = format!("{:#}", r.err().unwrap());
         assert!(e.contains("with --pass 3"), "{e}");
     }
+    // Another pass begins the walk again too, asked for here or not.
+    let mut s = super::state::State::open(&d).unwrap().unwrap();
+    s.save(|m| {
+        m.seed = Seed::Resolve {
+            logs_from: SEEDED_AT + 1,
+            walk: Some(None),
+        }
+    })
+    .unwrap();
+    drop(s);
+    let mut late = pass(3);
+    late.until = std::time::Instant::now();
+    let r = run(std::slice::from_ref(&block), late).await;
+    assert!(r.unwrap().is_none());
+    let s = super::state::State::open(&d).unwrap().unwrap();
+    assert_eq!(s.meta().seed, place(0));
+    drop(s);
     let r = run(&[block.clone(), logs], pass(3)).await;
     let e = format!("{:#}", r.err().unwrap());
     assert!(

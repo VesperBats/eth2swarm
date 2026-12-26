@@ -84,7 +84,7 @@ pub struct Meta {
     pub block: u64,
     pub hash: B256,
     pub seed: Seed,
-    /// Which pass over the logs this is (`--pass`).
+    /// Which pass over the logs and the accounts this is (`--pass`).
     pub pass: u32,
     pub plan: Option<Plan>,
     /// Units of the last head published.

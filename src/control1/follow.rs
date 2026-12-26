@@ -284,8 +284,8 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
         state.save(|m| m.plan = first)?;
     }
     // Before anything else: the block may have moved on without its head put.
-    let mut behind = Instant::now();
     publish(state, sink, chain_id).await?;
+    let mut behind = Instant::now();
     loop {
         let next = (state.meta().block + 1) / UNIT_BLOCKS + 1;
         if let Some(to) = o.to_unit

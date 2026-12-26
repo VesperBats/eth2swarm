@@ -328,9 +328,9 @@ pub async fn run(
             left_out <= o.accept,
             "{unresolved} contracts have no address yet, {left_out} of them with controllers, \
              which a base would leave out (their account keys: {:?}, …). Give their addresses \
-             with --addresses, read the logs from another block or node with --pass {}, look at \
-             every account with --walk-accounts, or accept the gap with --accept-unresolved \
-             {left_out}; the base states it",
+             with --addresses, read the logs from another block or node with --pass {} (an \
+             account walk begins again too then), look at every account with --walk-accounts, or \
+             accept the gap with --accept-unresolved {left_out}; the base states it",
             state.some_unresolved(5)?,
             state.meta().pass + 1
         );
