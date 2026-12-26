@@ -155,6 +155,7 @@ export class Chain {
     // addr1's tip index: the blocks not final yet, by the head's publisher.
     this.addrTip = this.headReader && this.addr1 && this.config.addrTip && this.readers.Addr1Tip
       ? new this.readers.Addr1Tip(this.e2s, src, { chainId: chain, owner: owners.head }) : null;
+    this.ahead = null; // the headers `addressHead`'s first screen of rows needs, not asked for yet
     this.tipFiles = new Map(); // block hash → its body and receipts being read, or read
     this.#retire(this.head);
     this.head = null;
@@ -683,17 +684,19 @@ export class Chain {
    * *Tip index*), all of them, newest first, as the head publisher claims them. `above`: the
    * index's last block, `addressEntries`' `indexTop`. `{entries, from, slot, participants,
    * roles}`: `entries` as there, but `state` `head` for a block not final yet, with `from` in
-   * each; `from` `{block, hash}` the newest block they reach, from which `verifyEntry` and
+   * each past the one blocks1 verifies; `from` `{block, hash}` the newest block they reach, from which `verifyEntry` and
    * `movement` find an entry's block by parent hash, so that a reorg since does not make a
    * claim wrong; `signed` the newest signed head's block (null where its header names none), `slot`
-   * and `participants` its signature's. Null when the release
-   * names no tip index or no head is within reach; `Missing` when the node returns no index
-   * for the newest blocks.
+   * and `participants` its signature's. `listed`: the role bits of the entries that will be
+   * shown (their headers are read ahead once the first of them is checked). Null when the
+   * release names no tip index or no head is within reach; `Missing` when the node returns no
+   * index for the newest blocks; `NoDataset` when the release names one that cannot be read.
    */
-  async addressHead(address, above) {
-    if (!this.addrTip || !above) return null;
+  async addressHead(address, above, listed = 0xff) {
+    if (!this.config.addrTip || !above) return null;
     const { addrTip, headReader } = this;
-    return this.#use(async ({ head: b }) => {
+    if (!addrTip) throw new NoDataset('this page has no reader or no publisher for their index');
+    return this.#use(async ({ lc, head: b }) => {
       const top = await this.#optimistic();
       if (!top) return null;
       let hash = top.blockHash;
@@ -714,10 +717,12 @@ export class Chain {
       number ??= (await headReader.tip(hash)).number;
       if (got.block !== number) throw Object.assign(new Error(`the index of block ${number} says it is of block ${got.block}`), { name: 'VerifyError' });
       const from = { block: got.block, hash };
-      const final = b.trusted.number;
-      const entries = got.entries.map(({ block, slot, roles }) => (block > final ? { block, slot, roles, state: 'head', from } : { block, slot, roles, state: 'claim' }));
-      const ahead = entries.slice(0, READ_AHEAD).filter((e) => e.state === 'head' && got.block - e.block < TIP_WALK_MAX).at(-1);
-      if (ahead) this.#readAhead(headReader, got.pieces, ahead.block);
+      // blocks1 can lag the light client: a block between the two is final, but reached from here.
+      const trusted = b.trusted.number;
+      const final = Math.max(trusted, lc.state.blockNumber ?? trusted);
+      const entries = got.entries.map(({ block, slot, roles }) => ({ block, slot, roles, state: block > final ? 'head' : 'claim', ...(block > trusted ? { from } : {}) }));
+      const ahead = entries.filter((e) => e.roles & listed).slice(0, READ_AHEAD).filter((e) => e.from && got.block - e.block < TIP_WALK_MAX).at(-1);
+      this.ahead = ahead ? { hash, start: () => this.#readAhead(headReader, got.pieces, ahead.block) } : null;
       return { entries, from, roles: got.roles, signed: top.blockNumber, slot: top.signatureSlot, participants: top.participants };
     });
   }
@@ -743,6 +748,11 @@ export class Chain {
     const reader = this.headReader;
     const count = block - entry.block + 1;
     if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is not final yet and too far below the head to be checked`), { name: 'BelowHead' });
+    if (this.ahead?.hash === hash) {
+      const { start } = this.ahead;
+      this.ahead = null;
+      start();
+    }
     const { headers } = await reader.tips({ blockNumber: block, blockHash: hash }, count, null);
     const header = headers.find((x) => x.number === entry.block);
     if (!header) throw Object.assign(new Error(`block ${entry.block} is not final yet, and this node did not return the headers down to it`), { name: 'Missing' });

@@ -192,8 +192,11 @@ export function headReach(got, shown, all) {
   if (!got) return `No newest block signed by the sync committee was found${HEAD_MISSING}`;
   const { from, signed } = got;
   const newest = signed === null ? '' : signed > from.block ? ` (the sync committee signed up to block ${count(signed)}, which is not indexed)` : ', the newest one the sync committee signed';
-  const text = `${shown ? `${count(shown)} newer, up to` : 'Nothing newer up to'} block ${count(from.block)}${newest}. Blocks not final yet can still be replaced.`;
-  return all ? `${text} Their logs' senders and the words in their data are not listed until they are final.` : text;
+  // Withdrawals and fees, which the page lists only among all roles.
+  const more = got.entries.length - shown;
+  const none = more ? 'No newer transaction or token transfer up to' : 'Nothing newer up to';
+  const text = `${shown ? `${count(shown)} newer, up to` : none} block ${count(from.block)}${newest}.${more ? ` ${count(more)} more under "Every appearance".` : ''} Blocks not final yet can still be replaced.`;
+  return all ? `${text} Internal transfers, the senders of logs and the words in data are not listed until they are final.` : text;
 }
 
 /**

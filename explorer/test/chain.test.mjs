@@ -1416,6 +1416,21 @@ test('an address\'s appearances past the finalized index, each checked from the 
   await assert.rejects(c.verifyEntry(addr(7), { ...got.entries[0], from: { block: 500, hash: hash(500) } }), { name: 'BelowHead' });
 });
 
+test('a block final for the light client, past the one blocks1 verifies, is no block that can be replaced', async () => {
+  const { log, with_ } = headIndex();
+  const c = with_();
+  await c.addressEntries(addr(7));
+  const { refresh } = c.trust;
+  c.trust.refresh = async () => { const s = await refresh.call(c.trust); return { ...s, state: { ...s.state, blockNumber: 102 } }; };
+  log.length = 0;
+  const { entries } = await c.addressHead(addr(7), { block: 98, hash: hash(98) }, 1);
+  assert.deepEqual(entries.map((e) => [e.block, e.state, e.from?.block]), [[102, 'claim', 103], [102, 'claim', 103], [99, 'claim', undefined]]);
+  // No header is read ahead before a row is checked.
+  assert.equal(log.filter((x) => x[0] === 'tip').length, 0);
+  assert.equal((await c.verifyEntry(addr(7), entries[1])).block, 102);
+  assert.ok(log.some((x) => x[0] === 'tip'));
+});
+
 test('the tip index: a head block without an anchor is passed over, a few at most', async () => {
   const a = headIndex({ anchored: 101 });
   const got = await a.with_().addressHead(addr(7), { block: 98, hash: hash(98) });
@@ -1440,7 +1455,7 @@ test('the tip index is read only where the release names it, past an index that 
   const above = { block: 98, hash: hash(98) };
   const { log, with_ } = headIndex();
   assert.equal(await with_({ addrTip: false }).addressHead(addr(7), above), null);
-  assert.equal(await with_({ owners: config.owners }).addressHead(addr(7), above), null);
+  await assert.rejects(with_({ owners: config.owners }).addressHead(addr(7), above), { name: 'NoDataset' });
   assert.equal(await with_().addressHead(addr(7), null), null);
   assert.equal(log.length, 0);
   const segments = { ...segConfig.segments, blocks1: [{ owner: addr(0xb1), first: null, last: null }], addr1: [{ owner: addr(0xad), first: 40, last: 90 }] };
@@ -1448,10 +1463,12 @@ test('the tip index is read only where the release names it, past an index that 
 });
 
 test('what the page says of the newest blocks', () => {
-  const got = { signed: 26_700_000, from: { block: 26_700_000, hash: hash(1) } };
+  const got = { signed: 26_700_000, from: { block: 26_700_000, hash: hash(1) }, entries: [] };
+  const paid = { ...got, entries: [{ block: 26_700_000, slot: 0, roles: 0x40 }] };
+  assert.match(headReach(paid, 0, false), /^No newer transaction or token transfer up to block 26,700,000.* 1 more under "Every appearance"\./);
   assert.match(headReach({ ...got, signed: 26_700_002 }, 0, false), /up to block 26,700,000 \(the sync committee signed up to block 26,700,002, which is not indexed\)/);
   assert.match(headReach(got, 0, false), /^Nothing newer up to block 26,700,000/);
-  assert.match(headReach(got, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
+  assert.match(headReach(paid, 1, true), /^1 newer, up to block 26,700,000.*not listed until they are final\.$/);
   assert.match(headReach(null, 0, false), /newer transactions can be missing here/);
   assert.equal(noAppearance({ entries: [], unread: null, indexLast: 98 }, null, true), "No appearance in this explorer's index of final blocks, up to block 98.");
   const a = { indexLast: 98, indexEnd: null, finalNumber: 100, lcStale: false };

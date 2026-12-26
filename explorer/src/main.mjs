@@ -1694,7 +1694,7 @@ function headRows(address, a, all, seq) {
   const read = async () => {
     let got;
     try {
-      got = await askx('addressHead', { address, above: a.indexTop });
+      got = await askx('addressHead', { address, above: a.indexTop, listed: all ? 0xff : LIST_ROLES });
     } catch (e) {
       if (e.name !== 'Missing') console.warn('the newest blocks\' index:', e);
       return void el.replaceChildren(h('p', { class: e.name === 'Missing' ? 'muted' : 'warn' },

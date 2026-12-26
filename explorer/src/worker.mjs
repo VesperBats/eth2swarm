@@ -397,8 +397,8 @@ const ops = {
   },
 
   /** The address page: the appearances past the finalized index (`Chain.addressHead`). */
-  addressHead({ address, above }) {
-    return onChain((c) => c.addressHead(address, above));
+  addressHead({ address, above, listed }) {
+    return onChain((c) => c.addressHead(address, above, listed));
   },
 
   /** The address page's balance from state1 (`Chain.balance`). */
