@@ -8,7 +8,7 @@ use std::path::Path;
 use alloy::primitives::{Address, B256, keccak256};
 use anyhow::{Context, Result, ensure};
 
-use super::chain::Chain;
+use super::chain::{Chain, timed_out};
 use super::detect::Detector;
 use super::layout::{
     BASE, BucketBody, ControllerRecord, Entries, Entry, HeadRecord, PartRecord, bucket_id,
@@ -351,13 +351,10 @@ pub async fn check_chain<C: Chain>(chain: &C, report: &Report) -> Result<()> {
     Ok(())
 }
 
-/// Calls of `owner()` that may fail before a sample is given up.
-const UNKNOWN_MAX: u64 = 10;
-
 /// Reads the sampled entries' contracts at the block their part ends with: a controller with
 /// the entry's fingerprint must control each. The node needs those blocks' state. An owner is
 /// an event's word, which the contract may not stand by: how many `owner()` contradicts is
-/// returned, and no error; with it, how many calls of it the node did not run to an end.
+/// returned, and no error; with it, how many calls of it ran out of the node's time.
 pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, u64)> {
     let (mut contradicted, mut unknown) = (0, 0);
     for (p, fp, e) in &report.sample {
@@ -370,8 +367,7 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
         if e.kind == OWNER {
             let owner = match chain.owner(at, e.contract).await {
                 Ok(owner) => owner,
-                // One contract's code may keep a node busy; more of them is the node.
-                Err(e) if unknown < UNKNOWN_MAX => {
+                Err(e) if timed_out(&e) => {
                     tracing::warn!("{e:#}");
                     unknown += 1;
                     continue;

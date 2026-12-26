@@ -151,6 +151,11 @@ fn call_failed(code: i64, message: &str) -> bool {
         .any(|w| m.contains(w))
 }
 
+/// Whether a call failed because the node stopped it for taking too long.
+pub fn timed_out(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains("execution aborted (timeout")
+}
+
 /// Who an `OwnershipTransferred` log says owns the contract that emitted it, `None` inside
 /// for nobody; `None` for a log that does not count ([`ownable::transferred`]).
 pub fn transfer(log: &Value) -> Result<Option<(Address, Option<Address>)>> {
@@ -299,11 +304,17 @@ mod tests {
         asserter.push_failure_msg("bad gateway");
         asserter.push_success(&json!(w(5)));
         asserter.push_failure_msg("invalid opcode: INVALID");
+        for _ in 0..5 {
+            asserter.push_failure_msg("execution aborted (timeout = 5s)");
+        }
         let rpc = Rpc(alloy::providers::Provider::erased(
             alloy::providers::ProviderBuilder::new().connect_mocked_client(asserter),
         ));
         assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Some(a(5)));
         assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), None);
+        assert!(timed_out(&rpc.owner(B256::ZERO, a(1)).await.unwrap_err()));
+        let e = rpc.owner(B256::ZERO, a(1)).await.unwrap_err();
+        assert!(!timed_out(&e), "another failure: {e:#}");
         assert!(!call_failed(
             -32000,
             "historical state 0x… is not available"

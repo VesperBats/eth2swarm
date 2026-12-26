@@ -126,7 +126,7 @@ export class Control1 extends SlicedIndex {
    *   `'notOnList'` (with `singleton`, `version`, `l2`) or `'notListed'` (no Safe on a listed
    *   singleton), for a proxy `'noAdmin'` or `'otherAdmin'` (with `admin`), for an owner
    *   `'otherOwner'` (with `owner`), `'noOwner'` (it answers zero) or `'noAnswer'` (it reverts,
-   *   halts at `0xfe`, a jump to nowhere or a stack error, or returns no address), for any `'noAccount'`;
+   *   halts by its own fault, see `EvmError`, or returns no address), for any `'noAccount'`;
    * - `{ result: 'unproven', error }`: a record is missing or wrong, the version has no
    *   storage, or `owner()` could not be run (an opcode the
    *   module does not know, out of gas) or reads more than `READ_BUDGET`. This says

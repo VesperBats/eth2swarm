@@ -133,6 +133,13 @@ fn is_addr1(d: &str) -> bool {
     d == ADDR1
 }
 
+fn what(m: &ExportMeta) -> &'static str {
+    match m.trial {
+        Some(_) => "a trial's export",
+        None => "an export to upload",
+    }
+}
+
 /// The address index's dataset name.
 const ADDR1: &str = "addr1";
 
@@ -247,6 +254,13 @@ impl ExportLog {
                     meta.dataset,
                     meta.chain_id,
                     meta.owner
+                );
+                ensure!(
+                    found.trial == meta.trial,
+                    "{} is {}, this run writes {}: one directory for each",
+                    dir.display(),
+                    what(&found),
+                    what(meta)
                 );
                 found.format
             }
@@ -1359,6 +1373,10 @@ mod tests {
         let end = log.checkpoint().unwrap();
         log.commit(end).unwrap();
         drop(log);
+        // Nor does a run that is no trial, or another, go on with it.
+        let whole = ExportMeta::for_dataset("control1", 1, Address::repeat_byte(1));
+        assert!(ExportLog::open(&dir, &whole, Some(end)).is_err());
+        assert!(ExportLog::open(&dir, &meta, Some(end)).is_ok());
         let bee = Bee::new("http://127.0.0.1:1".parse().unwrap()).unwrap();
         let e = upload(&bee, Batches::default(), &dir, 1, false).await;
         let e = format!("{:#}", e.unwrap_err());

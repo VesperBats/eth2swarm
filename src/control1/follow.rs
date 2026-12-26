@@ -340,12 +340,13 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
 /// export, would be two indexes with holes.
 fn set_target(state: &mut State, sink: &Sink) -> Result<()> {
     // A trial's: the base would claim owners it does not have, and nothing in it says so.
-    ensure!(
-        state.meta().logs_since == 0 || sink.is_export(),
-        "the state was seeded with the logs from block {} on: owners named only before it are \
-         missing, so it goes to an export (--out), not to a node",
-        state.meta().logs_since
-    );
+    if let Some(n) = state.meta().late_logs() {
+        ensure!(
+            sink.is_export(),
+            "the state was seeded with the logs from block {n} on: owners named only before it \
+             are missing, so it goes to an export (--out), not to a node"
+        );
+    }
     match &state.meta().target {
         // Until something may have been put, a trial with another key or target binds nothing.
         Some(t) if t.begun => ensure!(

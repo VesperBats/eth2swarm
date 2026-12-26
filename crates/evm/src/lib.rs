@@ -470,7 +470,7 @@ fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Re
 }
 
 /// Whether a halt (revm's name for it) is the code's own end: the opcode made to be invalid, a
-/// jump to nowhere, a stack error. Any other says as much of this build: an opcode it does not
+/// jump to nowhere, a stack error, a read past the returned data. Any other says as much of this build: an opcode it does not
 /// know may be a later fork's, and the gas a call gets is its own limit.
 fn halts_for_good(reason: &str) -> bool {
     [
@@ -478,6 +478,7 @@ fn halts_for_good(reason: &str) -> bool {
         "InvalidJump",
         "StackUnderflow",
         "StackOverflow",
+        "OutOfOffset",
     ]
     .contains(&reason)
 }

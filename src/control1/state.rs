@@ -88,10 +88,10 @@ pub struct Meta {
     pub seed: Seed,
     /// Which pass over the logs and the accounts this is (`--pass`).
     pub pass: u32,
-    /// The first block that pass read (`--logs-from`): an owner named only before it is
-    /// missing, and not counted.
+    /// The first block a pass read (`--logs-from`; `None` before the first one): an owner
+    /// named only before it is missing, and not counted.
     #[serde(default)]
-    pub logs_since: u64,
+    pub logs_since: Option<u64>,
     pub plan: Option<Plan>,
     /// Units of the last head published.
     pub published: Option<u32>,
@@ -99,6 +99,11 @@ pub struct Meta {
 }
 
 impl Meta {
+    /// The block the logs were read from, if that was not the chain's start: a trial's state.
+    pub fn late_logs(&self) -> Option<u64> {
+        self.logs_since.filter(|n| *n > 0)
+    }
+
     pub fn kinds(&self) -> Vec<KindRule> {
         self.kinds
             .iter()
@@ -381,7 +386,7 @@ impl State {
             hash,
             seed: Seed::Scan(B256::ZERO),
             pass: 1,
-            logs_since: 0,
+            logs_since: None,
             plan: None,
             published: None,
             target: None,

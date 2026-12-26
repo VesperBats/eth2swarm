@@ -10,7 +10,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::build::Output;
-use super::chain::{Chain, Rpc};
+use super::chain::{Chain, Rpc, timed_out};
 use super::layout::{BASE, HeadRecord, origin_id};
 use super::state::{Seed, State};
 use super::verify::{IndexReader, Store, check_chain, check_sample};
@@ -191,12 +191,9 @@ async fn open_sink(
     let target = state.meta().target.as_ref();
     if let Some(dir) = out {
         let mut meta = ExportMeta::for_dataset("control1", chain, key.address());
-        let since = state.meta().logs_since;
-        if since > 0 {
-            meta.trial = Some(format!(
-                "seeded with the logs from block {since} on, so owners are missing"
-            ));
-        }
+        meta.trial = state.meta().late_logs().map(|n| {
+            format!("its state was seeded with the logs from block {n} on, so owners are missing")
+        });
         // A run stopped in its first unit left a log nothing counts on yet.
         let resume = target
             .and_then(|t| t.export_len)
@@ -432,10 +429,10 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 report.buckets,
                 report.files,
                 report.entries,
-                report.sample.len()
+                report.sample.len() as u64 - unknown
             );
             if unknown > 0 {
-                println!("{unknown} of those are not checked: the node did not answer owner()");
+                println!("{unknown} more were not checked: the node ran out of time in owner()");
             }
             if contradicted > 0 {
                 println!(
@@ -492,7 +489,12 @@ async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) ->
                 .await?;
             return Ok(named("admin", super::admin::admin(&v)));
         }
-        super::OWNER => return Ok(named("owner", chain.owner(newest.hash, e.contract).await?)),
+        super::OWNER => {
+            return match chain.owner(newest.hash, e.contract).await {
+                Err(e) if timed_out(&e) => Ok("  not checked: the node ran out of time".into()),
+                r => Ok(named("owner", r?)),
+            };
+        }
         _ => return Ok("  not checked: a kind this build does not know".into()),
     }
     let mut values = [B256::ZERO; 4];
@@ -535,11 +537,8 @@ fn print_counts(s: &State) -> Result<()> {
         c.unresolved,
         c.unresolved_whole
     );
-    if s.meta().logs_since > 0 {
-        println!(
-            "The logs were read from block {} on: owners named only before it are missing.",
-            s.meta().logs_since
-        );
+    if let Some(n) = s.meta().late_logs() {
+        println!("The logs were read from block {n} on: owners named only before it are missing.");
     }
     Ok(())
 }

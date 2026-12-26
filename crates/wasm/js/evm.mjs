@@ -13,8 +13,8 @@ const ZERO = '0x' + '00'.repeat(20);
 
 /**
  * A call that the module could not run: not a revert, which is an answer. `halted` is set
- * (to the reason) when the code itself stopped without one: at opcode 0xfe, a jump to nowhere
- * or a stack error, but not at an opcode this build does not know.
+ * (to the reason) when the code itself stopped without one: at opcode 0xfe, a jump to nowhere,
+ * a stack error or a read past the returned data, but not at an opcode this build does not know.
  */
 export class EvmError extends Error {
   constructor(message) {
@@ -154,7 +154,7 @@ export class World {
    * mostly runs the contracts it reaches, so that saves a round per contract. The first
    * round asks for the caller, the target and the block's coinbase.
    * Throws `EvmError` for a call the module cannot run or whose code halts (`halted` is
-   * then set: more state changes nothing), state it refuses, a round that asks
+   * set when that is the code's own end, see `EvmError`), state it refuses, a round that asks
    * for what the round before asked or for an account or slot already handed in (the read
    * did not answer it), or more runs than `rounds`; `TypeError` for a read without an
    * account or a state root, or `rounds` that is not a whole number from 1.

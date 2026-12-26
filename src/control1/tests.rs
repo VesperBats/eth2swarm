@@ -619,6 +619,14 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     // Safes 2, 3 and 5 (broken: no controllers) are left; two would be missing.
     let r = run(&[block.clone(), json!([])], options(1, vec![], false)).await;
     assert!(r.is_err(), "a node without the logs");
+    // A later pass begins no later, whether or not it could begin at all before.
+    for _ in 0..2 {
+        let mut o = options(1, vec![], false);
+        (o.pass, o.logs_from) = (2, 5);
+        let r = run(std::slice::from_ref(&block), o).await;
+        let e = format!("{:#}", r.err().unwrap());
+        assert!(e.contains("begins no later"), "{e}");
+    }
     // The place is past them: only another pass reads them. Out of time, it is begun.
     let pass = |n| Options {
         pass: n,
@@ -745,7 +753,7 @@ async fn a_state_is_bound_to_a_target_by_what_it_published() {
 async fn a_state_without_the_old_logs_goes_to_no_node() {
     let chain = story();
     let mut state = chain.seed(&dir("late"), at(4, 63)).await;
-    state.save(|m| m.logs_since = 100).unwrap();
+    state.save(|m| m.logs_since = Some(100)).unwrap();
     let batch = r#"{"usable":true,"batchTTL":10000000,"immutableFlag":true}"#;
     let bee = crate::swarm::bee::Bee::new(crate::addr::stamps::tests::serve(vec![Some(batch)]))
         .unwrap()
