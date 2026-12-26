@@ -113,7 +113,9 @@ impl Anchor {
         Ok(w.0)
     }
 
-    /// The anchor `payload` holds, read as the one of the block with hash `hash`.
+    /// The anchor `payload` holds, read as the one of the block with hash `hash`. Its `block`
+    /// is what the publisher states: a caller compares it with the number it expects, where it
+    /// knows one (a light-client header need not name it).
     pub fn decode(payload: &[u8], roles: u8, hash: &B256) -> Result<Self> {
         let mut r = Reader::new(payload, KIND_ANCHOR)?;
         let got = r.u8()?;

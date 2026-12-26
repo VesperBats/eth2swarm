@@ -896,7 +896,7 @@ The finalized index runs about 13 to 32 minutes behind the chain (*Design constr
 in practice up to 40. The tip index covers the blocks after it, up to the newest one a reader
 verifies through the light client's optimistic updates (`explorer-live.md`, *Head blocks*). It
 keeps the constraints above: nothing is overwritten, entries are found by bucket, not by
-address, and a reader asks only for chunks it knows to exist, with one exception (*Reading*).
+address, and a reader asks only for chunks it knows to exist, except anchors (*Reading*).
 
 ### Naming by block hash
 
@@ -972,12 +972,15 @@ its node.
 ### Reading
 
 1. Read the finalized index's newest head as before: it ends at block `F`, hash `last_block_hash`.
-2. Take the newest block `t` a verified optimistic update names, and read `t`'s anchor. This is
-   the one record that may not be there: a reader tries the parent's a few times, and shows
+2. Take the newest block `t` a verified optimistic update names, and read `t`'s anchor. It
+   may not be there: a reader tries the parent's a few times, and shows
    the finalized index alone when none is found.
 3. Take the pieces above `F`, and check that the group ending at `F` has the hash the
    finalized head states. If it differs, the two are on different branches: no tip entries.
-   If the anchor does not reach down to `F`, the anchor of `below` goes on.
+   If the anchor does not reach down to `F`, the anchor of `below` goes on. That one can be missing too,
+   where the publisher had not filled the groups below that block yet: no tip entries then.
+   An anchor states its block's number, which nothing in it proves: a reader compares it with
+   the one it expects.
 4. Read the address's bucket of every piece, all at once: at 100 to 200 blocks, about 12 to 25
    groups and up to 7 blocks. Then spill files and bucket pages, where there are any.
 5. Show the entries as **not final**. An entry is checked like a finalized one, against its
@@ -1003,7 +1006,9 @@ Computed from 48 mainnet blocks on 2026-12-26 by the rules above, without `AUTH`
 
 With one anchor a block that is 11.6 chunks per block, about 83,000 a day. The head publisher
 wrote about 225,000 a day without it (batch of 2026-12-24, its first 26 hours), so a depth-23
-batch of nine days ends with its fullest bucket at an estimated 55 to 60 %, not 45 %. At the
+batch of nine days ends with its fullest bucket at an estimated 55 to 60 %, not 45 %.
+That is with zstd bodies and receipts, as the mainnet head has them; without compression a
+block's tip record alone takes about three times the chunks (`rolling-batches.md`). At the
 measured 3 µxBZZ a chunk the pushes cost about 7.5 xBZZ a month.
 
 ### Open points
