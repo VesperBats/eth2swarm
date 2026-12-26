@@ -17,7 +17,7 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, noAppearance } from './format.mjs';
+import { age, when, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData, indexNote, indexReach, noAppearance } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
@@ -1691,6 +1691,8 @@ async function addressBody(r, seq, { keep = false } = {}) {
   out.push(h('p', {},
     all ? 'Every appearance. ' : 'Transactions from or to this address, its authorizations, and transactions with a log naming it (token transfers). ',
     h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
+  const reach = r.before ? null : indexReach(a, Boolean(app.config.owners.state1));
+  if (reach) out.push(h('p', { class: reach.late ? 'warn' : 'muted' }, reach.text));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {
     out.push(h('p', {}, noAppearance(a, r.before)));
