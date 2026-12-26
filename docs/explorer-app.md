@@ -385,7 +385,8 @@ Nothing in it asks an RPC node.
 - **Or one newer block.** `stateBlock({probes})` settles that block before the first read: the
   newest version with contract storage that the address index covers and that is final
   (`Chain.newestState`), or the base, and why. A state read of it that fails is an error,
-  never the base's value. A version costs a reader many more records than the base (about 100
+  never the base's value, and settling it again changes nothing until the new block is
+  found. A version costs a reader many more records than the base (about 100
   for an account on 2026-12-25), so `baseCall` still runs a call at the base.
 - **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
   `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes

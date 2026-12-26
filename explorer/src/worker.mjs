@@ -442,25 +442,14 @@ const ops = {
 
   /**
    * Settles the block that all of the RPC subset's state is read at from now on, also after a
-   * new light client: the newest version with contract storage (`Chain.newestState`, by reading
-   * `slots` of `probes`), or without `probes` or such a version the base. As `baseBlock`, with
-   * `base` (the base's `{block, timestamp}`) and `atBase`: null at a version, else why the
-   * base, `{name, message}`.
+   * new light client (`Chain.settleState`): the newest version with contract storage, by
+   * reading `slots` of `probes`, or the base.
    */
   stateBlock({ probes = [], slots } = {}) {
     return onChain(async (c) => {
-      const use = (at) => {
-        state.stateAt = c.stateAt = at;
-      };
-      use(null);
-      const found = await c.baseBlock();
-      if (!found || found.noWholeBase) return found;
-      const base = { block: found.block, timestamp: found.timestamp };
-      if (!probes.length) return { ...found, base, atBase: { name: 'Asked', message: 'asked for' } };
-      const { atBase, block, blockHash, timestamp, follower } = await c.newestState(probes, slots);
-      if (atBase) return { ...found, base, atBase };
-      use({ block, blockHash, follower });
-      return { ...found, block, blockHash, timestamp, base, atBase: null };
+      const found = await c.settleState(probes, slots);
+      if (found?.base) state.stateAt = c.stateAt;
+      return found;
     });
   },
 
@@ -469,7 +458,7 @@ const ops = {
     return onChain((c) => c.call({ to, data }, { atBase: true }));
   },
 
-  /** The address's newest account, and whether its storage and code are the base's (`Chain.newestAccount`). */
+  /** The address's newest account, and whether its storage and code are those at the state's block (`Chain.newestAccount`). */
   newestAccount({ address }) {
     return onChain((c) => c.newestAccount(address));
   },

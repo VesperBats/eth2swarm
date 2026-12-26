@@ -2582,10 +2582,12 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   let ready = { [own]: 99, [other]: 98 };
   const fails = {};
   let baseCode = new Uint8Array([1]);
+  const bare = new Set(); // contracts without storage
   const fail = (name, where) => Object.assign(new Error(`${where}: not there`), { name });
   r.State1 = class {
     constructor(e2s, src, { owner }) { this.owner = owner; }
     close() {}
+    covers() { return true; }
     async origin() { return { block: 90, blockHash: hash(90) }; }
     async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
     async ready(slot) { log.push(['ready', slot]); return ready[this.owner] ? { slot, block: ready[this.owner] } : null; }
@@ -2601,6 +2603,7 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
     async codeAt(a, h) { return this.#read('codeAt', h, { account: contract, code: new Uint8Array([2]) }); }
     async storageAt(a, slots, h) {
       if (a === addr(9)) return this.#read('storageAt', h, { account: null });
+      if (bare.has(a)) return { block: h.number, account: { ...contract, storageRoot: '0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421' }, slots: new Map() };
       if (slots.includes(SLOT) && h.number > 90) throw fail('Missing', 'storageAt');
       return this.#read('storageAt', h, { account: contract, slots: new Map(slots.map((s) => [s, 8n])) });
     }
@@ -2655,9 +2658,13 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   for (const answer of [await ask('eth_call', { to, data: '0x03' }, 'latest'), await ask('eth_getStorageAt', to, '0x3', 'latest')]) {
     assert.deepEqual([answer.result, answer.error.code, answer.error.data.name], [undefined, -32001, 'Missing']);
   }
-  // Also when the version's follower is not read any more, or its block is another one.
+  // Also when its block is another one.
+  // The catalog names another owner by now: the settled follower is still read, and proved.
   c.stateAt = { ...found, follower: addr(0x77) };
-  assert.equal((await ask('eth_call', { to, data: '0x01' }, 'latest')).error.data.name, 'Unavailable');
+  assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, 'latest'), { result: '0x08' });
+  assert.ok(log.some(([what, owner]) => what === 'storageAt' && owner === addr(0x77)));
+  fails[addr(0x77)] = 'Missing';
+  assert.equal((await ask('eth_getBalance', to, 'latest')).error.data.name, 'Missing', 'never the base\'s');
   c.stateAt = { ...found, blockHash: hash(1) };
   assert.equal((await ask('eth_getBalance', to, 'latest')).error.data.name, 'VerifyError');
 
@@ -2669,7 +2676,61 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   assert.deepEqual((await make().newestState(probes)).atBase, { name: 'Missing', message: 'storageAt: not there' });
   delete fails[own];
   delete fails[other];
-  assert.equal((await make().newestState([addr(9)])).atBase.message, 'no contract to read at block 97');
+  assert.equal((await make().newestState([addr(9)])).atBase.message, 'no contract with storage to read at block 97');
   ready = { [own]: 90 };
   assert.equal((await make().newestState(probes)).atBase.name, 'NoVersion', 'not newer than the base');
+  // A probe without storage says nothing of a follower that publishes accounts only.
+  ready = { [own]: 99 };
+  bare.add(addr(8));
+  assert.equal((await make().newestState([addr(8)])).atBase.message, 'no contract with storage to read at block 97');
+  assert.equal((await make().newestState([addr(8), to])).block, 97);
+
+  // Settled anew: reads answer where they did until it is found, and when it fails.
+  c = make();
+  assert.equal((await c.settleState(probes)).atBase, null);
+  const settled = c.stateAt;
+  const { base } = r.State1.prototype;
+  r.State1.prototype.base = async () => { throw fail('NodeError', 'base'); };
+  await assert.rejects(c.settleState(probes), { name: 'NodeError' });
+  assert.equal(c.stateAt, settled);
+  let during;
+  r.State1.prototype.base = async function () {
+    during = await c.baseBlock();
+    return base.call(this);
+  };
+  assert.deepEqual([(await c.settleState()).block, during.block, c.stateAt], [90, 97, null], 'asked for the base');
+  r.State1.prototype.base = base;
+
+  // Code of a base newer than the version: the contract may be younger than the version.
+  c.stateAt = found;
+  baseCode = new Uint8Array([1]);
+  r.State1.prototype.base = async () => ({ block: 98, blockHash: hash(98), cut: 'test' });
+  assert.deepEqual((await c.accountAtBase(to, { code: true })).code, new Uint8Array([2]));
+  r.State1.prototype.base = base;
+
+  // `unchanged` is since the block state reads answer at.
+  assert.deepEqual([(await c.newestAccount(to)).since, (await make().newestAccount(to)).since], [97, 90]);
+});
+
+test('newestState asks at the index, which says nothing of the head', async () => {
+  const r = readers();
+  const own = addr(0x51);
+  r.State1 = class {
+    close() {}
+    covers() { return true; }
+    async origin() { return { block: 90, blockHash: hash(90) }; }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    async ready(slot) { return slot >= 95 ? { slot, block: 99 } : null; }
+    async account(a, h) { return { block: h.number, blockHash: h.hash, account: null }; }
+    async accountAt(a, h) { return { block: h.number, blockHash: h.hash, account: null }; }
+  };
+  r.loadEvm = async () => ({});
+  r.head = async () => ({ signatureSlot: 100, attestedSlot: 99, blockNumber: 100, blockHash: hash(100), participants: 470 });
+  const cfg = { ...config, owners: { ...config.owners, head: addr(0xee), state1: own }, state1Sources: [{ owner: own, nibble: null }] };
+  const t = trust();
+  t.synced.client = {};
+  const c = new Chain({ e2s: { ...e2s, chain: () => ({ genesisTime: 1000, secondsPerSlot: 1 }) }, src: {}, config: cfg, trust: t, readers: r, now: () => 1100 });
+  c.newestLogBlock = async () => ({ block: 80, blockHash: hash(80), timestamp: 1080 });
+  assert.equal((await c.newestState([addr(7)])).atBase.name, 'NoVersion');
+  assert.equal((await c.balance(addr(7))).block, 99, 'the head\'s version is found all the same');
 });
