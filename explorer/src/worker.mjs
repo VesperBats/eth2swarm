@@ -182,6 +182,16 @@ async function loadReaders() {
       console.warn('addr1.mjs did not load:', e);
     }
   }
+  // addr1's tip index (docs/address-index.md): optional as well. Without it an address page
+  // ends at the finalized index.
+  let Addr1Tip = null;
+  if (await there(new URL('../wasm/addr1-tip.mjs', import.meta.url))) {
+    try {
+      Addr1Tip = (await import('../wasm/addr1-tip.mjs')).Addr1Tip;
+    } catch (e) {
+      console.warn('addr1-tip.mjs did not load:', e);
+    }
+  }
   let State1 = null;
   if (await there(new URL('../wasm/state1.mjs', import.meta.url))) {
     try {
@@ -196,7 +206,7 @@ async function loadReaders() {
   // A reader missing while the site says this worker's own file is not there either: the
   // release is gone (a page kept from an earlier one), which says nothing about its readers.
   if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();
-  return { Blocks1, Tx1, Addr1, State1, loadEvm, checkSummaries, head };
+  return { Blocks1, Tx1, Addr1, Addr1Tip, State1, loadEvm, checkSummaries, head };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
@@ -384,6 +394,11 @@ const ops = {
   /** The address page: addr1's claims at once (chain.mjs, `Chain.addressEntries`). */
   addressEntries({ address, before, limit }) {
     return onChain((c) => c.addressEntries(address, { before, limit }));
+  },
+
+  /** The address page: the appearances past the finalized index (`Chain.addressHead`). */
+  addressHead({ address, above }) {
+    return onChain((c) => c.addressHead(address, above));
   },
 
   /** The address page's balance from state1 (`Chain.balance`). */

@@ -163,11 +163,12 @@ export const INDEX_LATE = 256;
  * How far the newest page of `a` (`Chain.addressEntries`) reaches: `{text, late}`, or null
  * when no index was read. The balances on that page can be of a block newer than the list's
  * last one, so they can already count a transaction that the list does not show yet
- * (`balances`: the page shows them).
+ * (`balances`: the page shows them). `head`: the page lists newer blocks on their own
+ * (`headReach`), so nothing is said to be missing.
  */
-export function indexReach(a, balances) {
+export function indexReach(a, balances, head = false) {
   if (a.indexLast === null) return null;
-  const reach = `This list reaches block ${count(a.indexLast)}`;
+  const reach = `${head ? 'The list below' : 'This list'} reaches block ${count(a.indexLast)}`;
   // Short of its end, it is read as an open index is: still growing, or late.
   if (a.indexEnd !== null && a.indexLast >= a.indexEnd) return { text: `${reach}, where this address index ends.`, late: false };
   const to = Math.min(a.finalNumber, a.indexEnd ?? Infinity);
@@ -176,7 +177,18 @@ export function indexReach(a, balances) {
     return { text: `${reach}, ${count(behind)} blocks short of block ${count(to)}, which is final. That is more than usual: the index is late, and newer transactions are missing here.`, late: true };
   }
   if (a.lcStale) return { text: `${reach}. The light client could not verify a newer finalized block, so newer transactions can be missing here.`, late: true };
+  if (head) return { text: `${reach}, which is final.`, late: false };
   return { text: `${reach}. A newer transaction appears once its block is final and indexed, usually 15 to 40 minutes after it was sent: reload the page then.${balances ? ' The balances above can already include it.' : ''}`, late: false };
+}
+
+/**
+ * What the page says of the blocks past the finalized index: `got` is `Chain.addressHead`'s
+ * answer, `shown` the number of its entries the page lists, `all` whether it lists every role.
+ */
+export function headReach(got, shown, all) {
+  if (!got) return 'No newer block: the head could not be read.';
+  const text = `${shown ? `${count(shown)} newer, up to` : 'Nothing newer up to'} block ${count(got.from.block)}, the newest one the sync committee signed. Blocks not final yet can still be replaced.`;
+  return all ? `${text} Their logs' senders and the words in their data are not listed until they are final.` : text;
 }
 
 /** Why an address page of `a` has no row; `before`: it is a page of older appearances. */
