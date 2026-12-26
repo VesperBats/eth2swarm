@@ -52,6 +52,10 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - Tip index for the address index (its publisher, `ethswarm head --addr-tip`, and the
   browser's reader are built): the blocks not final yet, in pieces named by block hash so that a reorg
   replaces nothing, without `TRACE`, `EMITTER` and `WORD` — see *Tip index* in [docs/address-index.md](docs/address-index.md).
+- Control index (`control1`; built, not published anywhere yet): from an address to the
+  contracts it can act on, so far the Safes it is an owner of, each entry provable with
+  state1 — see [docs/control-index.md](docs/control-index.md); `ethswarm control` with
+  `seed`, `follow`, `lookup`, `verify` and `stats`.
 - Catalog feed (specification, nothing built): the Swarm feed through which other apps find the
   datasets, their owners and ranges — see [docs/catalog-feed.md](docs/catalog-feed.md).
 - `ethswarm serve` — local web UI to inspect SOCs, blocks, epochs, references and the address
