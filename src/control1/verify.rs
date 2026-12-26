@@ -8,7 +8,7 @@ use std::path::Path;
 use alloy::primitives::{Address, B256, keccak256};
 use anyhow::{Context, Result, ensure};
 
-use super::chain::{Chain, not_run};
+use super::chain::{Chain, Said};
 use super::detect::Detector;
 use super::layout::{
     BASE, BucketBody, ControllerRecord, Entries, Entry, HeadRecord, PartRecord, bucket_id,
@@ -24,6 +24,7 @@ use crate::swarm::bee::Bee;
 use crate::swarm::file::file_reference;
 use crate::swarm::soc::{self, soc_address};
 use ethswarm_verify::addr::cover::fingerprint;
+use ethswarm_verify::control1::{KNOWN, KindRule};
 
 /// Where the records are.
 pub enum Store {
@@ -351,15 +352,20 @@ pub async fn check_chain<C: Chain>(chain: &C, report: &Report) -> Result<()> {
     Ok(())
 }
 
-/// Sampled owners in a row the node did not run to an end before the sample is given up.
-const NOT_RUN_MAX: u64 = 10;
+/// Whether this build knows `kind` by the rule `covered` states for it. By another rule its
+/// entries would be judged wrongly.
+pub fn knows(covered: &[KindRule], kind: u8) -> bool {
+    let rule = covered.iter().find(|k| k.kind == kind);
+    rule.is_some_and(|k| KNOWN.contains(k))
+}
 
 /// Reads the sampled entries' contracts at the block their part ends with: a controller with
 /// the entry's fingerprint must control each. The node needs those blocks' state. An owner is
 /// an event's word, which the contract may not stand by: how many `owner()` contradicts is
-/// returned, and no error; with it, how many calls of it the node did not run to an end.
+/// returned, and no error; with it, how many entries are left
+/// unchecked: the node did not run `owner()` to its end, or this build does not know the rule.
 pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, u64)> {
-    let (mut contradicted, mut unknown, mut in_a_row) = (0, 0, 0);
+    let (mut contradicted, mut unchecked) = (0, 0);
     for (p, fp, e) in &report.sample {
         let rec = report
             .parts
@@ -367,21 +373,20 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
             .find(|r| r.part == *p)
             .context("a sampled part")?;
         let at = rec.last_block_hash;
+        if !knows(&rec.kinds, e.kind) {
+            unchecked += 1;
+            continue;
+        }
         if e.kind == OWNER {
-            let owner = match chain.owner(at, e.contract).await {
-                Ok(owner) => {
-                    in_a_row = 0;
-                    owner
-                }
-                // One contract's code may keep a node busy; more of them is the node.
-                Err(e) if not_run(&e) && in_a_row < NOT_RUN_MAX => {
-                    tracing::warn!("{e:#}");
-                    (unknown, in_a_row) = (unknown + 1, in_a_row + 1);
+            let same = match chain.owner(at, e.contract).await? {
+                Said::Owner(a) => fingerprint(&keccak256(a)) == *fp,
+                Said::Nothing => false,
+                Said::NotRun(why) => {
+                    tracing::warn!("owner() of {}: {why}", e.contract);
+                    unchecked += 1;
                     continue;
                 }
-                Err(e) => return Err(e.context("the sample was given up")),
             };
-            let same = owner.is_some_and(|a| fingerprint(&keccak256(a)) == *fp);
             contradicted += u64::from(!same);
             continue;
         }
@@ -405,5 +410,5 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
             rec.last_block()
         );
     }
-    Ok((contradicted, unknown))
+    Ok((contradicted, unchecked))
 }

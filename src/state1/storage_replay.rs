@@ -392,17 +392,17 @@ pub fn system_slots(number: u64, timestamp: u64) -> Vec<(Address, B256)> {
 
 pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -> Result<Value> {
     let v = call_unless(p, method, params, |_, _| false).await?;
-    v.context("an answer")
+    v.map_err(|(code, message)| anyhow::anyhow!("{method}: {message} ({code})"))
 }
 
-/// [`call`], but `None` for an error of the node (its code and message) that `answers` takes
-/// for the answer.
+/// [`call`], but an error of the node that `answers` takes for the answer is one: its code and
+/// message inside.
 pub(crate) async fn call_unless(
     p: &DynProvider,
     method: &'static str,
     params: Value,
     answers: fn(i64, &str) -> bool,
-) -> Result<Option<Value>> {
+) -> Result<std::result::Result<Value, (i64, String)>> {
     let mut wait = Duration::from_secs(1);
     for attempt in 1..=5 {
         match tokio::time::timeout(
@@ -412,12 +412,12 @@ pub(crate) async fn call_unless(
         )
         .await
         {
-            Ok(Ok(v)) => return Ok(Some(v)),
-            Ok(Err(e))
-                if e.as_error_resp()
-                    .is_some_and(|e| answers(e.code, &e.message)) =>
+            Ok(Ok(v)) => return Ok(Ok(v)),
+            Ok(Err(ref e))
+                if let Some(r) = e.as_error_resp()
+                    && answers(r.code, &r.message) =>
             {
-                return Ok(None);
+                return Ok(Err((r.code, r.message.to_string())));
             }
             // The cause chain: a timeout is the source of the transport error.
             Ok(Err(e)) if attempt < 5 => {

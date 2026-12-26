@@ -10,10 +10,10 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::build::Output;
-use super::chain::{Chain, Rpc, not_run};
+use super::chain::{Chain, Rpc, Said};
 use super::layout::{BASE, HeadRecord, origin_id};
 use super::state::{Seed, State};
-use super::verify::{IndexReader, Store, check_chain, check_sample};
+use super::verify::{IndexReader, Store, check_chain, check_sample, knows};
 use super::{follow, safe, seed};
 use crate::addr::export::{self, DirLock, ExportLog, ExportMeta};
 use crate::addr::import::refuse_published;
@@ -362,14 +362,10 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             let head = head(&r, &chain, source.units).await?;
             let found = r.lookup(address, &head).await?;
             // An entry of a kind or rule this build does not know is not judged by another.
-            let known = |k: u8| {
-                let covered = head.kinds.iter().find(|x| x.kind == k);
-                covered.is_some_and(|k| ethswarm_verify::control1::KNOWN.contains(k))
-            };
             let (entries, unknown): (Vec<&super::layout::Entry>, Vec<_>) = found
                 .entries
                 .iter()
-                .partition(|e: &&super::layout::Entry| known(e.kind));
+                .partition(|e: &&super::layout::Entry| knows(&head.kinds, e.kind));
             for e in &entries {
                 let name = ethswarm_verify::control1::kind_name(e.kind).unwrap_or("unknown kind");
                 let checked = if check {
@@ -399,10 +395,15 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 head.kinds
                     .iter()
                     .map(|k| format!(
-                        "{} (rule {})",
+                        "{} (rule {}{})",
                         ethswarm_verify::control1::kind_name(k.kind)
                             .map_or(format!("kind {}", k.kind), String::from),
-                        k.rule
+                        k.rule,
+                        if knows(&head.kinds, k.kind) {
+                            ""
+                        } else {
+                            ", not known to this build"
+                        }
                     ))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -447,7 +448,10 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 report.sample.len() as u64 - unknown
             );
             if unknown > 0 {
-                println!("{unknown} more were not checked: the node did not run owner() to an end");
+                println!(
+                    "{unknown} more were not checked: the node did not run owner() to its end, or this \
+                     build does not know the rule"
+                );
             }
             if contradicted > 0 {
                 println!(
@@ -505,9 +509,10 @@ async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) ->
             return Ok(named("admin", super::admin::admin(&v)));
         }
         super::OWNER => {
-            return match chain.owner(newest.hash, e.contract).await {
-                Err(e) if not_run(&e) => Ok("  not checked: the node did not run owner()".into()),
-                r => Ok(named("owner", r?)),
+            return match chain.owner(newest.hash, e.contract).await? {
+                Said::NotRun(why) => Ok(format!("  not checked: owner() did not end: {why}")),
+                Said::Owner(a) => Ok(named("owner", Some(a))),
+                Said::Nothing => Ok(named("owner", None)),
             };
         }
         _ => return Ok("  not checked: a kind this build does not know".into()),

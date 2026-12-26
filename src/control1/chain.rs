@@ -30,18 +30,23 @@ pub type Changes = BTreeMap<Address, Touched>;
 /// gave the ownership up.
 pub type Transfers = BTreeMap<Address, Option<Address>>;
 
+/// What a contract's `owner()` came to on a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Owner(Address),
+    /// It ended without an address.
+    Nothing,
+    /// The node did not run it to its end, and why. It says nothing about the contract.
+    NotRun(String),
+}
+
 pub trait Chain: Sync {
     fn finalized(&self) -> impl Future<Output = Result<u64>> + Send;
     fn block(&self, number: u64) -> impl Future<Output = Result<Block>> + Send;
     fn changes(&self, block: &Block) -> impl Future<Output = Result<Changes>> + Send;
     fn transfers(&self, block: &Block) -> impl Future<Output = Result<Transfers>> + Send;
-    /// What `owner()` of `contract` answers at the end of block `at`: `None` if it has no
-    /// answer that is an address.
-    fn owner(
-        &self,
-        at: B256,
-        contract: Address,
-    ) -> impl Future<Output = Result<Option<Address>>> + Send;
+    /// What `owner()` of `contract` answers at the end of block `at`.
+    fn owner(&self, at: B256, contract: Address) -> impl Future<Output = Result<Said>> + Send;
     /// Slot `slot` of `contract` at the end of block `at` (its hash).
     fn slot(
         &self,
@@ -109,14 +114,18 @@ impl Chain for Rpc {
         Ok(out)
     }
 
-    async fn owner(&self, at: B256, contract: Address) -> Result<Option<Address>> {
+    async fn owner(&self, at: B256, contract: Address) -> Result<Said> {
         let data = alloy::hex::encode_prefixed(ownable::OWNER_CALL);
         let params = json!([{"to": contract, "data": data}, {"blockHash": at}]);
-        let Some(v) = call_unless(&self.0, "eth_call", params, call_failed).await? else {
-            return Ok(None);
+        let ends = |code, m: &str| call_failed(code, m) || not_run(m);
+        let v = match call_unless(&self.0, "eth_call", params, ends).await? {
+            Ok(v) => v,
+            Err((code, m)) if call_failed(code, &m) => return Ok(Said::Nothing),
+            Err((_, m)) => return Ok(Said::NotRun(m)),
         };
         let v = v.as_str().context("a call's output")?;
-        Ok(ownable::answer(&alloy::hex::decode(v)?))
+        let owner = ownable::answer(&alloy::hex::decode(v)?);
+        Ok(owner.map_or(Said::Nothing, Said::Owner))
     }
 
     async fn slot(&self, at: B256, contract: Address, slot: B256) -> Result<B256> {
@@ -139,6 +148,7 @@ fn call_failed(code: i64, message: &str) -> bool {
         || [
             "execution reverted",
             "invalid opcode: invalid",
+            "opcode 0xfe not defined",
             "stack underflow",
             "stack limit reached",
             "invalid jump destination",
@@ -149,11 +159,10 @@ fn call_failed(code: i64, message: &str) -> bool {
         .any(|w| m.contains(w))
 }
 
-/// Whether a call failed because the node did not run the code to its end: its time or gas
-/// limit, or an opcode it does not know. Its word on that call, as a node that is down or
-/// hangs gives none; it says nothing about the contract, as in the browser's proof.
-pub fn not_run(e: &anyhow::Error) -> bool {
-    let e = format!("{e:#}").to_lowercase();
+/// Whether an error of a node says that it did not run the code to its end: its time or gas
+/// limit, or an opcode it does not know ([`call_failed`] comes first).
+fn not_run(message: &str) -> bool {
+    let m = message.to_lowercase();
     [
         "execution aborted (timeout",
         "out of gas",
@@ -161,7 +170,7 @@ pub fn not_run(e: &anyhow::Error) -> bool {
         "invalid opcode",
     ]
     .iter()
-    .any(|w| e.contains(w))
+    .any(|w| m.contains(w))
 }
 
 /// Who an `OwnershipTransferred` log says owns the contract that emitted it, `None` inside
@@ -299,8 +308,11 @@ mod tests {
         ]));
         let t = rpc.transfers(&block).await.unwrap();
         assert_eq!(t, [(a(1), Some(a(5))), (a(3), None)].into());
-        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Some(a(5)));
-        assert_eq!(rpc.owner(B256::ZERO, a(3)).await.unwrap(), None);
+        assert_eq!(
+            rpc.owner(B256::ZERO, a(1)).await.unwrap(),
+            Said::Owner(a(5))
+        );
+        assert_eq!(rpc.owner(B256::ZERO, a(3)).await.unwrap(), Said::Nothing);
         assert!(
             rpc.owner(B256::ZERO, a(3)).await.is_err(),
             "no answer at all"
@@ -311,27 +323,25 @@ mod tests {
             "out of gas",
             "invalid opcode: opcode 0xc not defined",
         ] {
-            assert!(
-                !call_failed(-32000, m) && not_run(&anyhow::anyhow!(m)),
-                "{m}"
-            );
+            assert!(!call_failed(-32000, m) && not_run(m), "{m}");
         }
         // A node that failed once is asked again; what the code did is not.
         let asserter = alloy::transports::mock::Asserter::new();
         asserter.push_failure_msg("bad gateway");
         asserter.push_success(&json!(w(5)));
         asserter.push_failure_msg("invalid opcode: INVALID");
-        for _ in 0..5 {
-            asserter.push_failure_msg("execution aborted (timeout = 5s)");
-        }
+        asserter.push_failure_msg("execution aborted (timeout = 5s)");
         let rpc = Rpc(alloy::providers::Provider::erased(
             alloy::providers::ProviderBuilder::new().connect_mocked_client(asserter),
         ));
-        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Some(a(5)));
-        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), None);
-        assert!(not_run(&rpc.owner(B256::ZERO, a(1)).await.unwrap_err()));
-        let e = rpc.owner(B256::ZERO, a(1)).await.unwrap_err();
-        assert!(!not_run(&e), "another failure: {e:#}");
+        assert_eq!(
+            rpc.owner(B256::ZERO, a(1)).await.unwrap(),
+            Said::Owner(a(5))
+        );
+        assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Said::Nothing);
+        let said = rpc.owner(B256::ZERO, a(1)).await.unwrap();
+        assert!(matches!(said, Said::NotRun(_)), "{said:?}");
+        assert!(rpc.owner(B256::ZERO, a(1)).await.is_err(), "no answer");
         assert!(!call_failed(
             -32000,
             "historical state 0x… is not available"

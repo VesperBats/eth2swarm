@@ -245,11 +245,12 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
 /// Phase 3, when asked for: every account of the node, for the contracts no log names.
 async fn resolve_walk(rpc: &DynProvider, state: &mut State, o: &Options) -> Result<()> {
     let (mut last_info, mut found) = (Instant::now(), 0);
+    let mut open = state.some_open()?;
     while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
         let Some(from) = walk.unwrap_or(Some(Address::ZERO)) else {
             break;
         };
-        if !state.some_open()? || Instant::now() >= o.until {
+        if !open || Instant::now() >= o.until {
             break;
         }
         let r = call(
@@ -278,7 +279,7 @@ async fn resolve_walk(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
             next.is_none_or(|n| n > from),
             "debug_accountRange from {from} goes on at {next:?}"
         );
-        found += state.resolve(
+        let new = state.resolve(
             &page,
             &Transfers::new(),
             Seed::Resolve {
@@ -286,6 +287,10 @@ async fn resolve_walk(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
                 walk: Some(next),
             },
         )?;
+        if new > 0 {
+            found += new;
+            open = state.some_open()?;
+        }
         if last_info.elapsed().as_secs() >= 60 {
             last_info = Instant::now();
             info!("control1 seed: accounts walked to {from}, {found} addresses found");

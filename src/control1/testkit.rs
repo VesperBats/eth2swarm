@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 
 use super::OWNER;
 use super::admin::ADMIN_SLOT;
-use super::chain::{Block, Chain, Changes, Transfers};
+use super::chain::{Block, Chain, Changes, Said, Transfers};
 use super::detect::{Detector, Touched};
 use super::follow::{Options, run};
 use super::layout::Entry;
@@ -251,10 +251,11 @@ impl Chain for TestChain {
     }
 
     /// As its events say.
-    async fn owner(&self, at: B256, contract: Address) -> Result<Option<Address>> {
+    async fn owner(&self, at: B256, contract: Address) -> Result<Said> {
         let n = self.blocks.iter().position(|b| b.0.hash == at);
         let owners = self.owners(n.context("no block of that hash")? as u64);
-        Ok(owners.get(&contract).copied().flatten())
+        let owner = owners.get(&contract).copied().flatten();
+        Ok(owner.map_or(Said::Nothing, Said::Owner))
     }
 
     async fn slot(&self, at: B256, contract: Address, slot: B256) -> Result<B256> {
