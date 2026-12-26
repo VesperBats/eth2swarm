@@ -263,6 +263,22 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
     );
     let chain_id = state.meta().chain_id;
     set_target(state, sink)?;
+    if state.meta().plan.is_none()
+        && let Some(units) = state.meta().units()
+        && o.to_unit == Some(units)
+    {
+        // Already there, by catching up or as seeded: the first base is of this block.
+        let end = chain.block(state.meta().block).await?;
+        ensure!(
+            end.hash == state.meta().hash,
+            "block {} is {}, the state's is {}: not the state's chain",
+            end.number,
+            end.hash,
+            state.meta().hash
+        );
+        let first = plan(state, &end, true, o)?;
+        state.save(|m| m.plan = first)?;
+    }
     // Before anything else: the block may have moved on without its head put.
     publish(state, sink, chain_id).await?;
     loop {
@@ -270,6 +286,12 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
         if let Some(to) = o.to_unit
             && next > to as u64
         {
+            ensure!(
+                state.meta().published.is_some(),
+                "the state is at block {}, past {to} units, and nothing is published yet: give a \
+                 later --to-unit",
+                state.meta().block
+            );
             return Ok(());
         }
         let finalized = chain.finalized().await?;
@@ -297,7 +319,8 @@ pub async fn run<C: Chain>(chain: &C, state: &mut State, sink: &Sink, o: &Option
 /// export, would be two indexes with holes.
 fn set_target(state: &mut State, sink: &Sink) -> Result<()> {
     match &state.meta().target {
-        Some(t) => ensure!(
+        // Until something may have been put, a trial with another key or target binds nothing.
+        Some(t) if t.begun => ensure!(
             (t.owner, t.export) == (sink.owner(), sink.is_export()),
             "this state's index is published by {} {}; the run names {} {}",
             t.owner,
@@ -313,7 +336,7 @@ fn set_target(state: &mut State, sink: &Sink) -> Result<()> {
                 "and a node"
             },
         ),
-        None => {
+        _ => {
             let target = super::state::Target {
                 owner: sink.owner(),
                 export: sink.is_export(),

@@ -35,6 +35,10 @@ pub struct Options {
     pub addresses: Vec<Address>,
     /// Walk all accounts for what the logs leave open.
     pub walk: bool,
+    /// Read the logs, and walk, from the start again.
+    pub again: bool,
+    /// When to stop, between two saves.
+    pub until: Instant,
 }
 
 /// Slot 0's key in the database.
@@ -47,7 +51,7 @@ fn full(v: &[u8]) -> B256 {
 }
 
 /// Phase 1: every contract of a covered kind in the database, by account key.
-pub async fn scan(db: &Store, state: &mut State) -> Result<()> {
+pub async fn scan(db: &Store, state: &mut State, until: Instant) -> Result<()> {
     let Seed::Scan(mut from) = state.meta().seed else {
         return Ok(());
     };
@@ -101,6 +105,7 @@ pub async fn scan(db: &Store, state: &mut State) -> Result<()> {
             begun.elapsed().as_secs_f64()
         );
         match seed {
+            Seed::Scan(_) if Instant::now() >= until => return Ok(()),
             Seed::Scan(k) => from = k,
             _ => return Ok(()),
         }
@@ -144,7 +149,7 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
     let mut last_info = Instant::now();
     while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
         let (from, end) = (logs_from.max(o.logs_from), state.meta().block);
-        if from > end || state.unresolved()?.0 == 0 {
+        if from > end || !state.some_open()? || Instant::now() >= o.until {
             break;
         }
         let to = (from + step - 1).min(end);
@@ -193,12 +198,13 @@ async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Resu
 }
 
 /// Phase 3, when asked for: every account of the node, for the contracts no log names.
-async fn resolve_walk(rpc: &DynProvider, state: &mut State) -> Result<()> {
+async fn resolve_walk(rpc: &DynProvider, state: &mut State, o: &Options) -> Result<()> {
+    let (mut last_info, mut found) = (Instant::now(), 0);
     while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
         let Some(from) = walk.unwrap_or(Some(Address::ZERO)) else {
             break;
         };
-        if state.unresolved()?.0 == 0 {
+        if !state.some_open()? || Instant::now() >= o.until {
             break;
         }
         let r = call(
@@ -227,18 +233,23 @@ async fn resolve_walk(rpc: &DynProvider, state: &mut State) -> Result<()> {
             next.is_none_or(|n| n > from),
             "debug_accountRange from {from} goes on at {next:?}"
         );
-        state.resolve(
+        found += state.resolve(
             &page,
             Seed::Resolve {
                 logs_from,
                 walk: Some(next),
             },
         )?;
+        if last_info.elapsed().as_secs() >= 60 {
+            last_info = Instant::now();
+            info!("control1 seed: accounts walked to {from}, {found} addresses found");
+        }
     }
     Ok(())
 }
 
-/// Seeds the state in `dir` from the storage database in `db`, or goes on with it.
+/// Seeds the state in `dir` from the storage database in `db`, or goes on with it: `None` when
+/// the time was up first.
 pub async fn run(
     db: &Path,
     cache: usize,
@@ -246,7 +257,7 @@ pub async fn run(
     chain_id: u64,
     rpc: DynProvider,
     o: &Options,
-) -> Result<State> {
+) -> Result<Option<State>> {
     let begun = State::open(dir)?;
     let mut state = match begun {
         Some(s) if !matches!(s.meta().seed, Seed::Scan(_)) => s,
@@ -268,7 +279,7 @@ pub async fn run(
                 }
                 None => State::create(dir, chain_id, block, hash)?,
             };
-            scan(&store, &mut state).await?;
+            scan(&store, &mut state, o.until).await?;
             state
         }
     };
@@ -288,24 +299,38 @@ pub async fn run(
             b.hash,
             state.meta().hash
         );
+        if o.again {
+            state.save(|m| {
+                m.seed = Seed::Resolve {
+                    logs_from: 0,
+                    walk: None,
+                }
+            })?;
+        }
         let seed = state.meta().seed.clone();
         state.resolve(&o.addresses, seed)?;
         resolve_logs(&rpc, &mut state, o).await?;
         if o.walk {
-            resolve_walk(&rpc, &mut state).await?;
+            resolve_walk(&rpc, &mut state, o).await?;
+        }
+        if state.some_open()? && Instant::now() >= o.until {
+            return Ok(None);
         }
         let (unresolved, left_out) = state.unresolved()?;
         ensure!(
             left_out <= o.accept,
             "{unresolved} contracts have no address yet, {left_out} of them with controllers, \
              which a base would leave out (their account keys: {:?}, …). Give their addresses \
-             with --addresses, look at every account with --walk-accounts, or accept the gap \
+             with --addresses, read the logs from another block or node with --again, look at every account with --walk-accounts, or accept the gap \
              with --accept-unresolved {left_out}; the base states it",
             state.some_unresolved(5)?
         );
         state.save(|m| m.seed = Seed::Done { accepted: left_out })?;
     }
-    Ok(state)
+    if matches!(state.meta().seed, Seed::Scan(_)) {
+        return Ok(None);
+    }
+    Ok(Some(state))
 }
 
 #[cfg(test)]

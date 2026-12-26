@@ -561,6 +561,11 @@ impl State {
         Ok((t.len()?, whole))
     }
 
+    /// Whether a contract found is still without an address.
+    pub fn some_open(&self) -> Result<bool> {
+        Ok(!self.db.begin_read()?.open_table(FOUND)?.is_empty()?)
+    }
+
     /// The first `n` account keys without an address, for a message.
     pub fn some_unresolved(&self, n: usize) -> Result<Vec<B256>> {
         let r = self.db.begin_read()?;
@@ -572,7 +577,7 @@ impl State {
     }
 
     /// Checks the tables against each other: each contract's controllers are its pairs, and
-    /// the pairs' starts agree. For tests and `control stats --check`.
+    /// the pairs' starts agree. For tests and `control stats`.
     pub fn check(&self) -> Result<()> {
         let r = self.db.begin_read()?;
         let (contracts, pairs, starts) = (

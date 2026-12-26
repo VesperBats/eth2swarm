@@ -7,7 +7,9 @@
 //!
 //! [`OwnerWalk`] is the one place that decides which owner lists count: the base builder walks
 //! a database with it, the follower a node. A reader checks one owner without a walk
-//! ([`check`]): `owners[a]` is not zero exactly for the addresses on the list.
+//! ([`check`]) as the Safe's own `isOwner` does: `owners[a]` is not zero. In a Safe that is so
+//! exactly for the addresses on the list; a contract that only looks like one can have a link
+//! outside of its list, or no list, and still pass.
 
 use alloy_primitives::{Address, B256, U256, address, keccak256};
 
@@ -254,7 +256,8 @@ pub fn check(owner: &Address, values: &[B256; 4]) -> Check {
     let Some(singleton) = singleton(slot0) else {
         return Check::NotListed;
     };
-    if !can_own(owner) || next.is_zero() {
+    // Every Safe that is set up has an owner and a threshold.
+    if !can_own(owner) || next.is_zero() || owners.is_zero() || threshold.is_zero() {
         return Check::NotOwner { singleton };
     }
     Check::Owner {
@@ -344,6 +347,13 @@ mod tests {
             "the sentinel's slot is set in every Safe"
         );
         assert_eq!(check(&a(9), &slots(w(a(8)), w(SENTINEL))), Check::NotListed);
+        for (n, t) in [(0, 2), (3, 0)] {
+            assert_eq!(
+                check(&a(9), &[w(v141.address), w(SENTINEL), word(n), word(t)]),
+                Check::NotOwner { singleton: v141 },
+                "nobody has set it up"
+            );
+        }
         let mut dirty = w(v141.address);
         dirty[0] = 1;
         assert_eq!(singleton(&dirty), None);

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alloy::primitives::{Address, B256};
 use alloy::providers::DynProvider;
@@ -78,6 +79,13 @@ pub enum Command {
         /// states how many they are.
         #[arg(long, default_value_t = 0)]
         accept_unresolved: u64,
+        /// Read the logs (and with --walk-accounts the accounts) from the start again: after a
+        /// run with too high a --logs-from, or against a node without the old logs.
+        #[arg(long)]
+        again: bool,
+        /// Stop after this many hours (at most 8); the next run goes on.
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
         /// The storage database's cache, in MiB.
         #[arg(long, default_value_t = 1024)]
         cache_mib: usize,
@@ -108,6 +116,10 @@ pub enum Command {
         /// Export the records to this directory instead of a Bee node, for `addr-upload`.
         #[arg(long, conflicts_with_all = ["batch", "lower_batches"])]
         out: Option<PathBuf>,
+        /// Stop cleanly once a batch's fullest bucket is this full (a share, 0 to 1), as
+        /// `follow --max-fill`: an immutable batch refuses the chunk that overflows a bucket.
+        #[arg(long, default_value_t = 0.9, value_parser = crate::share)]
+        max_fill: f64,
         /// Units of 64 blocks between two bases (3375: 30 days of mainnet).
         #[arg(long, default_value_t = follow::REBASE_UNITS, value_parser = clap::value_parser!(u32).range(1..))]
         rebase_units: u32,
@@ -163,7 +175,7 @@ async fn open_sink(
     key: PrivateKeySigner,
     (batch, lower, grace_days, slot_secs): (Option<B256>, Vec<B256>, u64, u64),
     out: Option<&Path>,
-    concurrency: usize,
+    (concurrency, max_fill): (usize, f64),
 ) -> Result<Sink> {
     let chain = state.meta().chain_id;
     let target = state.meta().target.as_ref();
@@ -180,7 +192,13 @@ async fn open_sink(
     }
     let batch = batch.context("--batch or --out")?;
     let stamps = Stamps::open(bee.clone(), batch, lower, grace_days, slot_secs).await?;
-    Ok(Sink::bee(bee.clone(), Arc::new(stamps), key, concurrency))
+    Ok(Sink::bee_with_fill_limit(
+        bee.clone(),
+        Arc::new(stamps),
+        key,
+        concurrency,
+        max_fill,
+    ))
 }
 
 fn reader(bee: &Bee, s: &Source) -> Result<IndexReader> {
@@ -227,8 +245,11 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             addresses,
             walk_accounts,
             accept_unresolved,
+            again,
+            hours,
             cache_mib,
         } => {
+            ensure!(hours > 0.0 && hours <= 8.0, "--hours {hours}: at most 8");
             std::fs::create_dir_all(&state)?;
             let _lock = DirLock::acquire(&state, LOCK, "control command")?;
             let addresses = match addresses {
@@ -247,8 +268,15 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 logs_range,
                 addresses,
                 walk: walk_accounts,
+                again,
+                until: Instant::now() + Duration::try_from_secs_f64(hours * 3600.0)?,
             };
-            let s = seed::run(&storage_copy, cache_mib << 20, &state, chain_id, rpc, &o).await?;
+            served(&rpc, chain_id).await?;
+            let cache = cache_mib << 20;
+            let Some(s) = seed::run(&storage_copy, cache, &state, chain_id, rpc, &o).await? else {
+                println!("Stopped after {hours} h, not done yet; run it again to go on");
+                return Ok(());
+            };
             println!("Seeded at block {} ({})", s.meta().block, s.meta().hash);
             print_counts(&s)
         }
@@ -260,6 +288,7 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             grace_days,
             slot_secs,
             out,
+            max_fill,
             rebase_units,
             to_unit,
             rpc_concurrency,
@@ -271,14 +300,17 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 matches!(s.meta().seed, Seed::Done { .. }),
                 "the state is not seeded yet: run control seed until it is done"
             );
-            let served = chain_id(&rpc).await?;
-            ensure!(
-                served == s.meta().chain_id,
-                "the endpoint serves chain {served}, the state is of chain {}",
-                s.meta().chain_id
-            );
+            served(&rpc, s.meta().chain_id).await?;
             let stamping = (batch, lower_batches, grace_days, slot_secs);
-            let sink = open_sink(bee, &s, key, stamping, out.as_deref(), concurrency).await?;
+            let sink = open_sink(
+                bee,
+                &s,
+                key,
+                stamping,
+                out.as_deref(),
+                (concurrency, max_fill),
+            )
+            .await?;
             let o = follow::Options {
                 rebase_units,
                 concurrency: rpc_concurrency,
@@ -400,9 +432,14 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
     }
 }
 
-async fn chain_id(rpc: &DynProvider) -> Result<u64> {
+async fn served(rpc: &DynProvider, chain_id: u64) -> Result<()> {
     use alloy::providers::Provider;
-    rpc.get_chain_id().await.context("querying the chain id")
+    let served = rpc.get_chain_id().await.context("querying the chain id")?;
+    ensure!(
+        served == chain_id,
+        "the endpoint serves chain {served}, the state is of chain {chain_id}"
+    );
+    Ok(())
 }
 
 /// What the chain's newest state says of one entry of `address`.

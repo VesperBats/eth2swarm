@@ -192,7 +192,9 @@ every contract's slots at one block:
    leaves out. The follower learns such an address when a block changes the contract; the pairs
    it had are then in the next base.
 
-Each step keeps its place: a stopped run goes on.
+Each step keeps its place: a stopped run goes on, and one stops by itself after `--hours` (7.5).
+The place in the logs only moves forward; `--again` reads them from the start, after a run with
+a wrong `--logs-from` or against a node without the old logs.
 
 **The database must be a copy, never the one a running follower uses.** Opening it takes its
 lock and can write to it. It is read once, for the scan, and not needed afterwards.
@@ -231,7 +233,8 @@ dead once its sibling completes, and can go to a `--lower-batch` that outlives i
    take the records with the address's fingerprint. Read spill pages only as they are shown.
 4. Join the entries, each once. Leave out unknown kinds, and say so.
 5. **Prove each entry** with state1 against the state root of a verified header. For a Safe:
-   slot 0 names a listed singleton, and `owners[address]` is not zero. (`owners[0x1]` is set in
+   slot 0 names a listed singleton, and `owners[address]`, the number of owners and the
+   threshold are not zero. (`owners[0x1]` is set in
    every Safe: neither `0x1` nor the zero address is an owner.) The same proof gives the
    threshold and the number of owners.
 
@@ -258,7 +261,11 @@ state1. In the browser `crates/wasm/js/control1.mjs` does all five
   stranger as an owner, and a page that lists it may be what a deceiver wants: such a Safe can
   look like one of the user's own and wait for a deposit. An app should not present a Safe as
   the user's because it is listed here.
-- **A wrong entry costs a read, no more:** the proof refutes it.
+- **A wrong entry costs a read, no more:** the proof refutes it. It asks what the Safe's own
+  `isOwner` asks, a link in slot 2, and that the count and the threshold are not zero; it does
+  not walk the list. In a Safe that is the same. A contract that only looks like one can have a
+  link outside of its list: then the index rule gives no entry, but a publisher who adds one
+  is not refuted.
 
 ## Cost
 
@@ -283,7 +290,8 @@ interval). The state after `control seed` gives the real number.
 
 Then export the first base and the units after it with `control follow --out <dir>`, and let
 `ethswarm stamps plan` size the batch from the export. A batch is proposed to the owner,
-never bought by a session (`.claude/agent/postage.md`).
+never bought by a session (`.claude/agent/postage.md`). `control follow` stops once a batch's fullest bucket reaches
+`--max-fill` (0.9).
 
 ## Commands
 
@@ -308,7 +316,7 @@ each unit's end. `control verify` reads every bucket and file of a head, checks 
 roots and orders, compares each part's last block with the node's, and with `--sample n` reads
 the contract of every `n`-th entry from the node at that part's last block.
 
-A state belongs to one publisher and one target: it refuses another key, and a node after an
+From its first record on, a state belongs to one publisher and one target: it refuses another key, and a node after an
 export or the other way round.
 
 ## Kinds that may follow

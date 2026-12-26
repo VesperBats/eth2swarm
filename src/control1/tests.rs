@@ -524,6 +524,8 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
         logs_range: 1000,
         addresses,
         walk,
+        again: false,
+        until: std::time::Instant::now() + std::time::Duration::from_secs(600),
     };
     let run = async |answers: &[serde_json::Value], o: Options| {
         let rpc = crate::chain::mocked(answers);
@@ -533,8 +535,22 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
     let mut other = block.clone();
     other["hash"] = json!(B256::repeat_byte(7));
     assert!(run(&[other], options(0, vec![], false)).await.is_err());
+    // No time: nothing is lost, and nothing accepted.
+    let mut late = options(9, vec![], false);
+    late.until = std::time::Instant::now();
+    assert!(
+        run(std::slice::from_ref(&block), late)
+            .await
+            .unwrap()
+            .is_none()
+    );
     // Safes 2, 3 and 5 (broken: no controllers) are left; two would be missing.
-    let r = run(&[block.clone(), logs], options(1, vec![], false)).await;
+    let r = run(&[block.clone(), json!([])], options(1, vec![], false)).await;
+    assert!(r.is_err(), "a node without the logs");
+    // The place is past them: only --again reads them.
+    let mut again = options(1, vec![], false);
+    again.again = true;
+    let r = run(&[block.clone(), logs], again).await;
     let e = format!("{:#}", r.err().unwrap());
     assert!(
         e.contains("3 contracts have no address yet, 2 of them"),
@@ -553,10 +569,51 @@ async fn a_state_is_seeded_from_the_storage_database_and_the_logs() {
         "{e}"
     );
     let page = json!({"accounts": {safe(3).to_string(): {}, safe(5).to_string(): {}}});
-    let state = run(&[block, page], options(0, vec![], true)).await.unwrap();
+    let state = run(&[block, page], options(0, vec![], true))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(state.meta().seed, Seed::Done { accepted: 0 });
     let all: Vec<Address> = (0..10).map(safe).collect();
     let direct = chain.seed(&dir("seed-direct"), SEEDED_AT).await;
     assert_eq!(state.rows(&all, 1).unwrap(), direct.rows(&all, 1).unwrap());
     state.check().unwrap();
+}
+
+/// A trial that published nothing binds neither key nor target; and `--to-unit` at the unit
+/// the state is at publishes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_is_bound_to_a_target_by_what_it_published() {
+    let chain = story();
+    let d = dir("bound");
+    let mut state = chain.seed(&d, at(4, 63)).await;
+    state
+        .save(|m| {
+            m.target = Some(super::state::Target {
+                owner: Address::ZERO,
+                export: false,
+                begun: false,
+                export_len: None,
+                batches: vec![],
+            })
+        })
+        .unwrap();
+    let out = dir("bound-out");
+    let s = sink(&state, &out);
+    let e = run(&chain, &mut state, &s, &options(4, 5))
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("nothing is published"), "{e:#}");
+    drop(s);
+    follow(&chain, &mut state, &out, 5, 5).await;
+    let head = reader(&out).head_at(5).await.unwrap();
+    assert_eq!((head.base, state.meta().published), (5, Some(5)));
+    state
+        .save(|m| m.target.as_mut().unwrap().owner = Address::ZERO)
+        .unwrap();
+    let s = sink(&state, &out);
+    let e = run(&chain, &mut state, &s, &options(6, 5))
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("is published by"), "{e:#}");
 }

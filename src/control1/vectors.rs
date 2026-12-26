@@ -311,8 +311,13 @@ fn render() -> String {
         (o, B256::ZERO, next),
         (o, owner(3).into_word(), next),
     ]);
-    for (a, slot0, link) in safes {
-        let values = [slot0, link, word(3), B256::from(U256::from(2))];
+    let mut safes: Vec<_> = safes
+        .into_iter()
+        .map(|(a, slot0, link)| (a, slot0, link, word(3)))
+        .collect();
+    safes.push((o, s, next, word(0)));
+    for (a, slot0, link, count) in safes {
+        let values = [slot0, link, count, B256::from(U256::from(2))];
         let says = match safe::check(&a, &values) {
             safe::Check::Owner { singleton, .. } => format!("owner:{}", singleton.version),
             safe::Check::NotOwner { singleton } => format!("notOnList:{}", singleton.version),
