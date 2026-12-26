@@ -1628,20 +1628,37 @@ export class Chain {
   }
 
   /**
-   * Settles `stateAt` anew: the newest version that `probes` can be read at (`newestState`),
-   * or without `probes` or such a version the base. As `baseBlock`, with `base` (the base's
-   * `{block, timestamp}`) and `atBase`: null at a version, else why the base, `{name,
-   * message}`. Until it is found, and when that fails, reads answer where they did.
+   * Settles `stateAt`: the newest version that `probes` can be read at (`newestState`), or
+   * without `probes` the base. A version settled before stays unless a newer one is found, so
+   * an app's state never goes back unasked. As `baseBlock`, with `base` (the base's `{block,
+   * timestamp}`), `atBase`: null at a version, else why the base, `{name, message}`, and
+   * `kept`: where the version of before stays, why there is no newer one, else null. One call
+   * after the other, so that the last one's answer holds.
    */
-  async settleState(probes = [], slots) {
+  settleState(probes = [], slots) {
+    const run = (this.settling ?? Promise.resolve()).then(() => this.#settle(probes, slots));
+    this.settling = run.catch(() => {});
+    return run;
+  }
+
+  async #settle(probes, slots) {
     const found = await this.baseBlock({ atBase: true });
     if (!found || found.noWholeBase) return found;
     const base = { block: found.block, timestamp: found.timestamp };
-    const newest = probes.length ? await this.newestState(probes, slots) : { atBase: { name: 'Asked', message: 'asked for' } };
+    if (!probes.length) {
+      this.stateAt = null;
+      return { ...found, base, atBase: { name: 'Asked', message: 'asked for' }, kept: null };
+    }
+    const newest = await this.newestState(probes, slots);
     if (!newest || newest.noWholeBase) return newest;
     const { atBase, block, blockHash, timestamp, follower } = newest;
-    this.stateAt = atBase ? null : { block, blockHash, follower };
-    return { ...found, ...(atBase ? {} : { block, blockHash, timestamp }), base, atBase };
+    // A base that caught up with the version of before takes its place.
+    const last = this.stateAt?.block > found.block ? this.stateAt : null;
+    if (last && !(block > last.block)) {
+      return { ...found, block: last.block, blockHash: last.blockHash, timestamp: last.timestamp, base, atBase: null, kept: atBase ?? { name: 'NoVersion', message: 'this node has no newer state' } };
+    }
+    this.stateAt = atBase ? null : { block, blockHash, timestamp, follower };
+    return { ...found, ...(this.stateAt ? { block, blockHash, timestamp } : {}), base, atBase, kept: null };
   }
 
   /**
@@ -1654,7 +1671,8 @@ export class Chain {
    * or this node lack its records. The contract the app reads next costs nothing more; the
    * last has to be one with storage at any block.
    */
-  async newestState(probes, slots = [`0x${'0'.repeat(64)}`]) {
+  async newestState(probes, slots = []) {
+    if (!slots.length) slots = [`0x${'0'.repeat(64)}`];
     return this.#onWholeBase(async (state, bases, b) => {
       let atBase = { name: 'NoVersion', message: 'this node has no newer state' };
       if (typeof state.ready !== 'function') return { atBase };
@@ -1762,13 +1780,19 @@ export class Chain {
    * that block, what they are at block `since`, the one state reads answer at (`baseBlock`:
    * the base's, or `stateAt`'s). Both storage roots and code hashes are proved, so every
    * slot read there (`call`, `accountAtBase`, but not with `atBase` when `stateAt` is set)
-   * is then also right at the newer block. It says nothing of other contracts: not of a token's balances, nor of
+   * is then also right at the newer block. Never older than `stateAt`. It says nothing of other contracts: not of a token's balances, nor of
    * the code a proxy points to. False when either account is not there.
    */
   async newestAccount(address) {
     const newest = await this.balance(address);
-    if (!newest?.account) return newest && { ...newest, unchanged: false };
+    const at = this.stateAt;
+    const isOlder = newest?.block < at?.block; // `balance` had to read the base
+    if (!newest?.account && !isOlder) return newest && { ...newest, unchanged: false };
     const read = await this.accountAtBase(address);
+    if (isOlder && read?.block === at.block) {
+      return { owner: at.follower, block: at.block, blockHash: at.blockHash, timestamp: at.timestamp, behind: Math.max(0, Math.floor(this.now()) - at.timestamp), head: false, account: accountOut(read.account), unchanged: Boolean(read.account), since: at.block };
+    }
+    if (!newest.account) return { ...newest, unchanged: false };
     const base = read?.account;
     const unchanged = Boolean(base) && base.storageRoot === newest.account.storageRoot && base.codeHash === newest.account.codeHash;
     return { ...newest, unchanged, since: read?.block ?? null };
@@ -2036,7 +2060,7 @@ export class Chain {
     const header = await this.#header(base.block);
     const r = await state.account(address, header);
     if (r.outside) return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, outside: true };
-    return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
+    return { block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, head: false, account: accountOut(r.account) };
   }
 
   // The verified header of the newest block with a stored version, `{header, head}` (`head`:
@@ -2094,12 +2118,12 @@ export class Chain {
       if (s !== b && !(await this.#hasBase(s))) continue;
       let near = null;
       const asked = from === 'head' ? s : (s[from] ??= {});
-      if (!(asked.noVersionsUntil > this.now())) {
+      if (!(asked.noVersionsUntil > this.now()) && !(asked.unreadUntil > this.now())) {
         try {
           near = await s.reader.ready(slot);
           if (!near) asked.noVersionsUntil = this.now() + 60;
         } catch {
-          asked.noVersionsUntil = this.now() + 10; // says nothing: soon asked again, but not by each read
+          asked.unreadUntil = this.now() + 10; // says nothing: soon asked again, but not by each read
         }
       }
       if (near) yield { source: s, block: near.block };
@@ -2252,7 +2276,7 @@ export class Chain {
         if (at && r.block <= at.block) continue;
       }
       const behind = Math.max(0, (top ? genesisTime + slot * secondsPerSlot : Math.floor(this.now())) - header.timestamp);
-      return { owner: source.owner, block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, behind, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE, storageRoot: r.account.storageRoot, codeHash: r.account.codeHash } };
+      return { owner: source.owner, block: r.block, blockHash: r.blockHash, timestamp: header.timestamp, behind, head: n > finalized, account: accountOut(r.account) };
     }
     return null;
   }
@@ -2382,6 +2406,7 @@ export function movementOf(address, tx, receipt, toAddr = (x) => x) {
 }
 
 // keccak256 of empty code: an account with no contract code.
+const accountOut = (a) => a && { nonce: a.nonce, balance: a.balance, contract: a.codeHash !== EMPTY_CODE, storageRoot: a.storageRoot, codeHash: a.codeHash };
 const EMPTY_ROOT = '0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421';
 const EMPTY_CODE = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 

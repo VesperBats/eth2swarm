@@ -2701,6 +2701,37 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   assert.deepEqual([(await c.settleState()).block, during.block, c.stateAt], [90, 97, null], 'asked for the base');
   r.State1.prototype.base = base;
 
+  // It moves to a newer block only: a failed read, a follower further behind or one that the
+  // catalog no longer names leave it where it is.
+  const settle = async (chain) => {
+    const { block, atBase, kept } = await chain.settleState(probes);
+    return [block, chain.stateAt?.follower ?? null, atBase?.name ?? null, kept?.name ?? null];
+  };
+  ready = { [own]: 97, [other]: 95 };
+  c = make();
+  assert.deepEqual(await settle(c), [97, own, null, null]);
+  assert.deepEqual(await settle(c), [97, own, null, 'NoVersion']);
+  const index = c.newestLogBlock;
+  c.newestLogBlock = async () => { throw fail('NodeError', 'index'); };
+  assert.deepEqual(await settle(c), [97, own, null, 'NodeError']);
+  c.newestLogBlock = index;
+  ready = { [other]: 95 };
+  let next = make();
+  next.stateAt = c.stateAt;
+  assert.deepEqual(await settle(next), [97, own, null, 'NoVersion'], 'not back to 95');
+  next = make();
+  next.stateAt = { ...c.stateAt, block: 95, blockHash: hash(95), follower: addr(0x78) };
+  ready = { [own]: 97 };
+  assert.deepEqual(await settle(next), [97, own, null, null], 'on to a newer one');
+  // Two at a time: the last one asked for holds.
+  c = make();
+  const both = await Promise.all([c.settleState(probes), c.settleState()]);
+  assert.deepEqual([both.map((x) => x.block), c.stateAt], [[97, 90], null]);
+  assert.equal((await c.settleState(probes, [])).block, 97, 'no slots named: the first');
+  // Without a head the balance is the base's: never older than the state.
+  const newest = await c.newestAccount(to);
+  assert.deepEqual([newest.block, newest.since, newest.account.balance, newest.unchanged, newest.owner], [97, 97, 5n, true, own]);
+
   // Code of a base newer than the version: the contract may be younger than the version.
   c.stateAt = found;
   baseCode = new Uint8Array([1]);

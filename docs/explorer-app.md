@@ -385,8 +385,8 @@ Nothing in it asks an RPC node.
 - **Or one newer block.** `stateBlock({probes})` settles that block before the first read: the
   newest version with contract storage that the address index covers and that is final
   (`Chain.newestState`), or the base, and why. A state read of it that fails is an error,
-  never the base's value, and settling it again changes nothing until the new block is
-  found. A version costs a reader many more records than the base (about 100
+  never the base's value. Settled again, it moves to a newer block or stays where it was
+  (`kept` says why); without `probes` it goes to the base. A version costs a reader many more records than the base (about 100
   for an account on 2026-12-25), so `baseCall` still runs a call at the base.
 - **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
   `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
@@ -401,8 +401,9 @@ Nothing in it asks an RPC node.
   an override) `-32602`. A revert is code 3 with its output.
 - **State that is still current.** The op `newestAccount({address})` gives the account at the
   newest block the node has a version for, and `unchanged`: its storage root and code hash
-  are the base's. Then every slot of that one contract read at the base is proved for the
-  newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
+  are those at block `since`, the state's block (the base's, or the one `stateBlock` settled
+  on, where `baseCall` is not covered). Then every slot of that one contract read there is
+  proved for the newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
 - **Logs after the state's block.** `latest` is the state's block for logs too, but a filter
   may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
   verified and that addr1 covers. An app that shows them must say that they are newer than

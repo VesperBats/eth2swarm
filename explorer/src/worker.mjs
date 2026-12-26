@@ -105,8 +105,9 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
 const state = { e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
-function owners(config) {
-  const out = Object.values(config.owners);
+function owners(config, stateAt) {
+  // With the follower an app's state is settled on, which the catalog may no longer name.
+  const out = [...Object.values(config.owners), stateAt?.follower];
   // Each state1 base's (config.mjs, `state1Sources`): `owners.state1` is only the first.
   out.push(...(config.state1Sources ?? []).map((b) => b.owner), ...(config.state1Versions ?? []));
   for (const list of Object.values(config.segments ?? {})) out.push(...list.map((g) => g.owner));
@@ -248,7 +249,7 @@ function setNode(node) {
   });
   // What was read and verified is kept across nodes: it checked against its address, not
   // against the node that served it.
-  state.source = counted(cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config) }), (address) => {
+  state.source = counted(cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config, state.stateAt) }), (address) => {
     activity.reads++;
     activity.last = hex32(address);
     activitySoon();
