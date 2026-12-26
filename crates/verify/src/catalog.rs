@@ -441,27 +441,27 @@ mod tests {
         assert_eq!(s.batches.len(), 2);
     }
 
-    /// Every kind state1's modules define, read from their source: a new one that is not
+    /// Every `pub const KIND_…` of `src/state1`, read from the source: a new one that is not
     /// added to `known_kinds` would make a reader skip an entry it can read.
     #[test]
     fn knows_every_kind_of_state1() {
-        let sources = [
-            include_str!("state1/codes.rs"),
-            include_str!("state1/records.rs"),
-            include_str!("state1/storage.rs"),
-            include_str!("state1/versions.rs"),
-        ];
-        let mut kinds: Vec<u8> = sources
-            .iter()
-            .flat_map(|s| s.lines())
-            .filter_map(|l| l.trim().strip_prefix("pub const KIND_"))
-            .map(|l| {
-                let value = l.split_once("u8 = ").unwrap().1;
-                value.trim_end_matches(';').parse().unwrap()
-            })
-            .collect();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/state1");
+        let mut kinds: Vec<u64> = vec![];
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(path).unwrap();
+            for line in source.lines() {
+                if let Some(l) = line.trim().strip_prefix("pub const KIND_") {
+                    let value = l.split_once("u8 = ").unwrap().1;
+                    kinds.push(value.trim_end_matches(';').parse().unwrap());
+                }
+            }
+        }
         kinds.sort();
-        assert_eq!(kinds, known_kinds(Dataset::State1));
+        assert_eq!(kinds, Dataset::State1.known_kinds());
     }
 
     #[test]

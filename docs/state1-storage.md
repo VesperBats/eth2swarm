@@ -435,7 +435,8 @@ writes the old one (kind 43, every code a record) until it is told to pack:
 2. Where a catalog is published ([catalog-feed.md](catalog-feed.md)), list every kind the
    follower will write in its state1 entry, 48 and 49 included, at least a day before the
    first such record, since readers fetch the feed once a day. A reader that does not know
-   them then sees that it needs a newer version, instead of failing on a record.
+   them then sees that it needs a newer version. (The explorer says so too, but may go on
+   reading the owner it shipped with, and fails on a kind it does not read.)
 3. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
    for good: a later start goes on so without the option. It refuses, and keeps nothing,
