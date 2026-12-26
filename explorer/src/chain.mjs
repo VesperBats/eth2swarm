@@ -1634,15 +1634,12 @@ export class Chain {
    * without `probes` the base. A version settled before stays unless a newer one is found, so
    * an app's state never goes back unasked. As `baseBlock`, with `base` (the base's `{block,
    * timestamp}`), `atBase`: null at a version, else why the base, `{name, message}`, and
-   * `kept`: where the version of before stays, why there is no newer one, else null. Searches
-   * run one after the other; the base is settled at once, whatever is still searched. `call`
-   * is the call's number (`calls`): one overtaken by a later one settles nothing any more.
+   * `kept`: where the version of before stays, why there is no newer one, else null. `call`
+   * is the call's number (`calls`): one overtaken by a later one settles nothing any more,
+   * and none waits for another.
    */
   settleState(probes = [], slots, call = ++this.calls.count) {
-    const before = this.settling;
-    const run = probes.length ? Promise.resolve(before).then(() => this.#settle(probes, slots, call)) : this.#settleBase(call);
-    this.settling = Promise.allSettled([before, run]);
-    return run;
+    return probes.length ? this.#settle(probes, slots, call) : this.#settleBase(call);
   }
 
   // Whether `call` may settle the state: no later one has.
@@ -1669,10 +1666,13 @@ export class Chain {
     const found = await this.baseBlock({ atBase: true });
     if (!found || found.noWholeBase) return found;
     // A base that caught up with the version of before takes its place.
-    const last = this.stateAt?.block > found.block ? this.stateAt : null;
+    const { stateAt } = this;
+    const last = stateAt?.block > found.block ? stateAt : null;
     const newest = await this.newestState(probes, slots, last);
     if (!newest || newest.noWholeBase) return newest;
     if (!this.#isLast(call)) return this.#settledAt(found);
+    // An earlier call settled meanwhile: compared with what holds now.
+    if (this.stateAt !== stateAt) return this.#settle(probes, slots, call);
     const { atBase, block, blockHash, timestamp, follower } = newest;
     if (last && atBase) return this.#settledAt(found, null, atBase);
     this.stateAt = atBase ? null : { block, blockHash, timestamp, follower };

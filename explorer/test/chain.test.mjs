@@ -2751,9 +2751,25 @@ test('newestState and stateAt: all state of an app at one newer version, or an e
   await assert.rejects(c.settleState(), { name: 'NodeError' });
   r.State1.prototype.base = base;
   c.newestLogBlock = index;
-  const later = c.settleState(probes);
+  const later = await c.settleState(probes);
   end();
-  assert.deepEqual([(await slow).block, (await later).block, c.stateAt.block], [95, 97, 97]);
+  assert.deepEqual([(await slow).block, later.block, c.stateAt.block], [97, 97, 97]);
+  // A search that hangs holds up no later one, and one is compared with what an earlier call settled meanwhile.
+  c = make();
+  c.newestLogBlock = () => new Promise(() => {});
+  c.settleState(probes);
+  await c.settleState();
+  c.newestLogBlock = index;
+  assert.equal((await c.settleState(probes)).block, 97);
+  c.newestLogBlock = () => new Promise((resolve) => { end = () => resolve({ block: 97, blockHash: hash(97), timestamp: 1097 }); });
+  end = null;
+  const [early, search] = [++c.calls.count, c.settleState(probes)];
+  while (!end) await new Promise((resolve) => setImmediate(resolve));
+  await c.settleState([], undefined, early);
+  const first = end;
+  c.newestLogBlock = index;
+  first();
+  assert.deepEqual([(await search).block, c.stateAt.block], [97, 97]);
   c = make();
   // One within reach of the head but older does not hide a newer one.
   c.stateAt = { block: 95, blockHash: hash(95), timestamp: 1095, follower: other };
