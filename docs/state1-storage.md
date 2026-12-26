@@ -430,7 +430,11 @@ writes the old one (kind 43, every code a record) until it is told to pack:
 
 1. Release a reader of kinds 43 and 49. Readers released before this (webapp-v0.5.0 and
    older) refuse a version of kind 49, account reads included, so this comes first.
-2. Start the follower once with `--pack-small-codes`. It packs from the first block above its
+2. Publish the catalog with 48 and 49 in the state1 entry's `kinds` ([catalog-feed.md](catalog-feed.md),
+   *An entry*), so that a reader without them skips the entry instead of failing on its
+   records. webapp-v0.6.0 reads both kinds but does not know them in a catalog: it then keeps
+   the state1 owner it shipped with.
+3. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
    for good: a later start goes on so without the option. It refuses, and keeps nothing,
    where the slices are not at the copy's block or lack one its cover names.
