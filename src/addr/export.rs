@@ -140,6 +140,7 @@ fn origin_of(dataset: &str, chain_id: u64) -> Option<B256> {
         ADDR1 => Some(origin_id(chain_id)),
         "tx1" => Some(crate::tx::layout::origin_id(chain_id)),
         "blocks1" => Some(crate::blocks1::layout::origin_id(chain_id)),
+        "control1" => Some(crate::control1::layout::origin_id(chain_id)),
         _ => None,
     }
 }
@@ -187,6 +188,12 @@ fn read_committed(dir: &Path) -> Result<Option<u64>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
+}
+
+/// What the export in `dir` is of, and how far a reader may read its log.
+pub fn committed(dir: &Path) -> Result<(ExportMeta, u64)> {
+    let meta = ExportMeta::read(dir)?;
+    Ok((meta, read_committed(dir)?.unwrap_or(0)))
 }
 
 /// The log the importer appends to.

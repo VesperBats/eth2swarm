@@ -275,6 +275,36 @@ version, where the code's record is stored; a code of at most 255 bytes that a b
 brought has none if the format with packed codes was in use, and is read at the versions of
 kind 49. The page says which block it is from (`block`).
 
+## control1
+
+Built 2026-12-26. `new Control1(e2s, src, { chainId, owner })`: which contracts an address
+controls ([control-index.md](control-index.md)), so far the Safes it is an owner of. `src` as
+above; `src.bytes` is not used.
+
+```js
+import { Control1 } from './control1.mjs';
+
+const control = new Control1(e2s, src, { chainId: 1, owner: owners.control1 });
+const head = await control.head(trusted.number);
+const { entries, kinds, block } = await control.candidates(address, head);
+for (const e of entries) {
+  const c = await control.check(address, e, state, header); // state: a State1, header: verified
+  if (c.result === 'owner') show(e.contract, c.threshold, c.owners);
+}
+```
+
+| Method | Returns | Notes |
+|---|---|---|
+| `origin()` | `{ firstUnit, firstBlock, n0 }` | the first base's units, the first block after it, and `N0` |
+| `head(n)` | a head | as `Tx1`'s, `settled` included. `firstUnit` is the units of the head's **base**, which changes with every new one; `slices` the parts a lookup reads as `[level, index]`, newest first, the base `[255, 0]` last; `kinds` what the index covers, `[{ kind, rule, name, known }]` |
+| `candidates(address, head, { from = 0, limit = 1000 })` | `{ block, blockHash, kinds, unresolved, entries, next }` | what the index claims as of `block`: `entries` `[{ contract, kind }]`, each once, without those of a kind this version does not know (`known` false in `kinds`). **Not proved, and not known to be complete**: a page says "as of block …, the kinds …", never "this address controls nothing". `unresolved`: how many contracts the base says it leaves out. At most `limit` stored entries are read; `next` is the `from` of the next call with the same head, or `null` (an entry can come again in a later call). Reads per part a descriptor (kept) and a bucket, for a paged one its pages by binary search, and only the spill pages needed. A record that is missing is `Missing`, a wrong one a `VerifyError`, never fewer entries |
+| `check(address, entry, state1, header)` | one of three results | proves one entry with a `State1` at the block of `header`, a header the page verified: with `storage()` at the base's block, else `storageAt()`, so only at a block with storage versions. `{ result: 'owner', block, blockHash, threshold, owners, singleton, version, l2, codeHash }` (`threshold` and `owners`, their number, `bigint`); `{ result: 'notOwner', reason, block, blockHash }`, proved, `reason` `'notOnList'`, `'notListed'` (no Safe on a listed singleton) or `'noAccount'`; `{ result: 'unproven', error }` when a record is missing or wrong (`Missing`, `VerifyError`, `NoStorage`): **this is not "not an owner"**, and a page shows it as unknown. Other errors (`src`'s, a header without `rlp`) are thrown, as is a `TypeError` for a kind it cannot check |
+
+The storage proves who the owners are, not that the contract runs the singleton's code:
+`codeHash` is there for a page that wants to compare it. A page should also say that anyone
+can create a Safe that names a stranger as an owner (control-index.md, *What a reader has to
+trust*).
+
 ## The catalog
 
 `catalog.mjs` (built 2026-12-25): where the datasets are, from the catalog feed
@@ -321,6 +351,12 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
   `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →
   `Header` fields and the file references, refused unless the header hashes to the hash).
+- control1: `control1_identifier` (origin, head update, part descriptor, bucket),
+  `control1_origin`, `control1_head`, `control1_slice` (a part's descriptor checked to be
+  that part's on that base, with the address's bucket), `control1_records` (a bucket → the
+  address's records, or its pages file), `control1_page`, `control1_spill_page`; and
+  `control1_safe_slots` (address → the four slots to prove), `control1_safe_check` (their
+  values → owner, or why not).
 - the catalog: `feed_identifier` (topic and index → identifier), `feed_update` (a verified
   update's payload → timestamp and reference), `manifest_step` (a manifest node and the rest
   of a path → the file there, the next node, or nothing), `catalog_parse`.

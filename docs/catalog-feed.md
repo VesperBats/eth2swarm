@@ -147,7 +147,7 @@ balances on Gnosis Chain gave that day:
 | `chain` | the chain ID in the identifiers |
 | `owner` | the address that signs the records: `0x` and 40 hex digits, written in lower case; a reader ignores case |
 | `status` | `live`: grows with the chain. `ended`: complete, no longer grows. `retiring`: replaced by another entry and not extended; readable until `paidUntil` |
-| `first`, `last` | blocks1, tx1, addr1: the first and last block covered; `last` null while it grows. tx1 and addr1 start at a 64-block unit, so up to 63 blocks before blocks1 |
+| `first`, `last` | blocks1, tx1, addr1: the first and last block covered; `last` null while it grows. tx1 and addr1 start at a 64-block unit, so up to 63 blocks before blocks1. control1: the first and last block it says who controls what at, both the last of a 64-block unit; `first` is its first base's |
 | `firstPeriod` | lc1: the oldest sync-committee period with an update record |
 | `base`, `last`, `versions` | state1: the base's block, the last block with a version (null while it grows; `base` if none), and whether accounts and storage are followed after it. Without storage versions, storage is as of `base` |
 | `kinds` | every record kind a reader can meet in it, now or when it ends (blocks1's 15). A reader that does not know one of them skips the entry and says it needs a newer version |
@@ -163,6 +163,8 @@ where several fit, and the first listed among equals:
 - **a transaction hash** (tx1): one entry after the other; it is missing only when all miss;
 - **an address** (addr1): all entries, their results joined and each transaction kept once
   ([explorer-live.md](explorer-live.md), *What the app changes*);
+- **the contracts an address controls** (control1, [control-index.md](control-index.md)): the
+  `live` entry only; an older one says who controlled what then;
 - **state at block `n`** (state1): the entry with the newest `base` at or below `n` whose
   `last`, if any, is at or above `n`; for the newest state, the `live` entry with the newest `base`;
 - **`lc1`**: an entry whose `firstPeriod` is at or below the period of the app's checkpoint or
@@ -185,7 +187,7 @@ The catalog says where to look, never what is true. Whoever holds its key, or a 
 serves another file to an app that does not check the feed's signature, can:
 
 - **hide data**, or name an owner that publishes nothing or an old state;
-- **name another index publisher**, whose tx1 or addr1 leaves entries out or adds what
+- **name another index publisher**, whose tx1, addr1 or control1 leaves entries out or adds what
   cannot be checked (`TRACE` entries; [verification-gaps.md](verification-gaps.md));
 - **name batches of their own**, so that whoever tops them up pays for someone else's storage.
   An app that offers a top-up takes batch IDs only from a catalog whose signature it checked,
@@ -314,7 +316,7 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
 - `build` prints the file and writes nothing to Swarm. What it checks for each entry, read
   through `--check-bee` with every signature verified: blocks1's origin, its header record
   at `last` and, once ended, its end record; tx1's and addr1's origin and the head that
-  ends at `last`; lc1's update of `firstPeriod`, and that the period before is not there;
+  ends at `last`; control1's likewise; lc1's update of `firstPeriod`, and that the period before is not there;
   state1's origin and its base's head; an optimistic record of the head's last 64 slots. Every record
   read must be of a kind in `kinds`. It does not check a state1's `last` or `versions`, nor that `kinds`
   is complete. The batches must be known to `--bee`; `paidUntil` is the day the first runs out.
