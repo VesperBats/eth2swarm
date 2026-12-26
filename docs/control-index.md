@@ -155,11 +155,12 @@ least one.
 
 - `spilled` 0, up to 12 entries: the entries, `contract (20 bytes) ‖ kind (u8)`, ascending;
 - `spilled` 1, more than 12: the Swarm reference (32 bytes) of a spill file, in pages of 4,096
-  bytes of `count (u16)` and 194 entries, zero-padded (the last one neither full nor padded).
+  bytes of `count (u16)` and 194 entries. Every page but the last is zero-padded to 4,096 bytes;
+  the last one ends with its last entry.
   Page `p` so has the entries `194·p` to `194·p + 193`: one page is read without the others.
 
 Bucket and fingerprint come from `h = keccak256(address)` exactly as in `addr1`: the bucket
-is `h[0..4] mod bucket_count`, the fingerprint `h[4..12]`. Two addresses can share a
+is `(u32(h[0..4]) · bucket_count) >> 32`, the fingerprint `h[4..12]`. Two addresses can share a
 fingerprint; the proof tells them apart. The bucket count aims at 2,816 bytes a bucket.
 
 **Head and origin (record kind 52):** `unit_blocks (u32) ‖ base (u32) ‖ units (u32) ‖
@@ -290,7 +291,9 @@ interval). The state after `control seed` gives the real number.
 - Slices: a new one per unit; a small one is a descriptor, a bucket and nothing else.
 
 Then export the first base and the units after it with `control follow --out <dir>`, and let
-`ethswarm stamps plan` size the batch from the export. A batch is proposed to the owner,
+`ethswarm stamps plan` size the batch from the export. Do that on a **copy of the state
+directory**: a state that has written an export refuses a node from then on (*Commands*). Or keep
+that state on the export, and upload it with `addr-upload`. A batch is proposed to the owner,
 never bought by a session (`.claude/agent/postage.md`). `control follow` stops once a batch's fullest bucket reaches
 `--max-fill` (0.9).
 

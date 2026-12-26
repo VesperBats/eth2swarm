@@ -1,18 +1,18 @@
 //! Reader conformance vectors for control1: parts built at the edges of the format (an empty
 //! slice, the most entries a record holds and one more, spill files of a full page and of
-//! three, a bucket of one chunk's bytes at most and one that needs pages, a page run over by
-//! one fingerprint, two controllers of one fingerprint, a kind no reader knows), heads and the
-//! parts each reads, and Safes' slots with what they prove, written to
+//! three, a bucket of one chunk's bytes at most and one that needs pages, a kind no reader
+//! knows), heads and the parts each reads, and Safes' slots with what they prove, written to
 //! `testdata/control1-reader-vectors.txt` for independent readers to decode and compare.
 //! Everything the file states is read back from the bytes it lists before it is written, and
-//! the test fails when the builder's output changes. Regenerate with
-//! `ETH2SWARM_WRITE_VECTORS=1 cargo test --locked control1::vectors`.
+//! the test fails when the builder's output changes. Two controllers of one fingerprint are not
+//! in the file, since no two known addresses share one: `tests.rs` has them, with a made-up hash.
+//! Regenerate with `ETH2SWARM_WRITE_VECTORS=1 cargo test --locked control1::vectors`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use alloy::hex;
-use alloy::primitives::{Address, B256, U256, keccak256};
+use alloy::primitives::{Address, B256, keccak256};
 
 use super::KindRule;
 use super::build::{Built, Output, Part, build, sorted};
@@ -313,11 +313,14 @@ fn render() -> String {
     ]);
     let mut safes: Vec<_> = safes
         .into_iter()
-        .map(|(a, slot0, link)| (a, slot0, link, word(3)))
+        .map(|(a, slot0, link)| (a, slot0, link, word(3), word(2)))
         .collect();
-    safes.push((o, s, next, word(0)));
-    for (a, slot0, link, count) in safes {
-        let values = [slot0, link, count, B256::from(U256::from(2))];
+    safes.extend([
+        (o, s, next, word(0), word(2)),
+        (o, s, next, word(3), word(0)),
+    ]);
+    for (a, slot0, link, count, threshold) in safes {
+        let values = [slot0, link, count, threshold];
         let says = match safe::check(&a, &values) {
             safe::Check::Owner { singleton, .. } => format!("owner:{}", singleton.version),
             safe::Check::NotOwner { singleton } => format!("notOnList:{}", singleton.version),
