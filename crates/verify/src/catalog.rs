@@ -61,9 +61,10 @@ impl Dataset {
             // addr1's head record, and tx1's slice and bucket.
             Dataset::Tx1 => &[6, 9, 10],
             Dataset::Addr1 => &[4, 5, 6],
-            // The base, its storage and code, and the versions of accounts and of storage.
+            // The base, its storage and code, the versions of accounts and of storage, and
+            // the small codes in the slices with their versions.
             Dataset::State1 => &[
-                21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47,
+                21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49,
             ],
             // lc1's optimistic records, blocks1's tip records, plain and packed.
             Dataset::Head => &[18, 27, 29],
@@ -450,6 +451,11 @@ mod tests {
         v["datasets"][3]["kinds"] = json!([4, 5, 6, 99]);
         // A postage publisher's lc1 (docs/lc1-postage.md).
         v["datasets"][0]["kinds"] = json!([16, 17, 18, 19, 20, 31, 34, 46]);
+        // A state1 whose follower packs the small codes (docs/state1-storage.md).
+        let packed = [
+            21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49,
+        ];
+        v["datasets"][5]["kinds"] = json!(packed);
         // An unknown dataset's fields are its own.
         v["datasets"][1]["owner"] = json!(7);
         // Either case of an owner.
@@ -459,6 +465,7 @@ mod tests {
         assert_eq!(c.entries.len(), 4);
         assert!(c.entries[0].unknown_kinds().is_empty());
         assert_eq!(c.entries[1].unknown_kinds(), [99]);
+        assert!(c.entries[3].unknown_kinds().is_empty());
         assert_eq!(
             format!("{:#x}", c.entries[3].owner),
             "0xd942f11e5f5cb9aca57ac15a298e6d478a1cc457"
