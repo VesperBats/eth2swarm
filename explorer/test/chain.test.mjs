@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, when, size, progressText, duration, roleNames, verdict, indexNote, indexReach, INDEX_LATE, noAppearance, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -917,6 +917,71 @@ test('the address page says what its indexes leave out', () => {
   assert.match(noAppearance(page({ unread }), { block: 80, slot: 1 }), /^No older appearance in the index this node returned\. .* for blocks 40 to 1,088, which it did not return\.$/);
   assert.match(noAppearance(page({ unread }), null), /^No appearance in the index this node returned\./);
   assert.match(noAppearance(page({ entries: [{}] }), null), /^No transaction or log on this page/);
+});
+
+test('the address page says how far its list reaches, and when the index is late', () => {
+  const page = (a) => ({ indexLast: 26710015, finalNumber: 26710060, indexEnd: null, lcStale: false, ...a });
+  const usual = indexReach(page(), true);
+  assert.equal(usual.late, false);
+  assert.match(usual.text, /^This list reaches block 26,710,015\. A newer transaction appears once its block is final and indexed, .* The balances above can already include it\.$/);
+  assert.doesNotMatch(indexReach(page(), false).text, /balance/, 'a release with no state1 shows none');
+  assert.equal(indexReach(page({ finalNumber: 26710015 + INDEX_LATE })).late, false);
+  const late = indexReach(page({ finalNumber: 26710015 + INDEX_LATE + 1 }));
+  assert.equal(late.late, true);
+  assert.match(late.text, /^This list reaches block 26,710,015, 257 blocks short of block 26,710,272, which is final\. .* newer transactions are missing here\.$/);
+  const stale = indexReach(page({ lcStale: true }));
+  assert.equal(stale.late, true);
+  assert.doesNotMatch(stale.text, /minutes/, 'no usual delay while the light client is behind');
+  assert.deepEqual(indexReach(page({ indexEnd: 26710015, finalNumber: 26720000 })), { text: "This list reaches block 26,710,015, where this address index ends.", late: false });
+  assert.match(indexReach(page({ indexEnd: 26710015, finalNumber: 26710000, lcStale: true })).text, /index ends\.$/, 'whatever the light client has');
+  assert.deepEqual(indexReach(page({ indexEnd: 26710100 }), true), usual, 'short of its end: still growing');
+  assert.deepEqual(indexReach(page({ indexEnd: 26710015 + INDEX_LATE + 1, finalNumber: 26720000 })), late, 'or late, measured to its end');
+  assert.equal(indexReach(page({ indexLast: null })), null);
+});
+
+test('an address page says how far the index can grow: the finalized block, and whether it ended', async () => {
+  const read = async (config, over = {}, F = 400) => {
+    const r = segmentReaders([]);
+    const find = r.Blocks1.prototype.trust;
+    r.Blocks1.prototype.trust = async function () { return { ...(await find.call(this)), ...over }; };
+    r.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: 100 }; };
+    const a = await new Chain({ e2s, src: {}, config, trust: trust(F), readers: r }).addressEntries(addr(7), { limit: 3 });
+    return [a.indexLast, a.trustedNumber, a.finalNumber, a.indexEnd];
+  };
+  assert.deepEqual(await read(segConfig, { behind: true }), [100, 100, 400, null], 'blocks1 late too: measured from the light client');
+  assert.deepEqual(await read(segConfig, {}, null), [100, 100, 100, null], 'no number in the light client\'s header');
+  assert.deepEqual(await read(segConfig, { ended: true }), [100, 100, 400, 63], 'the last whole unit of an ended window');
+  const [old, live] = segConfig.segments.addr1;
+  const ended = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 100 }] } };
+  assert.equal((await read(ended))[3], 63, 'the last whole unit up to the end the release names');
+  const short = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 99 }] } };
+  assert.equal((await read(short))[0], 99, 'not past the end the release names, where its entries stop');
+  const far = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last: 1400 }] } };
+  assert.equal((await read(far, { ended: true }))[3], 63, 'an ended window ends the index before the end the release names');
+  // As it is read: an index of whole units, in a window that ended at block 100.
+  const whole = segmentReaders([]);
+  whole.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: this.owner === live.owner ? 63 : 100 }; };
+  const { trust: find } = whole.Blocks1.prototype;
+  whole.Blocks1.prototype.trust = async function () { return { ...(await find.call(this)), ended: true }; };
+  for (const last of [null, 100, 1400]) {
+    const config = { ...segConfig, segments: { ...segConfig.segments, addr1: [old, { ...live, last }] } };
+    const a = await new Chain({ e2s, src: {}, config, trust: trust(400), readers: whole }).addressEntries(addr(7), { limit: 3 });
+    assert.deepEqual([a.indexLast, a.indexEnd, a.gaps[0]], [63, 63, { first: 64, last: 100 }]);
+    assert.match(indexReach(a).text, /index ends\.$/);
+  }
+  const cut = segmentReaders([]);
+  cut.Addr1.prototype.head = async function () { return { owner: this.owner, firstBlock: 40, lastBlock: 100 }; };
+  const c = new Chain({ e2s, src: {}, config: short, trust: trust(), readers: cut });
+  assert.equal((await c.newestLogBlock()).block, 99);
+  await assert.rejects(c.logs({ address: addr(7), from: 95, to: 100 }), { name: 'OutOfWindow' }, 'never logs with the newest left out');
+  const t = trust();
+  const { refresh } = t;
+  let answer = { behind: true };
+  t.refresh = async () => ({ ...(await refresh()), ...answer });
+  const late = new Chain({ e2s, src: {}, config: segConfig, trust: t, readers: segmentReaders([]) });
+  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcStale, true);
+  answer = { refreshError: { name: 'Missing', message: 'no record' } };
+  assert.equal((await late.addressEntries(addr(7), { limit: 3 })).lcStale, true);
 });
 
 test('segments: a partly covered older index is read again beside the reads, not in front of them', async () => {

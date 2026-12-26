@@ -950,12 +950,17 @@ export class Chain {
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
    * verified here). `{entries, more, indexFirst, indexRoles, indexLast, gaps, unread,
-   * blocksFirst, trustedNumber}`; `indexRoles` the role bits the index detects, `indexLast` the newest
+   * blocksFirst, trustedNumber, finalNumber, indexEnd, lcStale}`; `indexRoles` the role bits the index detects, `indexLast` the newest
    * block it covers for this page, each null when no segment was read; `gaps` the blocks,
    * `{first, last}`, on this page that no index covers: at an end of a segment
    * whose index does not hold all of it, or between two segments. `unread` the blocks,
    * `{first, last}`, of the older segments whose index the node did not return, or null: the
    * history goes on there, but not in this answer, and another try or node may have it.
+   * `finalNumber`: the light client's finalized block, which blocks1 can lag behind
+   * (`trustedNumber` where its header names no number). `indexEnd`: the block the index
+   * ends at for good: the last whole unit of 64 blocks up to the end its segment names, or
+   * the ended window's (the rest is in no index), else null. `lcStale`: a newer finalized block could
+   * not be verified.
    * `since`: segments that end before that block are not read.
    */
   async addressEntries(address, { before = null, since = null, limit = 25 } = {}) {
@@ -967,6 +972,7 @@ export class Chain {
       let indexFirst = null;
       let indexRoles = null; // the roles every segment read detects
       let indexLast = null; // the newest block of the newest segment read
+      let indexEnd = null; // the last block the newest segment's index can reach, once it ended
       const gaps = [];
       let unread = null; // from the older segment on that this node did not return
       for (let i = 0; i < segs.length && found.length < limit; i++) {
@@ -987,8 +993,11 @@ export class Chain {
           indexFirst ??= segs[i - 1].first;
           break;
         }
-        indexLast ??= head.lastBlock;
-        if (seg.last !== null && head.lastBlock < seg.last) gaps.push({ first: head.lastBlock + 1, last: seg.last });
+        indexLast ??= seg.last === null ? head.lastBlock : Math.min(head.lastBlock, seg.last);
+        // An ended window holds no block after its last one, whatever end the segment names.
+        const end = i === 0 && b.ended ? Math.min(seg.last ?? b.trusted.number, b.trusted.number) : seg.last;
+        if (i === 0) indexEnd = end === null ? null : end - ((end + 1) % 64);
+        if (end !== null && head.lastBlock < end) gaps.push({ first: head.lastBlock + 1, last: end });
         if (seg.first !== null && head.firstBlock > seg.first) gaps.push({ first: seg.first, last: head.firstBlock - 1 });
         // `before` in a newer segment: this one from its newest entry.
         // An index may reach above its segment too, where a newer one is preferred: from there.
@@ -1038,6 +1047,9 @@ export class Chain {
         unread,
         blocksFirst: firstBlock,
         trustedNumber: top,
+        finalNumber: lc.state.blockNumber ?? top,
+        indexEnd,
+        lcStale: Boolean(lc.behind || lc.refreshError),
       };
     });
   }
@@ -1454,7 +1466,7 @@ export class Chain {
    */
   async newestLogBlock() {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so logs cannot be looked up');
-    const n = await this.#use(async ({ lc, head }) => Math.min((await this.#indexHead(this.segs.addr1.at(-1), lc, head)).lastBlock, head.trusted.number));
+    const n = await this.#use(async ({ lc, head }) => Math.min((await this.#indexHead(this.segs.addr1.at(-1), lc, head)).lastBlock, head.trusted.number, this.segs.addr1.at(-1).last ?? Infinity));
     const header = await this.#header(n);
     return { block: n, blockHash: header.hash, timestamp: header.timestamp };
   }
