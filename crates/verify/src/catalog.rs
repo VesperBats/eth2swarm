@@ -441,6 +441,29 @@ mod tests {
         assert_eq!(s.batches.len(), 2);
     }
 
+    /// Every kind state1's modules define, read from their source: a new one that is not
+    /// added to `known_kinds` would make a reader skip an entry it can read.
+    #[test]
+    fn knows_every_kind_of_state1() {
+        let sources = [
+            include_str!("state1/codes.rs"),
+            include_str!("state1/records.rs"),
+            include_str!("state1/storage.rs"),
+            include_str!("state1/versions.rs"),
+        ];
+        let mut kinds: Vec<u8> = sources
+            .iter()
+            .flat_map(|s| s.lines())
+            .filter_map(|l| l.trim().strip_prefix("pub const KIND_"))
+            .map(|l| {
+                let value = l.split_once("u8 = ").unwrap().1;
+                value.trim_end_matches(';').parse().unwrap()
+            })
+            .collect();
+        kinds.sort();
+        assert_eq!(kinds, known_kinds(Dataset::State1));
+    }
+
     #[test]
     fn a_later_minor_version_still_reads() {
         let mut v = example();
@@ -451,11 +474,6 @@ mod tests {
         v["datasets"][3]["kinds"] = json!([4, 5, 6, 99]);
         // A postage publisher's lc1 (docs/lc1-postage.md).
         v["datasets"][0]["kinds"] = json!([16, 17, 18, 19, 20, 31, 34, 46]);
-        // A state1 whose follower packs the small codes (docs/state1-storage.md).
-        let packed = [
-            21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49,
-        ];
-        v["datasets"][5]["kinds"] = json!(packed);
         // An unknown dataset's fields are its own.
         v["datasets"][1]["owner"] = json!(7);
         // Either case of an owner.
@@ -465,7 +483,6 @@ mod tests {
         assert_eq!(c.entries.len(), 4);
         assert!(c.entries[0].unknown_kinds().is_empty());
         assert_eq!(c.entries[1].unknown_kinds(), [99]);
-        assert!(c.entries[3].unknown_kinds().is_empty());
         assert_eq!(
             format!("{:#x}", c.entries[3].owner),
             "0xd942f11e5f5cb9aca57ac15a298e6d478a1cc457"

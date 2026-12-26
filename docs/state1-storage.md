@@ -241,7 +241,7 @@ ends at that block or later has section 8; a code of an earlier block has a code
 every code has at kind 43. `codes_from` is above the generation's start and at most the
 version's block; a decoder refuses any other, since kind 43 says that no code is packed. 62
 cover entries still fit. The same rule holds: no follower writes kind 49 before a release
-that reads it.
+that reads it, and the other steps of *Both formats, and the switch*.
 
 ### `StorageSliceRecord` (kind 44) and `StorageSliceNodeRecord` (kind 45)
 
@@ -432,12 +432,10 @@ writes the old one (kind 43, every code a record) until it is told to pack:
    webapp-v0.6.0. webapp-v0.6.0 reads their records, but takes a catalog entry that lists them
    for one it cannot read. webapp-v0.5.0 and older refuse a version of kind 49, account reads
    included.
-2. Publish the catalog with 48 and 49 in the state1 entry's `kinds`
-   ([catalog-feed.md](catalog-feed.md)), read it back, and wait at least a day: readers fetch the
-   feed once a day. An app without these kinds that takes its owner only from the catalog then
-   skips the entry instead of failing on its records. The explorer without them takes a paid
-   `retiring` entry, or else the owner it shipped with: webapp-v0.6.0 reads that one, while
-   webapp-v0.5.0 and older fail on it after the switch.
+2. Where a catalog is published ([catalog-feed.md](catalog-feed.md)), list every kind the
+   follower will write in its state1 entry, 48 and 49 included, at least a day before the
+   first such record, since readers fetch the feed once a day. A reader that does not know
+   them then sees that it needs a newer version, instead of failing on a record.
 3. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
    for good: a later start goes on so without the option. It refuses, and keeps nothing,

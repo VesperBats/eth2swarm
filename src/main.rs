@@ -550,7 +550,7 @@ enum Command {
         /// Pack the small codes into the slices from the first block above the working copy
         /// on (docs/state1-storage.md, *Small codes*), for good: a later run goes on so
         /// without it. Only after the steps there: a released reader that knows kinds 48 and
-        /// 49, then a catalog that lists them, for at least a day.
+        /// 49, and the catalog, if one is published.
         #[arg(long, requires = "storage_slices")]
         pack_small_codes: bool,
         /// The storage database's cache, in MiB.

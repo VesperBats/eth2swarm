@@ -247,7 +247,8 @@ An update is written:
 - **before** a new dataset or base replaces another: both are listed, the old one
   `retiring`, for the overlap of *Settings*;
 - when a batch is bought, topped up or replaced, so that `paidUntil` stays right;
-- when a dataset ends, or a format brings a new kind;
+- when a dataset ends;
+- at least a day before the first record of a new kind, since readers fetch the feed once a day;
 - otherwise weekly (unless the key is kept off the host, *Settings*), so that an old `updated` shows a publisher that stopped.
 
 The publisher reads each origin record and each batch before it lists them, and refuses an
