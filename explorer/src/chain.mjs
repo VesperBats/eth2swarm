@@ -695,7 +695,8 @@ export class Chain {
    * and `participants` its signature's. `listed`: the role bits of the entries that will be
    * shown (their headers are read ahead, 25 rows' at a time, once one of them is checked). Null when the
    * release names no tip index or no head is within reach; `Missing` when the node returns no
-   * index for the newest blocks; `NoDataset` when the release names one that cannot be read.
+   * index for the newest blocks; `TooFarBehind` when the finalized index ends too far below
+   * them; `NoDataset` when the release names one that cannot be read.
    */
   async addressHead(address, above, listed = 0xff) {
     if (!this.config.addrTip || !above) return null;

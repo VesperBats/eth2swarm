@@ -640,7 +640,7 @@ self.addEventListener('message', async (event) => {
   } catch (e) {
     flushActivity();
     // Its records may have moved to another owner.
-    if (e?.name === 'Missing') catalogSoon(true);
+    if (e?.name === 'Missing' || e?.name === 'TooFarBehind') catalogSoon(true);
     self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis ?? null, worded: e?.worded === true } });
   }
 });
