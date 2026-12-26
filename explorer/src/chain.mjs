@@ -697,6 +697,7 @@ export class Chain {
       const top = await this.#optimistic();
       if (!top) return null;
       let hash = top.blockHash;
+      let number = top.blockNumber; // null where the signed header names none
       let got;
       // A block whose index could not be built has no anchor: its parent's then.
       for (let i = 1; !got; i++) {
@@ -704,9 +705,13 @@ export class Chain {
           got = await addrTip.entries(address, hash, { lastBlock: above.block, lastBlockHash: above.hash });
         } catch (e) {
           if (!e?.noAnchor || i === ANCHOR_TRIES) throw e;
-          hash = (await headReader.tip(hash)).parentHash;
+          const { parentHash, number: n } = await headReader.tip(hash);
+          hash = parentHash;
+          number = n - 1;
         }
       }
+      // The anchor states its number; `hash` is verified, so its header's holds.
+      if (number !== null && got.block !== number) throw Object.assign(new Error(`the index of block ${number} says it is of block ${got.block}`), { name: 'VerifyError' });
       const from = { block: got.block, hash };
       const final = b.trusted.number;
       const entries = got.entries.map(({ block, slot, roles }) => (block > final ? { block, slot, roles, state: 'head', from } : { block, slot, roles, state: 'claim' }));

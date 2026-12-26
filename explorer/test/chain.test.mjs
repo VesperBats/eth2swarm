@@ -1425,6 +1425,13 @@ test('the tip index: a head block without an anchor is passed over, a few at mos
   assert.equal(b.log.filter((x) => x[0] === 'tip entries').length, 4);
 });
 
+test('a tip index that states another block than the head\'s is refused', async () => {
+  const { r, with_ } = headIndex();
+  const { entries } = r.Addr1Tip.prototype;
+  r.Addr1Tip.prototype.entries = async function (...a) { return { ...(await entries.apply(this, a)), block: 104 }; };
+  await assert.rejects(with_().addressHead(addr(7), { block: 98, hash: hash(98) }), { name: 'VerifyError' });
+});
+
 test('the tip index is read only where the release names it, past an index that grows', async () => {
   const above = { block: 98, hash: hash(98) };
   const { log, with_ } = headIndex();
