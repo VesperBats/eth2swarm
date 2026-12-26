@@ -1,0 +1,341 @@
+//! `control seed`: the first state (`docs/control-index.md`, "The first state"). It reads a
+//! copy of state1's storage database for the contracts of a covered kind, then finds their
+//! addresses, which that database has only as hashes. Every phase keeps its place in the
+//! state, so a stopped run goes on.
+
+use std::path::Path;
+use std::time::Instant;
+
+use alloy::primitives::{Address, B256, keccak256};
+use alloy::providers::{DynProvider, Provider};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use tracing::info;
+
+use super::chain::{Chain, Rpc};
+use super::detect::Detector;
+use super::state::{Seed, State};
+use crate::state1::erigon::next_address;
+use crate::state1::storage::Store;
+use crate::state1::storage_replay::call;
+
+/// Contracts read between two saves of the scan's place.
+const SCAN_SAVE: u64 = 200_000;
+/// Accounts per page of the walk (Erigon's own cap).
+const WALK_PAGE: u64 = 8192;
+
+pub struct Options {
+    /// `--accept-unresolved`.
+    pub accept: u64,
+    /// The first block whose logs are read.
+    pub logs_from: u64,
+    /// The most blocks one `eth_getLogs` asks for.
+    pub logs_range: u64,
+    /// Addresses to try.
+    pub addresses: Vec<Address>,
+    /// Walk all accounts for what the logs leave open.
+    pub walk: bool,
+}
+
+/// Slot 0's key in the database.
+fn slot0() -> B256 {
+    keccak256(B256::ZERO)
+}
+
+fn full(v: &[u8]) -> B256 {
+    B256::left_padding_from(v)
+}
+
+/// Phase 1: every contract of a covered kind in the database, by account key.
+pub async fn scan(db: &Store, state: &mut State) -> Result<()> {
+    let Seed::Scan(mut from) = state.meta().seed else {
+        return Ok(());
+    };
+    let (mut read, mut hits, begun) = (0u64, 0u64, Instant::now());
+    let slot0 = slot0();
+    let view = db.view(&[]);
+    loop {
+        let mut some = Vec::new();
+        let (mut n, mut last) = (0u64, None);
+        db.for_each_contract_at_slot(&from, &slot0, |key, v| {
+            n += 1;
+            last = Some(key);
+            if let Some(v) = v {
+                let v = full(v);
+                some.extend(
+                    Detector::ALL
+                        .into_iter()
+                        .filter(|d| d.starts_with(&v))
+                        .map(|d| (key, d)),
+                );
+            }
+            Ok(n < SCAN_SAVE)
+        })?;
+        let mut found = Vec::new();
+        for (key, d) in some {
+            let c = view.contract_of(&key)?.context("a contract just read")?;
+            let read = d
+                .read(async |slot| {
+                    Ok(view
+                        .slot_of(&c, &keccak256(slot))?
+                        .map_or(B256::ZERO, |v| full(&v)))
+                })
+                .await?;
+            if let Some(r) = read {
+                found.push((key, d.kind(), r));
+            }
+        }
+        read += n;
+        hits += found.len() as u64;
+        let next = last.and_then(after);
+        let seed = match next {
+            Some(k) if n == SCAN_SAVE => Seed::Scan(k),
+            _ => Seed::Resolve {
+                logs_from: 0,
+                walk: None,
+            },
+        };
+        state.add_found(&found, seed.clone())?;
+        info!(
+            "control1 seed: {read} contracts read, {hits} of a covered kind ({:.0} s)",
+            begun.elapsed().as_secs_f64()
+        );
+        match seed {
+            Seed::Scan(k) => from = k,
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// The key after `k`, `None` after the last.
+fn after(k: B256) -> Option<B256> {
+    use alloy::primitives::U256;
+    U256::from_be_bytes(k.0)
+        .checked_add(U256::from(1))
+        .map(B256::from)
+}
+
+/// The addresses a log of a proxy factory may name as its new proxy: `ProxyCreation(address)`
+/// (up to 1.2.0) and `ProxyCreation(address,address)` have it in the data's first word, and
+/// from 1.4.1 on in the first indexed topic. The caller keeps the ones that hash to a contract
+/// found, so whoever emitted the log cannot mislead it.
+fn proxies(log: &Value) -> Vec<Address> {
+    let word = |s: &str| {
+        let b = alloy::hex::decode(s).ok()?;
+        (b.len() >= 32 && b[..12].iter().all(|x| *x == 0)).then(|| Address::from_slice(&b[12..32]))
+    };
+    [&log["data"], &log["topics"][1]]
+        .into_iter()
+        .filter_map(|v| v.as_str().and_then(word))
+        .collect()
+}
+
+/// The first topic of either event.
+fn topics() -> [B256; 2] {
+    [
+        keccak256("ProxyCreation(address)"),
+        keccak256("ProxyCreation(address,address)"),
+    ]
+}
+
+/// Phase 2: addresses from the factories' logs, up to the state's block, until none is open.
+async fn resolve_logs(rpc: &DynProvider, state: &mut State, o: &Options) -> Result<()> {
+    let (mut step, begun, mut all) = (o.logs_range.max(1), Instant::now(), 0);
+    let mut last_info = Instant::now();
+    while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
+        let (from, end) = (logs_from.max(o.logs_from), state.meta().block);
+        if from > end || state.unresolved()?.0 == 0 {
+            break;
+        }
+        let to = (from + step - 1).min(end);
+        let filter = json!([{"fromBlock": format!("{from:#x}"), "toBlock": format!("{to:#x}"),
+                             "topics": [topics()]}]);
+        // A node that finds a range too large says so with an error: a smaller one then, and
+        // one block's logs with the usual retries.
+        let logs: Value = if to == from {
+            call(rpc, "eth_getLogs", filter).await?
+        } else {
+            match rpc
+                .raw_request::<_, Value>("eth_getLogs".into(), &filter)
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!("logs of blocks {from}..={to}: {e:#}; asking for half");
+                    step = (to - from).div_ceil(2);
+                    continue;
+                }
+            }
+        };
+        let candidates: Vec<Address> = logs
+            .as_array()
+            .with_context(|| format!("logs of blocks {from}..={to}: {logs}"))?
+            .iter()
+            .flat_map(proxies)
+            .collect();
+        all += state.resolve(
+            &candidates,
+            Seed::Resolve {
+                logs_from: to + 1,
+                walk,
+            },
+        )?;
+        step = (step * 2).min(o.logs_range.max(1));
+        if last_info.elapsed().as_secs() >= 60 {
+            last_info = Instant::now();
+            info!(
+                "control1 seed: logs to block {to} of {end}, {all} addresses found ({:.0} s)",
+                begun.elapsed().as_secs_f64()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Phase 3, when asked for: every account of the node, for the contracts no log names.
+async fn resolve_walk(rpc: &DynProvider, state: &mut State) -> Result<()> {
+    while let Seed::Resolve { logs_from, walk } = state.meta().seed.clone() {
+        let Some(from) = walk.unwrap_or(Some(Address::ZERO)) else {
+            break;
+        };
+        if state.unresolved()?.0 == 0 {
+            break;
+        }
+        let r = call(
+            rpc,
+            "debug_accountRange",
+            json!([
+                format!("{:#x}", state.meta().block),
+                from,
+                WALK_PAGE,
+                true,
+                true
+            ]),
+        )
+        .await?;
+        let page: Vec<Address> = r["accounts"]
+            .as_object()
+            .with_context(|| format!("debug_accountRange from {from}: no accounts in {r}"))?
+            .keys()
+            .map(|a| a.parse().with_context(|| format!("an account: {a}")))
+            .collect::<Result<_>>()?;
+        let next = match r["next"].as_str() {
+            Some(n) if !n.is_empty() => Some(next_address(n)?),
+            _ => None,
+        };
+        ensure!(
+            next.is_none_or(|n| n > from),
+            "debug_accountRange from {from} goes on at {next:?}"
+        );
+        state.resolve(
+            &page,
+            Seed::Resolve {
+                logs_from,
+                walk: Some(next),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Seeds the state in `dir` from the storage database in `db`, or goes on with it.
+pub async fn run(
+    db: &Path,
+    cache: usize,
+    dir: &Path,
+    chain_id: u64,
+    rpc: DynProvider,
+    o: &Options,
+) -> Result<State> {
+    let begun = State::open(dir)?;
+    let mut state = match begun {
+        Some(s) if !matches!(s.meta().seed, Seed::Scan(_)) => s,
+        begun => {
+            ensure!(db.exists(), "no storage database at {}", db.display());
+            let store = Store::open(db, cache)?;
+            let (block, hash) = store
+                .at()?
+                .with_context(|| format!("{} is of no block yet", db.display()))?;
+            let mut state = match begun {
+                Some(s) => {
+                    ensure!(
+                        (s.meta().block, s.meta().hash) == (block, hash),
+                        "{} is of block {block}, the state was begun at block {}",
+                        db.display(),
+                        s.meta().block
+                    );
+                    s
+                }
+                None => State::create(dir, chain_id, block, hash)?,
+            };
+            scan(&store, &mut state).await?;
+            state
+        }
+    };
+    ensure!(
+        state.meta().chain_id == chain_id,
+        "the state is of chain {}, not {chain_id}",
+        state.meta().chain_id
+    );
+    if matches!(state.meta().seed, Seed::Resolve { .. }) {
+        // The node must know the block, by the hash the database has: the addresses come
+        // from it, and a node of another chain would name none.
+        let b = Rpc(rpc.clone()).block(state.meta().block).await?;
+        ensure!(
+            b.hash == state.meta().hash,
+            "the node's block {} is {}, the database's {}",
+            b.number,
+            b.hash,
+            state.meta().hash
+        );
+        let seed = state.meta().seed.clone();
+        state.resolve(&o.addresses, seed)?;
+        resolve_logs(&rpc, &mut state, o).await?;
+        if o.walk {
+            resolve_walk(&rpc, &mut state).await?;
+        }
+        let (unresolved, left_out) = state.unresolved()?;
+        ensure!(
+            left_out <= o.accept,
+            "{unresolved} contracts have no address yet, {left_out} of them with controllers, \
+             which a base would leave out (their account keys: {:?}, …). Give their addresses \
+             with --addresses, look at every account with --walk-accounts, or accept the gap \
+             with --accept-unresolved {left_out}; the base states it",
+            state.some_unresolved(5)?
+        );
+        state.save(|m| m.seed = Seed::Done { accepted: left_out })?;
+    }
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proxy_is_read_from_either_form_of_the_event() {
+        let w = |n: u8| format!("{}{}", "0".repeat(24), format!("{n:02x}").repeat(20));
+        let a = Address::repeat_byte;
+        let t = "0x00";
+        // 1.0.0 to 1.2.0: the proxy alone; 1.3.0: with the singleton, both in the data.
+        let old = json!({"topics": [t], "data": format!("0x{}", w(1))});
+        assert_eq!(proxies(&old), vec![a(1)]);
+        let v130 = json!({"topics": [t], "data": format!("0x{}{}", w(1), w(2))});
+        assert_eq!(proxies(&v130), vec![a(1)]);
+        // 1.4.1 and later: the proxy indexed, the singleton in the data.
+        let v141 = json!({"topics": [t, format!("0x{}", w(1))], "data": format!("0x{}", w(2))});
+        assert!(proxies(&v141).contains(&a(1)));
+        let junk = json!({"topics": [t, format!("0x{}", "ff".repeat(32))], "data": "0x01"});
+        assert!(proxies(&junk).is_empty());
+        assert_eq!(
+            topics()[1].to_string(),
+            "0x4f51faf6c4561ff95f067657e43439f0f856d97c04d9ec9070a6199ad418e235"
+        );
+    }
+
+    #[test]
+    fn the_key_after_the_last_is_none() {
+        assert_eq!(after(B256::ZERO), Some(B256::with_last_byte(1)));
+        assert_eq!(after(B256::repeat_byte(0xff)), None);
+    }
+}

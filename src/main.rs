@@ -6,6 +6,7 @@ mod catalog;
 mod chain;
 mod checkpoints;
 mod client;
+mod control1;
 mod devnet;
 mod explorer_check;
 mod follow;
@@ -1233,6 +1234,12 @@ enum Command {
         /// A release skipped so is not copied by a later run either.
         #[arg(long)]
         newest_only: bool,
+    },
+    /// The control index (docs/control-index.md): which contracts an address can act on. So far
+    /// the Safes it is an owner of.
+    Control {
+        #[command(subcommand)]
+        command: control1::cli::Command,
     },
     /// The catalog feed: where the datasets are and what each covers, for any app
     /// (docs/catalog-feed.md). Builds, checks, publishes and reads it.
@@ -2649,6 +2656,9 @@ async fn main() -> Result<()> {
             );
         }
         Command::Wasp(opts) => wasp::run(opts).await?,
+        Command::Control { command } => {
+            control1::cli::run(&bee, provider.erased(), command).await?
+        }
         Command::Catalog { command } => catalog::run(&bee, command).await?,
         Command::SitePublish {
             dir,
