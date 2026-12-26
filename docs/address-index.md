@@ -1174,8 +1174,8 @@ receipts on top for log roles.
   transaction when it is opened. If post-merge history expiry follows, Swarm takes over
   block ranges as they leave the devp2p window.
 - **Head of chain.** The index runs up to about 32 minutes behind. A wallet that needs "paid just
-  now" uses RPC or a light client for the last blocks until the tip index (*Tip index
-  (unfinalized blocks)*, a design sketch) covers them.
+  now" uses RPC or a light client for the last blocks, or the tip index (*Tip index
+  (unfinalized blocks)*) where a release's config names it.
 - **Privacy default.** `T` sets the k-anonymity of a single bucket request, but a whole
   lookup can be intersected across slices (see *Design constraints*). A wallet may fetch
   decoy buckets or use its own Bee node; how much that buys is open.

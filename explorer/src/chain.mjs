@@ -725,7 +725,9 @@ export class Chain {
       const entries = got.entries.map(({ block, slot, roles }) => ({ block, slot, roles, state: block > final ? 'head' : 'claim', ...(block > trusted ? { from } : {}) }));
       const ahead = entries.filter((e) => e.roles & listed).slice(0, READ_AHEAD).filter((e) => e.from && got.block - e.block < TIP_WALK_MAX).at(-1);
       if (ahead && this.headReader === headReader) {
-        this.ahead.set(`${address}:${hash}`, () => this.#readAhead(headReader, got.pieces, ahead.block));
+        const key = `${address}:${hash}`;
+        this.ahead.delete(key); // renewed: the last to be let go
+        this.ahead.set(key, () => this.#readAhead(headReader, got.pieces, ahead.block));
         while (this.ahead.size > AHEAD_KEPT) this.ahead.delete(this.ahead.keys().next().value);
       }
       return { entries, from, roles: got.roles, signed: top.blockNumber, slot: top.signatureSlot, participants: top.participants };
@@ -752,13 +754,13 @@ export class Chain {
     const { block, hash } = entry.from;
     const reader = this.headReader;
     const count = block - entry.block + 1;
-    if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is newer than those this node's archive holds, and too far below the head to be checked`), { name: 'BelowHead' });
+    if (!reader || count > TIP_WALK_MAX) throw Object.assign(new Error(`block ${entry.block} is too far below the head to be checked before it is in the archive of final blocks`), { name: 'BelowHead' });
     const key = `${address}:${hash}`;
     this.ahead.get(key)?.();
     this.ahead.delete(key);
     const { headers } = await reader.tips({ blockNumber: block, blockHash: hash }, count, null);
     const header = headers.find((x) => x.number === entry.block);
-    if (!header) throw Object.assign(new Error(`block ${entry.block} is newer than those this node's archive holds, and it did not return the headers from the head down to it`), { name: 'Missing' });
+    if (!header) throw Object.assign(new Error(`block ${entry.block} is not in the archive of final blocks yet, and this node did not return the headers from the head down to it`), { name: 'Missing' });
     return this.#tipBlock(reader, header, options);
   }
 
