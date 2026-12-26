@@ -428,12 +428,16 @@ kind 49 whose cover holds the block's slice, and is missing at the versions befo
 record tells a reader which format a block has, so one reader serves both. The follower
 writes the old one (kind 43, every code a record) until it is told to pack:
 
-1. Release a reader of kinds 43 and 49. Readers released before this (webapp-v0.5.0 and
-   older) refuse a version of kind 49, account reads included, so this comes first.
-2. Publish the catalog with 48 and 49 in the state1 entry's `kinds` ([catalog-feed.md](catalog-feed.md),
-   *An entry*), so that a reader without them skips the entry instead of failing on its
-   records. webapp-v0.6.0 reads both kinds but does not know them in a catalog: it then keeps
-   the state1 owner it shipped with.
+1. Release a reader that takes kinds 43 and 49 and knows 48 and 49 in a catalog: a release after
+   webapp-v0.6.0. webapp-v0.6.0 reads their records, but takes a catalog entry that lists them
+   for one it cannot read. webapp-v0.5.0 and older refuse a version of kind 49, account reads
+   included.
+2. Publish the catalog with 48 and 49 in the state1 entry's `kinds`
+   ([catalog-feed.md](catalog-feed.md)), read it back, and wait at least a day: readers fetch the
+   feed once a day. An app without these kinds that takes its owner only from the catalog then
+   skips the entry instead of failing on its records. The explorer without them takes a paid
+   `retiring` entry, or else the owner it shipped with: webapp-v0.6.0 reads that one, while
+   webapp-v0.5.0 and older fail on it after the switch.
 3. Start the follower once with `--pack-small-codes`. It packs from the first block above its
    finalized copy on and keeps that block as `codes_from` in the directory's `slices.json`,
    for good: a later start goes on so without the option. It refuses, and keeps nothing,
