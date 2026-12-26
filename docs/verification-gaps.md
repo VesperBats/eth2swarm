@@ -87,7 +87,7 @@ on the importer's word and are marked so. An entry whose only roles are unchecke
 rests on the importer as a trace entry does. An entry of the finalized index
 newer than the verified block, or older than the explorer's blocks, stays marked as the index's claim. Like tx1, the index
 reaches only the finalized block. Where the release's config says `addrTip`, the blocks past it
-come from addr1's tip index, which the head's publisher writes under a key of its own, without
+come from addr1's tip index, which is under the head publisher's key (on mainnet the importer's too), without
 `TRACE`, `EMITTER` and `WORD`; its entries are checked the same way, against blocks reached by
 parent hash from the head the sync committee signed, up to 256 blocks below it.
 

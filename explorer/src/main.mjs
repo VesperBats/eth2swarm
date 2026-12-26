@@ -2283,7 +2283,7 @@ const pages = {
         'A dropped role: a check confirms the roles an entry claims, not that it claims all of them. An entry left with none of its from, to and authorization roles is hidden from "Only transactions", though it still shows under "Every appearance".',
         'One view: different readers could be served different lists.',
         app.config.addrTip
-          ? 'Blocks not final yet: listed apart, from an index the head\'s publisher writes, another key than the importer\'s. It leaves out internal calls, log emitters and words in data, and its rows are checked like the others, up to 256 blocks below the head.'
+          ? 'Blocks not final yet: listed apart, from an index the head\'s publisher writes. It leaves out internal calls, log emitters and words in data, and its rows are checked like the others, up to 256 blocks below the head.'
           : 'Head blocks: like tx1, the index reaches the finalized block.',
         'Nothing before the index\'s first block is claimed.',
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
