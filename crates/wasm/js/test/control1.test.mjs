@@ -272,7 +272,9 @@ test('a kind the module does not know is left out, and said', async () => {
   const json = c._json.bind(c);
   c._json = (...args) => {
     const r = json(...args);
-    return Array.isArray(r?.entries) ? { ...r, entries: r.entries.map((e) => ({ ...e, kind: 7 })) } : r;
+    if (!Array.isArray(r?.records)) return r;
+    const other = (x) => ({ ...x, entries: x.entries?.map((e) => ({ ...e, kind: 7 })) });
+    return { ...r, records: r.records.map(other) };
   };
   await assert.rejects(c.candidates(meta.few, head), (e) => e instanceof VerifyError && /kind 7/.test(e.message));
 });

@@ -133,7 +133,8 @@ export class Control1 extends SlicedIndex {
    *   had a part in it), for any `'noAccount'`;
    * - `{ result: 'unproven', error }`: a record is missing or wrong, the version has no
    *   storage, or `owner()` could not be run (an opcode the
-   *   module does not know, out of gas, no address after calls to other contracts) or reads more than `READ_BUDGET`. This says
+   *   module does not know, out of gas, no address after calls to other contracts
+   *   or with a coinbase of the contract's own code) or reads more than `READ_BUDGET`. This says
    *   nothing about the claim. A record may be there later or at another source; the others need another
    *   block or a newer module, if anything helps.
    */
