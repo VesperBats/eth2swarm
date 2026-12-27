@@ -5,7 +5,10 @@
 use alloy_primitives::{Address, B256};
 use anyhow::{Result, ensure};
 
-pub use ethswarm_format::addr::tip::*;
+pub use ethswarm_format::addr::tip::{
+    ANCHOR_GROUPS, Anchor, BLOCK_LEVEL, Bucket, GROUP_BLOCKS, GROUP_LEVEL, Named, Piece, TIP_ROLES,
+    anchor_id, bucket_id, first_covered, first_of, paged, shape, spilled,
+};
 
 use super::cover::bucket_of;
 use super::layout::{AddressRecord, BucketBody};

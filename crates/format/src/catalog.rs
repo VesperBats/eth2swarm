@@ -442,8 +442,12 @@ mod tests {
         assert_eq!(s.batches.len(), 2);
     }
 
-    /// Every `pub const KIND_…` of `src/state1`, read from the source: a new one that is not
-    /// added to `known_kinds` would make a reader skip an entry it can read.
+    /// state1's kinds that have a codec here and that no reader reads yet. A kind moves from
+    /// here to `known_kinds` with the first reader that reads it.
+    const STATE1_NOT_READ_YET: [u64; 0] = [];
+
+    /// Every `pub const KIND_…` of `src/state1`, read from the source, is in `known_kinds` or
+    /// named above: one forgotten in both would make a reader skip an entry it can read.
     #[test]
     fn knows_every_kind_of_state1() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/state1");
@@ -462,7 +466,10 @@ mod tests {
             }
         }
         kinds.sort();
-        assert_eq!(kinds, Dataset::State1.known_kinds());
+        let mut accounted = Dataset::State1.known_kinds().to_vec();
+        accounted.extend(STATE1_NOT_READ_YET);
+        accounted.sort();
+        assert_eq!(kinds, accounted);
     }
 
     #[test]
