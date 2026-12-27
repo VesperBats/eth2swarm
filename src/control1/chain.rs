@@ -118,7 +118,12 @@ impl Chain for Rpc {
         let data = alloy::hex::encode_prefixed(ownable::OWNER_CALL);
         let params = json!([{"to": contract, "data": data}, {"blockHash": at}]);
         let ends = |code, m: &str| call_failed(code, m) || not_run(m);
-        let v = match call_unless(&self.0, "eth_call", params, ends).await? {
+        let mut said = call_unless(&self.0, "eth_call", params.clone(), ends).await?;
+        if said.as_ref().is_err_and(|(_, m)| timed_out(m)) {
+            // A busy node says it of any call: once more.
+            said = call_unless(&self.0, "eth_call", params, ends).await?;
+        }
+        let v = match said {
             Ok(v) => v,
             Err((code, m)) if call_failed(code, &m) => return Ok(Said::Nothing),
             Err((_, m)) => return Ok(Said::NotRun(m)),
@@ -159,18 +164,21 @@ fn call_failed(code: i64, message: &str) -> bool {
         .any(|w| m.contains(w))
 }
 
+/// Whether a node stopped a call at its time limit.
+fn timed_out(message: &str) -> bool {
+    message
+        .to_lowercase()
+        .contains("execution aborted (timeout")
+}
+
 /// Whether an error of a node says that it did not run the code to its end: its time or gas
 /// limit, or an opcode it does not know ([`call_failed`] comes first).
 fn not_run(message: &str) -> bool {
     let m = message.to_lowercase();
-    [
-        "execution aborted (timeout",
-        "out of gas",
-        "gas uint64 overflow",
-        "invalid opcode",
-    ]
-    .iter()
-    .any(|w| m.contains(w))
+    timed_out(&m)
+        || ["out of gas", "gas uint64 overflow", "invalid opcode"]
+            .iter()
+            .any(|w| m.contains(w))
 }
 
 /// Who an `OwnershipTransferred` log says owns the contract that emitted it, `None` inside
@@ -330,6 +338,10 @@ mod tests {
         asserter.push_failure_msg("bad gateway");
         asserter.push_success(&json!(w(5)));
         asserter.push_failure_msg("invalid opcode: INVALID");
+        // At its time limit a node is asked once more.
+        asserter.push_failure_msg("execution aborted (timeout = 5s)");
+        asserter.push_success(&json!(w(5)));
+        asserter.push_failure_msg("execution aborted (timeout = 5s)");
         asserter.push_failure_msg("execution aborted (timeout = 5s)");
         let rpc = Rpc(alloy::providers::Provider::erased(
             alloy::providers::ProviderBuilder::new().connect_mocked_client(asserter),
@@ -339,6 +351,8 @@ mod tests {
             Said::Owner(a(5))
         );
         assert_eq!(rpc.owner(B256::ZERO, a(1)).await.unwrap(), Said::Nothing);
+        let said = rpc.owner(B256::ZERO, a(1)).await.unwrap();
+        assert_eq!(said, Said::Owner(a(5)));
         let said = rpc.owner(B256::ZERO, a(1)).await.unwrap();
         assert!(matches!(said, Said::NotRun(_)), "{said:?}");
         assert!(rpc.owner(B256::ZERO, a(1)).await.is_err(), "no answer");

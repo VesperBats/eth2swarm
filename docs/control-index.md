@@ -305,7 +305,7 @@ A call that fails further in, because the module does not know an opcode, looks 
 like any failed call. If the contract then gives no address, the reader calls the entry
 unproven, also where the inner contract simply has no `owner()`. In rarer cases it cannot tell,
 and the answer may be wrong: the contract catches the failure and answers with zero or another
-address, it calls itself or the block's coinbase, or it uses a precompile the module does not
+address, it calls itself, or it uses a precompile the module does not
 know, which looks like an account without code. To close that gap the module would have to
 report such calls. After a fork, an app must ship a module that knows it.
 

@@ -310,6 +310,13 @@ pub async fn run(
     o: &Options,
 ) -> Result<Option<State>> {
     let begun = State::open(dir)?;
+    if let Some(s) = &begun {
+        ensure!(
+            s.meta().chain_id == chain_id,
+            "the state is of chain {}, not {chain_id}",
+            s.meta().chain_id
+        );
+    }
     let mut state = match begun {
         Some(s) if !matches!(s.meta().seed, Seed::Scan(_)) => s,
         begun => {
@@ -334,11 +341,6 @@ pub async fn run(
             state
         }
     };
-    ensure!(
-        state.meta().chain_id == chain_id,
-        "the state is of chain {}, not {chain_id}",
-        state.meta().chain_id
-    );
     ensure!(
         o.pass <= state.meta().pass || !matches!(state.meta().seed, Seed::Done { .. }),
         "the seed is done: --pass cannot reopen it; begin another state"

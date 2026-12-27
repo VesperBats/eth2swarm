@@ -122,7 +122,8 @@ export class Control1 extends SlicedIndex {
    *   Safe on a listed singleton. For a proxy: it is in the admin slot of EIP-1967. The storage
    *   says so in both; `codeHash` is the contract's, for a caller that also wants to know the
    *   code which reads that storage. For an owner: the contract's own `owner()` answers it;
-   * - `{ result: 'refuted', reason, block, blockHash }`: proved not to be. `reason` for a Safe
+   * - `{ result: 'refuted', reason, block, blockHash }`: proved not to be, but for
+   *   an owner within the limits of docs/control-index.md (*Client lookup*). `reason` for a Safe
    *   `'notOnList'` (with `singleton`, `version`, `l2`) or `'notListed'` (no Safe on a listed
    *   singleton), for a proxy `'noAdmin'` or `'otherAdmin'` (with `admin`), for an owner
    *   `'otherOwner'` (with `owner`), `'noOwner'` (it answers zero) or `'noAnswer'` (it reverts,
@@ -190,6 +191,7 @@ export class Control1 extends SlicedIndex {
     let rounds = 0;
     let others = false;
     const state = async ({ accounts, slots, code }) => {
+      const first = rounds++ === 0;
       left -= accounts.length + slots.length + code.length;
       if (left < 0) {
         const e = new Error(`owner() of ${contract} reads more than ${READ_BUDGET} items of state`);
@@ -200,7 +202,11 @@ export class Control1 extends SlicedIndex {
       const byHash = new Set(code.map((c) => c.from[0]).filter((x) => !accounts.includes(x)));
       const [codes, values] = await Promise.all([
         Promise.all([
-          ...accounts.map(async (address) => ({ address, ...(await withCode(address)) })),
+          // At first only the contract's: a call into the coinbase then asks for its code.
+          ...accounts.map(async (address) => ({
+            address,
+            ...(await (first && !sameAddress(address, contract) ? read('account', address) : withCode(address))),
+          })),
           // Code a run asked for: without it there is no answer (`Missing`).
           ...[...byHash].map(async (address) => ({ address, ...(await read('code', address)) })),
         ]),
@@ -209,7 +215,7 @@ export class Control1 extends SlicedIndex {
           return list.map((slot) => ({ address, slot, value: r.slots?.get(slot) ?? 0n }));
         })),
       ]);
-      others ||= rounds++ > 0 && codes.some((c) => c.code?.length && !sameAddress(c.address, contract));
+      others ||= codes.some((c) => c.code?.length && !sameAddress(c.address, contract));
       return {
         stateRoot: header.stateRoot,
         accounts: codes.filter((c) => accounts.includes(c.address)).map((c) => ({ address: c.address, account: c.account })),
@@ -217,7 +223,7 @@ export class Control1 extends SlicedIndex {
         code: codes.filter((c) => c.code?.length).map((c) => c.code),
       };
     };
-    // Code that is not there fails only a call that asks for it: the coinbase's never runs.
+    // Code that is not there fails only a run that asks for it.
     const withCode = (address) => read('code', address).catch((e) => {
       if (!(e instanceof Missing)) throw e;
       return read('account', address);

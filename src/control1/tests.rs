@@ -195,6 +195,21 @@ async fn every_head_says_who_owns_what_and_more_only_until_the_proof() {
         assert_eq!(check_sample(&chain, &other).await.unwrap(), (0, all));
     }
     assert_eq!(bases, [4, 9, 14].into());
+    // An owner() the node does not run is unchecked; if it runs none, that is an error.
+    let r = reader(&out);
+    let report = r.verify(&r.head_at(UNITS).await.unwrap(), 1).await.unwrap();
+    let owned = report
+        .sample
+        .iter()
+        .filter(|(_, _, e)| e.kind == super::OWNER);
+    let owned: Vec<Address> = owned.map(|(_, _, e)| e.contract).collect();
+    let mut stuck = chain.clone();
+    stuck.stuck.insert(owned[0]);
+    let n = owned.iter().filter(|a| **a == owned[0]).count() as u64;
+    assert_eq!(check_sample(&stuck, &report).await.unwrap(), (0, n));
+    stuck.stuck.extend(&owned);
+    let e = check_sample(&stuck, &report).await.unwrap_err();
+    assert!(e.to_string().contains("of none to its end"), "{e:#}");
     assert!(stale > 0, "the story has owners removed between bases");
     // The head for a finalized block, and one after the last.
     let r = reader(&out);

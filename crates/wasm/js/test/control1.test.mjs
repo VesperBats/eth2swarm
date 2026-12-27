@@ -399,7 +399,14 @@ test('an owner is proved by running owner() over proved state', async () => {
     const r = await check({ [contract]: { code: outer }, [target]: { code: inner } });
     assert.deepEqual([r.result, r.error?.name], ['unproven', 'EvmError'], `${outer} ${inner}`);
   }
-  // Each read that failed leaves it open, but for the coinbase's code, which never runs.
+  // The coinbase is another contract too.
+  const coinbase = `0x${'22'.repeat(20)}`;
+  for (const [inner, result] of [['0x0c', 'unproven'], [code, 'controls']]) {
+    const outer = proxy.replace(target.slice(2), coinbase.slice(2));
+    const r = await check({ [contract]: { code: outer, slots: { 0: BigInt(me) } }, [coinbase]: { code: inner } });
+    assert.equal(r.result, result, `the coinbase: ${inner}`);
+  }
+  // Each read that failed leaves it open.
   for (const missing of new Set(log)) {
     const r = await check(behind, { missing: [missing] });
     const needed = !missing.startsWith('code') || missing.includes(contract) || missing.includes(target);

@@ -361,15 +361,27 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
             let chain = Rpc(rpc);
             let head = head(&r, &chain, source.units).await?;
             let found = r.lookup(address, &head).await?;
+            for e in &found.entries {
+                ensure!(
+                    head.kinds.iter().any(|k| k.kind == e.kind),
+                    "the index is malformed: an entry of kind {}, which its head does not cover",
+                    e.kind
+                );
+            }
             // An entry of a kind or rule this build does not know is not judged by another.
             let (entries, unknown): (Vec<&super::layout::Entry>, Vec<_>) = found
                 .entries
                 .iter()
                 .partition(|e: &&super::layout::Entry| knows(&head.kinds, e.kind));
+            let newest = if check {
+                Some(chain.latest().await?)
+            } else {
+                None
+            };
             for e in &entries {
                 let name = ethswarm_verify::control1::kind_name(e.kind).unwrap_or("unknown kind");
-                let checked = if check {
-                    check_entry(&chain, address, e).await?
+                let checked = if let Some(newest) = &newest {
+                    check_entry(&chain, newest, address, e).await?
                 } else {
                     String::new()
                 };
@@ -491,9 +503,13 @@ async fn served(rpc: &DynProvider, chain_id: u64) -> Result<()> {
     Ok(())
 }
 
-/// What the chain's newest state says of one entry of `address`.
-async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) -> Result<String> {
-    let newest = chain.latest().await?;
+/// What the chain's state at block `newest` says of one entry of `address`.
+async fn check_entry(
+    chain: &Rpc,
+    newest: &super::chain::Block,
+    address: Address,
+    e: &super::layout::Entry,
+) -> Result<String> {
     let n = newest.number;
     let named = |what: &str, is: Option<Address>| match is {
         Some(a) if a == address => format!("  {what} at block {n}"),

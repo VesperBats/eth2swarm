@@ -364,8 +364,10 @@ pub fn knows(covered: &[KindRule], kind: u8) -> bool {
 /// an event's word, which the contract may not stand by: how many `owner()` contradicts is
 /// returned, and no error; with it, how many entries are left
 /// unchecked: the node did not run `owner()` to its end, or this build does not know the rule.
+/// An error if several owners were sampled and it ran none.
 pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, u64)> {
     let (mut contradicted, mut unchecked) = (0, 0);
+    let (mut ran, mut stopped) = (0, 0);
     for (p, fp, e) in &report.sample {
         let rec = report
             .parts
@@ -384,9 +386,11 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
                 Said::NotRun(why) => {
                     tracing::warn!("owner() of {}: {why}", e.contract);
                     unchecked += 1;
+                    stopped += 1;
                     continue;
                 }
             };
+            ran += 1;
             contradicted += u64::from(!same);
             continue;
         }
@@ -410,5 +414,10 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
             rec.last_block()
         );
     }
+    // Some contracts never end; that none did is the node.
+    ensure!(
+        ran > 0 || stopped < 2,
+        "{stopped} owner entries sampled, and the node ran owner() of none to its end"
+    );
     Ok((contradicted, unchecked))
 }

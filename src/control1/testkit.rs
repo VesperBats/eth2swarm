@@ -28,6 +28,8 @@ pub struct TestChain {
     blocks: Vec<(Block, Slots, Changes)>,
     /// Per block, the owners its logs name.
     transfers: Vec<Transfers>,
+    /// Contracts whose `owner()` the node does not run to its end.
+    pub stuck: BTreeSet<Address>,
 }
 
 /// One block's writes.
@@ -252,6 +254,9 @@ impl Chain for TestChain {
 
     /// As its events say.
     async fn owner(&self, at: B256, contract: Address) -> Result<Said> {
+        if self.stuck.contains(&contract) {
+            return Ok(Said::NotRun("out of gas".into()));
+        }
         let n = self.blocks.iter().position(|b| b.0.hash == at);
         let owners = self.owners(n.context("no block of that hash")? as u64);
         let owner = owners.get(&contract).copied().flatten();
