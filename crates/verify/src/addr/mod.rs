@@ -4,3 +4,4 @@
 pub use ethswarm_format::addr::cover;
 pub use ethswarm_format::addr::layout;
 pub mod read;
+pub mod tip;

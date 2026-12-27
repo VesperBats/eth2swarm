@@ -68,6 +68,8 @@ moves to Myotis, except `ethswarm-format`, which stays here (app plan, *Owner de
   search, slice descriptors; `searchSorted`, the binary search over a paged bucket).
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
+- `crates/wasm/js/addr1-tip.mjs`: `Addr1Tip` ([wasm-readers.md](wasm-readers.md), *addr1's tip
+  index*).
 - `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
 - `crates/wasm/js/catalog.mjs`: the newest catalog of a feed, checked, or the kept copy, and
   which entry to read for what ([wasm-readers.md](wasm-readers.md), *The catalog*).
