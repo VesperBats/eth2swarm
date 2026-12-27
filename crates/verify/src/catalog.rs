@@ -66,8 +66,9 @@ impl Dataset {
             Dataset::State1 => &[
                 21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49,
             ],
-            // lc1's optimistic records, blocks1's tip records, plain and packed.
-            Dataset::Head => &[18, 27, 29],
+            // addr1's tip index (anchor, bucket), which the head publisher signs; lc1's
+            // optimistic records; blocks1's tip records, plain and packed.
+            Dataset::Head => &[7, 8, 18, 27, 29],
         }
     }
 }
@@ -462,6 +463,15 @@ mod tests {
         }
         kinds.sort();
         assert_eq!(kinds, Dataset::State1.known_kinds());
+    }
+
+    #[test]
+    fn knows_the_kinds_of_addr1s_tip_index() {
+        use crate::addr::tip::{KIND_ANCHOR, KIND_BUCKET};
+        let known = Dataset::Head.known_kinds();
+        for kind in [KIND_ANCHOR, KIND_BUCKET] {
+            assert!(known.contains(&kind.into()), "{kind}");
+        }
     }
 
     #[test]
