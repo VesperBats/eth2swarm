@@ -236,7 +236,7 @@ impl AddressRecord {
 
 /// Records must be ascending by fingerprint (records with equal fingerprints are ordered by
 /// address, which a reader cannot see).
-fn check_fp_order(records: &[AddressRecord]) -> Result<()> {
+pub(crate) fn check_fp_order(records: &[AddressRecord]) -> Result<()> {
     ensure!(
         records.windows(2).all(|w| w[0].fp <= w[1].fp),
         "address records not ascending by fingerprint"

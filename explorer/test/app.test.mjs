@@ -117,6 +117,9 @@ test('config', () => {
   assert.equal(c.anchor.root, H);
   assert.equal(c.owners.lc1, A.toLowerCase());
   assert.equal(c.owners.blocks1, null);
+  assert.equal(c.addrTip, false);
+  assert.equal(parseConfig(JSON.stringify({ ...JSON.parse(ok), addrTip: true })).addrTip, true);
+  assert.throws(() => parseConfig(JSON.stringify({ ...JSON.parse(ok), addrTip: 'yes' })), /addrTip/);
   assert.throws(() => parseConfig('{'), /not JSON/);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 0, anchor: { period: 1, root: H } })), /chain/);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x1' } })), /anchor/);

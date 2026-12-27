@@ -549,7 +549,8 @@ enum Command {
         storage_slices: Option<std::path::PathBuf>,
         /// Pack the small codes into the slices from the first block above the working copy
         /// on (docs/state1-storage.md, *Small codes*), for good: a later run goes on so
-        /// without it. Only once a released reader takes version records of kind 49.
+        /// without it. Only after the steps there: a released reader that knows kinds 48 and
+        /// 49, and the catalog, if one is published.
         #[arg(long, requires = "storage_slices")]
         pack_small_codes: bool,
         /// The storage database's cache, in MiB.
@@ -671,6 +672,10 @@ enum Command {
         /// kind 29).
         #[arg(long, value_enum)]
         blocks1_codec: Option<blocks1::pack::Compression>,
+        /// Also publish addr1's tip index of each block (docs/address-index.md, "Tip index
+        /// (unfinalized blocks)"), on the same batch.
+        #[arg(long)]
+        addr_tip: bool,
     },
     /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
     /// every finalized block from --from on, streamed to Bee, or with --out written to one
@@ -2003,6 +2008,7 @@ async fn main() -> Result<()> {
             concurrency,
             max_fill,
             blocks1_codec,
+            addr_tip,
         } => {
             let args = head::HeadArgs {
                 state,
@@ -2014,6 +2020,7 @@ async fn main() -> Result<()> {
                 grace_days: addr::stamps::GRACE_DAYS,
                 slot_secs: addr::stamps::SLOT_SECS,
                 codec: blocks1_codec,
+                addr_tip,
             };
             head::cli(&provider, &bee, &key, args).await?;
         }
