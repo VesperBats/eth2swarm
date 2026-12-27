@@ -1,14 +1,55 @@
-//! Reading addr1's **tip index** for one address: which bucket of a piece is its, and its
-//! records there. The records and files themselves are the format crate's, re-exported here.
+//! Reading addr1's **tip index**: the pieces above a finalized index, and for one address its
+//! bucket of a piece and its records there. The records and files themselves are the format
+//! crate's, re-exported here.
 
-use alloy_primitives::Address;
-use anyhow::Result;
+use alloy_primitives::{Address, B256};
+use anyhow::{Result, ensure};
 
 pub use ethswarm_format::addr::tip::*;
 
 use super::cover::bucket_of;
 use super::layout::{AddressRecord, BucketBody};
 use super::read::{BucketHit, address_hash, records_of};
+
+/// The pieces a reader adds to a finalized index that ends at block `last`, hash
+/// `last_hash` (the last of a unit), newest first, and the hash of the block whose anchor
+/// goes on below, if `anchor` does not reach that far down. An error when `anchor`'s
+/// chain does not hold that block: the two indexes disagree. None when the finalized
+/// index reaches as far; one that reaches past its block is not compared.
+pub fn above(anchor: &Anchor, last: u64, last_hash: &B256) -> Result<(Vec<Piece>, Option<B256>)> {
+    ensure!(
+        (last + 1).is_multiple_of(GROUP_BLOCKS),
+        "a finalized index that ends at block {last}, inside a group"
+    );
+    if last >= anchor.block {
+        ensure!(
+            last > anchor.block || anchor.hash() == *last_hash,
+            "block {last} is {} at the head, and {last_hash} in the finalized index",
+            anchor.hash()
+        );
+        return Ok((Vec::new(), None));
+    }
+    let mut pieces = anchor.pieces();
+    let first = anchor.first_block();
+    if last + 1 < first {
+        return Ok((pieces, Some(anchor.below)));
+    }
+    let at = if last + 1 == first {
+        anchor.below
+    } else {
+        // A group ends at `last`: it is among them.
+        pieces
+            .iter()
+            .find(|p| p.last == last)
+            .map_or(B256::ZERO, |p| p.hash)
+    };
+    ensure!(
+        at == *last_hash,
+        "block {last} is {at} below the head, and {last_hash} in the finalized index"
+    );
+    pieces.retain(|p| p.last > last);
+    Ok((pieces, None))
+}
 
 /// The bucket of address `a` in `piece`.
 pub fn bucket(piece: &Piece, a: &Address) -> u32 {
@@ -48,7 +89,7 @@ pub fn paged_records(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::B256;
+    use alloy_primitives::keccak256;
 
     use super::super::cover::fingerprint;
     use super::super::layout::{Entries, Entry, PAGE_SIZE, bucket_pages_file};
@@ -74,6 +115,59 @@ mod tests {
                 roles: 2,
             }]),
         }
+    }
+
+    fn hash(n: u64) -> B256 {
+        keccak256(n.to_be_bytes())
+    }
+
+    fn anchor(block: u64) -> Anchor {
+        let (groups, blocks) = shape(block);
+        let end = (block + 1) / GROUP_BLOCKS;
+        let first = first_covered(block);
+        Anchor {
+            roles: TIP_ROLES,
+            block,
+            below: if first == 0 {
+                B256::ZERO
+            } else {
+                hash(first - 1)
+            },
+            groups: (end - groups..end)
+                .map(|g| Named {
+                    hash: hash(g * GROUP_BLOCKS + GROUP_BLOCKS - 1),
+                    buckets: 40,
+                })
+                .collect(),
+            blocks: (block + 1 - blocks..=block)
+                .map(|b| Named {
+                    hash: hash(b),
+                    buckets: 5,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_reader_takes_the_pieces_above_the_finalized_index() {
+        let a = anchor(1002); // groups to 999, then 1000, 1001, 1002; from 488 on
+        assert_eq!(a.first_block(), 488);
+        let (p, below) = above(&a, 959, &hash(959)).unwrap();
+        assert_eq!(below, None);
+        let lasts: Vec<u64> = p.iter().map(|p| p.last).collect();
+        assert_eq!(lasts, [1002, 1001, 1000, 999, 991, 983, 975, 967]);
+        // Its last block is on another branch.
+        assert!(above(&a, 959, &hash(1)).is_err());
+        assert!(above(&a, 958, &hash(958)).is_err());
+        // Exactly down to what is covered, and further.
+        assert_eq!(above(&a, 487, &hash(487)).unwrap().0.len(), 67);
+        assert!(above(&a, 487, &hash(1)).is_err());
+        assert_eq!(above(&a, 447, &hash(447)).unwrap().1, Some(hash(487)));
+        // The finalized index is as far, or further.
+        assert_eq!(above(&a, 1007, &hash(1007)).unwrap(), (vec![], None));
+        let a = anchor(1007);
+        assert_eq!(above(&a, 1007, &hash(1007)).unwrap(), (vec![], None));
+        assert!(above(&a, 1007, &hash(1)).is_err());
     }
 
     #[test]

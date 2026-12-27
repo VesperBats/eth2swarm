@@ -86,7 +86,7 @@ pub unsafe extern "C" fn addr1_tip_anchor(
             &hash,
             (expected != u64::MAX).then_some(expected),
         )?;
-        let (pieces, below) = anchor.above(last, &last_hash)?;
+        let (pieces, below) = tip::above(&anchor, last, &last_hash)?;
         let pieces: Vec<_> = pieces
             .iter()
             .map(|p| {

@@ -207,46 +207,6 @@ impl Anchor {
             .map(|(p, i)| place(GROUP_LEVEL, end - 1 - i * GROUP_BLOCKS, p));
         blocks.chain(groups).collect()
     }
-
-    /// The pieces a reader adds to a finalized index that ends at block `last`, hash
-    /// `last_hash` (the last of a unit), newest first, and the hash of the block whose anchor
-    /// goes on below, if this one does not reach that far down. An error when this anchor's
-    /// chain does not hold that block: the two indexes disagree. None when the finalized
-    /// index reaches as far; one that reaches past this block is not compared.
-    pub fn above(&self, last: u64, last_hash: &B256) -> Result<(Vec<Piece>, Option<B256>)> {
-        ensure!(
-            (last + 1).is_multiple_of(GROUP_BLOCKS),
-            "a finalized index that ends at block {last}, inside a group"
-        );
-        if last >= self.block {
-            ensure!(
-                last > self.block || self.hash() == *last_hash,
-                "block {last} is {} at the head, and {last_hash} in the finalized index",
-                self.hash()
-            );
-            return Ok((Vec::new(), None));
-        }
-        let mut pieces = self.pieces();
-        let first = self.first_block();
-        if last + 1 < first {
-            return Ok((pieces, Some(self.below)));
-        }
-        let at = if last + 1 == first {
-            self.below
-        } else {
-            // A group ends at `last`: it is among them.
-            pieces
-                .iter()
-                .find(|p| p.last == last)
-                .map_or(B256::ZERO, |p| p.hash)
-        };
-        ensure!(
-            at == *last_hash,
-            "block {last} is {at} below the head, and {last_hash} in the finalized index"
-        );
-        pieces.retain(|p| p.last > last);
-        Ok((pieces, None))
-    }
 }
 
 /// The first block the anchor of `block` covers.
@@ -499,28 +459,6 @@ mod tests {
         let mut from_zero = a;
         from_zero.below = B256::ZERO;
         assert!(from_zero.encode().is_err());
-    }
-
-    #[test]
-    fn a_reader_takes_the_pieces_above_the_finalized_index() {
-        let a = anchor(1002); // groups to 999, then 1000, 1001, 1002; from 488 on
-        assert_eq!(a.first_block(), 488);
-        let (p, below) = a.above(959, &hash(959)).unwrap();
-        assert_eq!(below, None);
-        let lasts: Vec<u64> = p.iter().map(|p| p.last).collect();
-        assert_eq!(lasts, [1002, 1001, 1000, 999, 991, 983, 975, 967]);
-        // Its last block is on another branch.
-        assert!(a.above(959, &hash(1)).is_err());
-        assert!(a.above(958, &hash(958)).is_err());
-        // Exactly down to what is covered, and further.
-        assert_eq!(a.above(487, &hash(487)).unwrap().0.len(), 67);
-        assert!(a.above(487, &hash(1)).is_err());
-        assert_eq!(a.above(447, &hash(447)).unwrap().1, Some(hash(487)));
-        // The finalized index is as far, or further.
-        assert_eq!(a.above(1007, &hash(1007)).unwrap(), (vec![], None));
-        let a = anchor(1007);
-        assert_eq!(a.above(1007, &hash(1007)).unwrap(), (vec![], None));
-        assert!(a.above(1007, &hash(1)).is_err());
     }
 
     #[test]
