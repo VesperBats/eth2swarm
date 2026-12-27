@@ -143,7 +143,7 @@ balances on Gnosis Chain gave that day:
 
 | Field | Meaning |
 |---|---|
-| `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*), and `addr1`'s tip index (kinds 7 and 8, [address-index.md](address-index.md), *Tip index*) once that owner publishes it |
+| `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*), and `addr1`'s tip index (kinds 7 and 8, [address-index.md](address-index.md), *Tip index*) if that owner publishes it, listed ahead like any new kind (*Publishing*) |
 | `chain` | the chain ID in the identifiers |
 | `owner` | the address that signs the records: `0x` and 40 hex digits, written in lower case; a reader ignores case |
 | `status` | `live`: grows with the chain. `ended`: complete, no longer grows. `retiring`: replaced by another entry and not extended; readable until `paidUntil` |
