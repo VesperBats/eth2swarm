@@ -414,7 +414,9 @@ ethswarm --bee <bee> --rpc <node> control lookup <address> --owner <publisher>
 each unit's end. `control verify` reads every bucket and file of a head, checks the counts,
 roots and orders, compares each part's last block with the node's, and with `--sample n` reads
 the contract of every `n`-th entry from the node at that part's last block. For an owner it asks
-`owner()` and counts the contradictions, since an event may lie.
+`owner()` and counts the contradictions, since an event may lie. An `owner()` that the node
+does not run to its end (time or gas limit, an opcode it does not know) is counted as not
+checked; if that is so for all of them, and for five contracts or more, the command fails.
 
 From its first record on, a state belongs to one publisher and one target: it refuses another
 key, and a node after an export or the other way round.

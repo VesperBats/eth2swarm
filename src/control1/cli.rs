@@ -373,15 +373,10 @@ pub async fn run(bee: &Bee, rpc: DynProvider, command: Command) -> Result<()> {
                 .entries
                 .iter()
                 .partition(|e: &&super::layout::Entry| knows(&head.kinds, e.kind));
-            let newest = if check {
-                Some(chain.latest().await?)
-            } else {
-                None
-            };
             for e in &entries {
                 let name = ethswarm_verify::control1::kind_name(e.kind).unwrap_or("unknown kind");
-                let checked = if let Some(newest) = &newest {
-                    check_entry(&chain, newest, address, e).await?
+                let checked = if check {
+                    check_entry(&chain, address, e).await?
                 } else {
                     String::new()
                 };
@@ -503,13 +498,10 @@ async fn served(rpc: &DynProvider, chain_id: u64) -> Result<()> {
     Ok(())
 }
 
-/// What the chain's state at block `newest` says of one entry of `address`.
-async fn check_entry(
-    chain: &Rpc,
-    newest: &super::chain::Block,
-    address: Address,
-    e: &super::layout::Entry,
-) -> Result<String> {
+/// What the chain's newest state says of one entry of `address`. The newest block is asked for
+/// per entry: over a long list the node may drop an older one's state.
+async fn check_entry(chain: &Rpc, address: Address, e: &super::layout::Entry) -> Result<String> {
+    let newest = chain.latest().await?;
     let n = newest.number;
     let named = |what: &str, is: Option<Address>| match is {
         Some(a) if a == address => format!("  {what} at block {n}"),

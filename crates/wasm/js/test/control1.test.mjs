@@ -406,12 +406,16 @@ test('an owner is proved by running owner() over proved state', async () => {
     const r = await check({ [contract]: { code: outer, slots: { 0: BigInt(me) } }, [coinbase]: { code: inner } });
     assert.equal(r.result, result, `the coinbase: ${inner}`);
   }
-  // Each read that failed leaves it open.
+  // Also with the contract's own code, which halts at an unknown opcode only there:
+  // ADDRESS COINBASE EQ PUSH1 15 JUMPI, CALL to the coinbase, STOP, JUMPDEST 0x0c.
+  const twin = { code: '0x304114600f575f5f5f5f5f415af1005b0c' };
+  assert.equal((await check({ [contract]: twin, [coinbase]: twin })).result, 'unproven');
+  // Each read that failed leaves it open; the coinbase's code is read only for a call into it.
+  assert.ok(!log.some((l) => l.startsWith('code') && l.includes(coinbase)), `${log}`);
   for (const missing of new Set(log)) {
     const r = await check(behind, { missing: [missing] });
-    const needed = !missing.startsWith('code') || missing.includes(contract) || missing.includes(target);
-    assert.equal(r.result, needed ? 'unproven' : 'controls', missing);
-    if (needed) assert.ok(r.error instanceof Missing, `${missing}: ${r.error}`);
+    assert.equal(r.result, 'unproven', missing);
+    assert.ok(r.error instanceof Missing, `${missing}: ${r.error}`);
   }
   // A contract that reads without end costs a bounded number of reads:
   // JUMPDEST PUSH0 MLOAD DUP1 SLOAD POP PUSH1 1 ADD PUSH0 MSTORE PUSH0 JUMP.

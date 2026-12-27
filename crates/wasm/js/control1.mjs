@@ -90,12 +90,14 @@ export class Control1 extends SlicedIndex {
     const a = bytes(controller, 20);
     const parts = await Promise.all(head.slices.map((id) => this.#records(id, head, a)));
     const known = new Set(head.kinds.filter((k) => k.known).map((k) => k.kind));
+    const covered = new Set(head.kinds.map((k) => k.kind));
     const entries = new Map();
     const end = from + limit;
     let at = 0;
     for (const r of parts.flatMap((p) => p.records)) {
       if (at < end && at + r.count > from) {
         for (const e of await this.#entries(r, Math.max(from - at, 0), end - at)) {
+          if (!covered.has(e.kind)) throw new VerifyError(`an entry of kind ${e.kind}, which the control1 head does not cover`);
           if (known.has(e.kind)) entries.set(`${e.contract}:${e.kind}`, e);
         }
       }
@@ -215,7 +217,10 @@ export class Control1 extends SlicedIndex {
           return list.map((slot) => ({ address, slot, value: r.slots?.get(slot) ?? 0n }));
         })),
       ]);
-      others ||= codes.some((c) => c.code?.length && !sameAddress(c.address, contract));
+      // An account with the contract's own code: the module has that code and never asks for it.
+      others ||= codes.some(
+        (c) => !sameAddress(c.address, contract) && (c.code?.length || c.account?.codeHash === account.codeHash),
+      );
       return {
         stateRoot: header.stateRoot,
         accounts: codes.filter((c) => accounts.includes(c.address)).map((c) => ({ address: c.address, account: c.account })),

@@ -197,7 +197,7 @@ async fn every_head_says_who_owns_what_and_more_only_until_the_proof() {
     assert_eq!(bases, [4, 9, 14].into());
     // An owner() the node does not run is unchecked; if it runs none, that is an error.
     let r = reader(&out);
-    let report = r.verify(&r.head_at(UNITS).await.unwrap(), 1).await.unwrap();
+    let mut report = r.verify(&r.head_at(UNITS).await.unwrap(), 1).await.unwrap();
     let owned = report
         .sample
         .iter()
@@ -208,6 +208,18 @@ async fn every_head_says_who_owns_what_and_more_only_until_the_proof() {
     let n = owned.iter().filter(|a| **a == owned[0]).count() as u64;
     assert_eq!(check_sample(&stuck, &report).await.unwrap(), (0, n));
     stuck.stuck.extend(&owned);
+    let all = owned.len() as u64;
+    assert_eq!(check_sample(&stuck, &report).await.unwrap(), (0, all));
+    let one = report
+        .sample
+        .iter()
+        .find(|(_, _, e)| e.kind == super::OWNER);
+    let (part, fp, e) = *one.unwrap();
+    for n in 1..=5 {
+        let contract = Address::repeat_byte(n);
+        stuck.stuck.insert(contract);
+        report.sample.push((part, fp, Entry { contract, ..e }));
+    }
     let e = check_sample(&stuck, &report).await.unwrap_err();
     assert!(e.to_string().contains("of none to its end"), "{e:#}");
     assert!(stale > 0, "the story has owners removed between bases");

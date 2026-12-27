@@ -2,7 +2,7 @@
 //! controller's entries, and `control verify`, everything a head makes a client read. From a
 //! Bee node, or from an export directory before anything is uploaded.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use alloy::primitives::{Address, B256, keccak256};
@@ -359,15 +359,19 @@ pub fn knows(covered: &[KindRule], kind: u8) -> bool {
     rule.is_some_and(|k| KNOWN.contains(k))
 }
 
+/// So many contracts whose `owner()` a node does not run, and none that it does, are the
+/// node's failure: fewer may be the contracts' own.
+const NONE_RAN_MIN: usize = 5;
+
 /// Reads the sampled entries' contracts at the block their part ends with: a controller with
 /// the entry's fingerprint must control each. The node needs those blocks' state. An owner is
 /// an event's word, which the contract may not stand by: how many `owner()` contradicts is
 /// returned, and no error; with it, how many entries are left
 /// unchecked: the node did not run `owner()` to its end, or this build does not know the rule.
-/// An error if several owners were sampled and it ran none.
+/// An error if it ran none and [`NONE_RAN_MIN`] contracts or more were asked.
 pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, u64)> {
     let (mut contradicted, mut unchecked) = (0, 0);
-    let (mut ran, mut stopped) = (0, 0);
+    let (mut ran, mut stopped) = (false, BTreeSet::new());
     for (p, fp, e) in &report.sample {
         let rec = report
             .parts
@@ -386,11 +390,11 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
                 Said::NotRun(why) => {
                     tracing::warn!("owner() of {}: {why}", e.contract);
                     unchecked += 1;
-                    stopped += 1;
+                    stopped.insert(e.contract);
                     continue;
                 }
             };
-            ran += 1;
+            ran = true;
             contradicted += u64::from(!same);
             continue;
         }
@@ -416,8 +420,9 @@ pub async fn check_sample<C: Chain>(chain: &C, report: &Report) -> Result<(u64, 
     }
     // Some contracts never end; that none did is the node.
     ensure!(
-        ran > 0 || stopped < 2,
-        "{stopped} owner entries sampled, and the node ran owner() of none to its end"
+        ran || stopped.len() < NONE_RAN_MIN,
+        "{} contracts with an owner sampled, and the node ran owner() of none to its end",
+        stopped.len()
     );
     Ok((contradicted, unchecked))
 }
