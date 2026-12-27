@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::blocks1::layout as blocks1;
 use ethswarm_verify::catalog::{Coverage, Dataset, Entry, Status};
 use ethswarm_verify::chain::ChainSpec;
+use ethswarm_verify::control1::{layout as control1, read};
 use ethswarm_verify::lc1::record::{Kind, Record, identifier};
 use ethswarm_verify::state1::records as state1;
 use ethswarm_verify::{addr, tx1};
@@ -111,6 +112,23 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
                     end.last_block
                 );
             }
+        }
+        (Coverage::Blocks { first, last }, Dataset::Control1) => {
+            let raw = r.soc(control1::origin_id(e.chain), "its origin").await?;
+            let o = read::origin(&raw)?;
+            ensure!(
+                o.last_block() == *first,
+                "its first base is of block {}, not {first}",
+                o.last_block()
+            );
+            let Some(last) = last else { return Ok(()) };
+            ensure!(
+                (last + 1) % UNIT_BLOCKS == 0,
+                "last {last} is not the end of a unit"
+            );
+            let n = (last + 1) / UNIT_BLOCKS - o.units as u64;
+            let id = control1::head_id(e.chain, n);
+            read::head(&o, n, &r.soc(id, "its last head").await?)?;
         }
         (Coverage::Blocks { first, last }, d) => {
             let (origin, head): (B256, fn(u64, u64) -> B256) = if d == Dataset::Tx1 {

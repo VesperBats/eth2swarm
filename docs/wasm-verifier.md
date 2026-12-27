@@ -63,13 +63,14 @@ once it has matured (app plan, decision 3).
 - `crates/wasm/js/swarm.mjs`: the reads every reader shares (`readSoc`, `readFile`,
   `readLeaf`, `newestUpdate`) and `Missing`.
 - `crates/wasm/js/blocks1.mjs`: `Blocks1` ([wasm-readers.md](wasm-readers.md), *blocks1*).
-- `crates/wasm/js/sliced.mjs`: what tx1 and addr1 share (`SlicedIndex`: origin, head
+- `crates/wasm/js/sliced.mjs`: what tx1, addr1 and control1 share (`SlicedIndex`: origin, head
   search, slice descriptors; `searchSorted`, the binary search over a paged bucket).
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
 - `crates/wasm/js/addr1-tip.mjs`: `Addr1Tip` ([wasm-readers.md](wasm-readers.md), *addr1's tip
   index*).
 - `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
+- `crates/wasm/js/control1.mjs`: `Control1` and `KINDS` ([wasm-readers.md](wasm-readers.md), *control1*).
 
 ## Building and testing
 
@@ -99,7 +100,10 @@ blocks1 and tx1 (`crates/wasm/tests/tx1-store.bin`, kept current by
 kept current by `the_node_fixture_is_current` in `src/addr/node_fixture.rs`). state1's reads
 two bases over a made-up chain published to blocks1 (`crates/wasm/tests/state1-store.bin`,
 kept current by `the_node_fixture_is_current` in `src/state1/node_fixture.rs`; the mainnet-cut
-base is synthetic, from `ethswarm_verify::state1::testkit`), and four forged bases, each under an owner of its own. CI's
+base is synthetic, from `ethswarm_verify::state1::testkit`), and four forged bases, each under an owner of its own. control1's
+runs `testdata/control1-reader-vectors.txt` and reads a made-up index and a flat state1 base
+with the Safes and proxies it lists (`crates/wasm/tests/control1-store.bin`, kept current by
+`the_node_fixture_is_current` in `src/control1/node_fixture.rs`). CI's
 *Wasm module* job builds the module, refuses one with imports, and runs the Node tests.
 
 ## Size and speed

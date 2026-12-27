@@ -745,7 +745,7 @@ async fn list(
 /// The address `next` of `debug_accountRange` names: base64 of its 20 bytes, or hex.
 /// Erigon's `next`: base64 of the 20 bytes (always 28 characters; from `0xd310…` to
 /// `0xd31f…` it begins with `0x` too), or hex (`0x` and 40 digits).
-fn next_address(n: &str) -> Result<Address> {
+pub(crate) fn next_address(n: &str) -> Result<Address> {
     let b = match n.strip_prefix("0x") {
         Some(h) if h.len() == 40 => alloy::hex::decode(h).with_context(|| format!("next {n}"))?,
         _ => base64_decode(n).with_context(|| format!("next {n}"))?,

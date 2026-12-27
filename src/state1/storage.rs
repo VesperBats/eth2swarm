@@ -738,6 +738,40 @@ impl Store {
         Ok(())
     }
 
+    /// Every contract from account key `from` on, in account-key order, with the values of
+    /// `asked` (hashed slots; an empty value: zero), until `f` returns false. One read per
+    /// contract and slot, not its storage: for `control seed`, which looks for contracts by
+    /// a few fixed slots.
+    pub fn for_each_contract_at_slots<const N: usize>(
+        &self,
+        from: &B256,
+        asked: &[B256; N],
+        mut f: impl FnMut(B256, [&[u8]; N]) -> Result<bool>,
+    ) -> Result<()> {
+        let r = self.db.begin_read()?;
+        let contracts = r.open_table(CONTRACTS)?;
+        let slots = r.open_table(SLOTS)?;
+        let from: &[u8; 32] = from.as_ref();
+        for e in contracts.range::<&[u8; 32]>(from..)? {
+            let (k, c) = e?;
+            let mut at = [0u8; 36];
+            at[..4].copy_from_slice(&Contract::decode(c.value()).id.to_be_bytes());
+            let mut read = [const { None }; N];
+            for (v, slot) in read.iter_mut().zip(asked) {
+                at[4..].copy_from_slice(slot.as_slice());
+                *v = slots.get(&at)?;
+            }
+            let values = read.each_ref().map(|v| match v {
+                Some(v) => v.value(),
+                None => &[],
+            });
+            if !f(B256::from(*k.value()), values)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Every slot of `c` in key order, one at a time, in a read transaction of its own.
     pub fn for_each_slot(
         &self,

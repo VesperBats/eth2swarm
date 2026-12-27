@@ -1,7 +1,9 @@
-// What tx1.mjs and addr1.mjs share: the two indexes have the same heads, slices and paged
-// buckets (docs/address-index.md, docs/tx-index.md). `SlicedIndex` reads the origin and
-// heads and caches slice descriptors; `searchSorted` is the binary search over a paged bucket.
-// The module checks every record (`ethswarm_verify::addr::read`, `tx1::read`).
+// What tx1.mjs, addr1.mjs and control1.mjs share: the indexes have the same feed of heads,
+// slices and paged buckets (docs/address-index.md, docs/tx-index.md, docs/control-index.md,
+// whose slices start anew at each base: there a head's `firstUnit` changes). `SlicedIndex`
+// reads the origin and heads and caches slice descriptors; `searchSorted` is the binary search
+// over a paged bucket. The module checks every record (`ethswarm_verify::addr::read`,
+// `tx1::read`, `control1::read`).
 
 import { VerifyError, bytes } from './e2s.mjs';
 import { Missing, newestUpdate, readSoc } from './swarm.mjs';
@@ -12,7 +14,10 @@ const UNIT_BLOCKS = 64;
 const SLICES_KEPT = 512;
 
 export class SlicedIndex {
-  /** `name` is the dataset, `'tx1'` or `'addr1'`: its exports are `<name>_identifier`, …. */
+  /**
+   * `name` is the dataset, `'tx1'`, `'addr1'` or `'control1'`: its exports are
+   * `<name>_identifier`, ….
+   */
   constructor(e2s, src, { chainId, owner }, name) {
     this.e2s = e2s;
     this.src = src;
@@ -21,8 +26,8 @@ export class SlicedIndex {
     this.name = name;
     this._origin = null;
     this._head = null;
-    // Slice descriptors' payloads by `level:index`, as promises (reads made together share
-    // one): signed and immutable, the same for every head of the index; the module checks
+    // Slice descriptors' payloads by `firstUnit:level:index`, as promises (reads made
+    // together share one): signed and immutable, the same for every head that names them; the module checks
     // one against the index's start and the key at every use.
     this._slices = new Map();
   }
@@ -35,10 +40,13 @@ export class SlicedIndex {
     return this.e2s.x[`${this.name}_${f}`];
   }
 
-  _soc(kind, { n = 0, level = 0, index = 0, bucket = 0 }, what) {
-    const id = this.e2s._call([], () =>
-      this._x('identifier')(BigInt(this.chainId), KIND[kind], BigInt(n), level, index, bucket),
-    );
+  /** The arguments of `<name>_identifier` for a record. */
+  _identifier(kind, { n = 0, level = 0, index = 0, bucket = 0 }) {
+    return [BigInt(this.chainId), KIND[kind], BigInt(n), level, index, bucket];
+  }
+
+  _soc(kind, at, what) {
+    const id = this.e2s._call([], () => this._x('identifier')(...this._identifier(kind, at)));
     return readSoc(this.e2s, this.src, id, this.owner, `${this.name} ${what}`);
   }
 
@@ -102,10 +110,11 @@ export class SlicedIndex {
 
   /**
    * Slice `[level, index]`'s descriptor for an index from `firstUnit`, checked by the module
-   * with `key` (the hash or address looked up, whose bucket it adds): `{ ...fields, payload }`.
+   * with `key` (the hash or address looked up, whose bucket it adds): `{ ...fields, firstUnit,
+   * payload }`.
    */
   async _slice([level, index], firstUnit, key) {
-    const id = `${level}:${index}`;
+    const id = `${firstUnit}:${level}:${index}`;
     let read = this._slices.get(id);
     if (read) {
       // Most recently used last: a slice every head keeps is not the first dropped.
@@ -115,7 +124,7 @@ export class SlicedIndex {
       // A reader following new heads meets new slices without end: keep a bounded number,
       // dropping the least recently used.
       if (this._slices.size >= SLICES_KEPT) this._slices.delete(this._slices.keys().next().value);
-      read = this._soc('slice', { level, index }, `slice:${id}`);
+      read = this._soc('slice', { firstUnit, level, index }, `slice:${level}:${index}`);
       this._slices.set(id, read);
       read.catch(() => {
         if (this._slices.get(id) === read) this._slices.delete(id);
@@ -123,12 +132,13 @@ export class SlicedIndex {
     }
     const payload = await read;
     const s = this._json([key, payload], (k, _, p, n) => this._x('slice')(level, index, BigInt(firstUnit), k, p, n));
-    return { ...s, payload };
+    return { ...s, firstUnit, payload };
   }
 
   /** Bucket `s.bucket` of slice `s` (from `_slice`), its verified payload. */
   _bucket(s) {
-    return this._soc('bucket', { level: s.level, index: s.index, bucket: s.bucket }, `bucket:${s.level}:${s.index}:${s.bucket}`);
+    const { firstUnit, level, index, bucket } = s;
+    return this._soc('bucket', { firstUnit, level, index, bucket }, `bucket:${level}:${index}:${bucket}`);
   }
 
   /**

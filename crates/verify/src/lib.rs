@@ -21,6 +21,7 @@ pub mod blocks1;
 pub mod bmt;
 pub mod catalog;
 pub mod chain;
+pub mod control1;
 pub mod feed;
 pub mod file;
 pub mod format;
