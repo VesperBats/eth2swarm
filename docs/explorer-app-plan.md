@@ -773,9 +773,14 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
    Swarm hashing) stays here and never depends on Myotis; the readers, the wasm modules
    with their JavaScript and the browser worker go to Myotis, which depends on the format
    only; the `ethswarm` tool and the web app depend on Myotis, the app like any third-party
-   app. Under way on `feature/myotis-swarm` here and `feature/swarm-datasets` there.*
+   app.*
    *Decided 2026-12-25 (owner): `ethswarm-format` depends on crates.io packages only,
    nothing from git or by path; `crates/format/tests/no_myotis.rs` checks it.*
+   *Decided 2026-12-27 (owner): the format crate goes to `main` first, with parts 1 and 2
+   of the plan (PR 270). The readers and wasm modules here stay in use until the rest
+   follows, on a feature branch of its own after the Myotis release that reads the
+   datasets: the `ethswarm` tool on Myotis's reader, and the web app built from a pinned
+   Myotis commit.*
 4. **Dataset proposals G1–G3:** G1 (a) lc1 keeps publishing after the week, for as long
    as the explorer should open, and (b) the window ends at a finalized block, named by the
    blocks1 end record, both for the first week run. *Decided 2026-12-04 (owner): yes to
