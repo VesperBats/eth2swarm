@@ -267,6 +267,14 @@ test('a kind the module does not know is left out, and said', async () => {
   assert.deepEqual(r.entries.map((e) => e.kind), [KINDS.SAFE_OWNER]);
   assert.deepEqual(r.kinds.map((k) => [k.kind, k.name, k.known]), [[1, 'safe-owner', true], [200, null, false]]);
   await assert.rejects(c.check(meta.few, { contract: meta.kept, kind: 200 }, state(), meta.header), TypeError);
+  // One the head does not cover is no entry this index may hold.
+  const head = await c.head(block(10));
+  const json = c._json.bind(c);
+  c._json = (...args) => {
+    const r = json(...args);
+    return Array.isArray(r?.entries) ? { ...r, entries: r.entries.map((e) => ({ ...e, kind: 7 })) } : r;
+  };
+  await assert.rejects(c.candidates(meta.few, head), (e) => e instanceof VerifyError && /kind 7/.test(e.message));
 });
 
 test('a claim is proved, refuted, or left unproven', async () => {
@@ -410,6 +418,9 @@ test('an owner is proved by running owner() over proved state', async () => {
   // ADDRESS COINBASE EQ PUSH1 15 JUMPI, CALL to the coinbase, STOP, JUMPDEST 0x0c.
   const twin = { code: '0x304114600f575f5f5f5f5f415af1005b0c' };
   assert.equal((await check({ [contract]: twin, [coinbase]: twin })).result, 'unproven');
+  // Accounts without code are no contracts, though their code is the same.
+  const gone = { [contract]: { code: '0x' }, [coinbase]: { code: '0x' }, [`0x${'00'.repeat(20)}`]: { code: '0x' } };
+  assert.equal(await reason(gone), 'noAnswer', 'an account without code');
   // Each read that failed leaves it open; the coinbase's code is read only for a call into it.
   assert.ok(!log.some((l) => l.startsWith('code') && l.includes(coinbase)), `${log}`);
   for (const missing of new Set(log)) {

@@ -303,7 +303,8 @@ one must not be shown as the second.
 What `owner()` answers is proved as far as the EVM module knows the rules of the block's fork.
 A call that fails further in, because the module does not know an opcode, looks to its caller
 like any failed call. If the contract then gives no address, the reader calls the entry
-unproven, also where the inner contract simply has no `owner()`. In rarer cases it cannot tell,
+unproven, also where the inner contract simply has no `owner()`, and where the block's coinbase
+has the same code as the contract. In rarer cases it cannot tell,
 and the answer may be wrong: the contract catches the failure and answers with zero or another
 address, it calls itself, or it uses a precompile the module does not
 know, which looks like an account without code. To close that gap the module would have to

@@ -188,6 +188,7 @@ export class Control1 extends SlicedIndex {
     // The account first: one that is not there answers a call with nothing.
     const { account } = await read('account', contract);
     if (!account) return { account };
+    const hasCode = account.codeHash !== hex(this.e2s.keccak256(new Uint8Array(0)));
     let left = READ_BUDGET;
     // Whether the call reached another contract's code, after the accounts every call reads.
     let rounds = 0;
@@ -217,9 +218,10 @@ export class Control1 extends SlicedIndex {
           return list.map((slot) => ({ address, slot, value: r.slots?.get(slot) ?? 0n }));
         })),
       ]);
-      // An account with the contract's own code: the module has that code and never asks for it.
+      // An account with the contract's own code: the module has that code and never asks for it,
+      // so it counts whether the call reached it or not.
       others ||= codes.some(
-        (c) => !sameAddress(c.address, contract) && (c.code?.length || c.account?.codeHash === account.codeHash),
+        (c) => !sameAddress(c.address, contract) && (c.code?.length || (hasCode && c.account?.codeHash === account.codeHash)),
       );
       return {
         stateRoot: header.stateRoot,
