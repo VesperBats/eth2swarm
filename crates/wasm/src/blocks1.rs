@@ -619,7 +619,10 @@ pub unsafe extern "C" fn b1_check_period_child(
     };
     finish(with_trusted(h, |t| {
         let (rec, hash) = check::header_record(t.eras(), n, header)?;
-        let (next, _) = check::header_record(t.eras(), n + 1, child)?;
+        let number = n
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("no block after the last number"))?;
+        let (next, _) = check::header_record(t.eras(), number, child)?;
         let slot = t.eras().slot_of(next.header.timestamp)?;
         let period = PeriodRecord::decode(period, slot / SLOTS_PER_PERIOD)?;
         t.check_period_child(&rec, &hash, child, &period, leaf)?;

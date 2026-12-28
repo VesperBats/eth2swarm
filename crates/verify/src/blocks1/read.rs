@@ -134,17 +134,17 @@ pub fn check_child_entry(
         eras.proves_parent(slot),
         "block {n} (slot {slot}) is before Gloas: its proof is the entry of its own slot"
     );
+    let next = n.checked_add(1).context("no block after the last number")?;
     ensure!(
         child_slot > slot,
-        "block {}'s slot {child_slot} is not after block {n}'s slot {slot}",
-        n + 1
+        "block {next}'s slot {child_slot} is not after block {n}'s slot {slot}"
     );
     check_entry_at(
         eras,
         rec,
         leaf,
         n,
-        n + 1,
+        next,
         hash,
         child_slot,
         block_summary_root,
@@ -193,7 +193,8 @@ fn check_entry_at(
         .with_context(|| format!("slot {slot} before Bellatrix"))?;
     // The entry of a Gloas slot proves the block before the slot's own, and only that.
     ensure!(
-        (fork >= Fork::Gloas) == (held == n + 1) && (held == n || held == n + 1),
+        (fork >= Fork::Gloas) == (held.checked_sub(1) == Some(n))
+            && (held == n || held.checked_sub(1) == Some(n)),
         "block {n} against the entry of block {held}'s slot {slot} ({})",
         fork.name()
     );
