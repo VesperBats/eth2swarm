@@ -30,9 +30,8 @@ pub const ANCHOR_GROUPS: u64 = 64;
 /// and `WORD`, which an address's list does not show by default, and not `TRACE`.
 pub const TIP_ROLES: u8 = 0xcb;
 
-// A kind added here goes into `catalog::Dataset::known_kinds` (the head's) too.
-pub(crate) const KIND_ANCHOR: u8 = 7;
-pub(crate) const KIND_BUCKET: u8 = 8;
+const KIND_ANCHOR: u8 = 7;
+const KIND_BUCKET: u8 = 8;
 
 /// The anchor of the block with hash `hash`, for role set `roles`.
 pub fn anchor_id(chain_id: u64, roles: u8, hash: &B256) -> B256 {
