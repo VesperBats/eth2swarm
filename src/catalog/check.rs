@@ -3,11 +3,13 @@
 
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::addr::tip;
 use ethswarm_verify::blocks1::layout as blocks1;
 use ethswarm_verify::catalog::{Coverage, Dataset, Entry, Status};
 use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::control1::{layout as control1, read};
-use ethswarm_verify::lc1::record::{Kind, Record, identifier};
+use ethswarm_verify::lc1::record::{Kind, Object, Record, identifier};
+use ethswarm_verify::lc1::verify::optimistic_block;
 use ethswarm_verify::state1::records as state1;
 use ethswarm_verify::{addr, tx1};
 use futures::StreamExt;
@@ -66,17 +68,24 @@ impl Records<'_> {
     /// The payload of the owner's SOC `id`, or `None` when the node does not have it. Its
     /// kind must be one the entry lists.
     async fn if_any(&self, id: B256) -> Result<Option<Vec<u8>>> {
-        let address = soc_address(&id, &self.entry.owner);
-        let Some(raw) = self.bee.get_chunk_if_any(&address).await? else {
+        let Some(payload) = self.of_any_kind(id).await? else {
             return Ok(None);
         };
-        let payload = soc::verify(&raw, &address, &self.entry.owner)?;
         let kind = *payload.get(4).context("no record")?;
         ensure!(
             self.entry.kinds.contains(&u64::from(kind)),
             "it holds a record of kind {kind}, which `kinds` does not list"
         );
         Ok(Some(payload))
+    }
+
+    /// The same for a record beside the entry's own, of a kind it need not list.
+    async fn of_any_kind(&self, id: B256) -> Result<Option<Vec<u8>>> {
+        let address = soc_address(&id, &self.entry.owner);
+        let Some(raw) = self.bee.get_chunk_if_any(&address).await? else {
+            return Ok(None);
+        };
+        soc::verify(&raw, &address, &self.entry.owner).map(Some)
     }
 
     async fn soc(&self, id: B256, what: &str) -> Result<Vec<u8>> {
@@ -187,8 +196,10 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
                 h.block
             );
         }
-        (Coverage::Newest, _) => {
-            let slot = ChainSpec::known(e.chain)
+        (Coverage::Newest, d) => {
+            let known = ChainSpec::known(e.chain);
+            let spec = known.as_ref();
+            let slot = spec
                 .and_then(|s| s.slot_at(now))
                 .with_context(|| format!("chain {}: its slots are not known", e.chain))?;
             // Misses are routine (a skipped slot, a record on its way): asked together, once.
@@ -199,11 +210,32 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
             };
             let mut reads = futures::stream::iter(slot.saturating_sub(HEAD_SLOTS)..=slot)
                 .map(|s| async move {
-                    let Some(p) = r.if_any(identifier(e.chain, Kind::Optimistic, s)).await? else {
+                    let id = identifier(e.chain, Kind::Optimistic, s);
+                    if d != Dataset::Addr1Tip {
+                        let Some(p) = r.if_any(id).await? else {
+                            return Ok(false);
+                        };
+                        Record::decode_expected(&p, Kind::Optimistic, s)?;
+                        return Ok::<_, anyhow::Error>(true);
+                    }
+                    // The tip index names its anchors by block hash: that of a block the
+                    // same owner's optimistic record names.
+                    let Some(p) = r.of_any_kind(id).await? else {
                         return Ok(false);
                     };
-                    Record::decode_expected(&p, Kind::Optimistic, s)?;
-                    Ok::<_, anyhow::Error>(true)
+                    let o = Record::decode_expected(&p, Kind::Optimistic, s)?;
+                    let (Object::Inline(ssz), Some(spec)) = (&o.object, spec) else {
+                        return Ok(false);
+                    };
+                    let hash = optimistic_block(spec, ssz)?;
+                    let Some(p) = r
+                        .if_any(tip::anchor_id(e.chain, tip::TIP_ROLES, &hash))
+                        .await?
+                    else {
+                        return Ok(false);
+                    };
+                    tip::Anchor::decode(&p, tip::TIP_ROLES, &hash, None)?;
+                    Ok(true)
                 })
                 .buffer_unordered(8);
             // One record is enough; a read that failed is told only if none is found.
@@ -215,7 +247,11 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
                     Err(e) => failed = Some(e),
                 }
             }
-            let none = format!("no head record of the last {HEAD_SLOTS} slots");
+            let what = match d {
+                Dataset::Addr1Tip => "anchor of a block",
+                _ => "head record",
+            };
+            let none = format!("no {what} of the last {HEAD_SLOTS} slots");
             return Err(match failed {
                 Some(e) => e.context(none),
                 None => anyhow::anyhow!(none),

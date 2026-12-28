@@ -146,6 +146,8 @@ the estimate from the start of the run. Measured on 768 recent blocks on 2026-12
   (`addrTip`) only after that, and after a look at how long blocks take: the time from a
   slot's start to its `head: published` line, with and without the switch, while the index is filled (after each new head batch too) and where a
   group of 8 blocks ends. The dry run of 2026-12-26 kept its uploads in memory.
+  Once a catalog feed is live, the index gets its `addr1-tip` entry (kinds 7 and 8) when anchors
+  are up; the head's entry stays as it is ([catalog-feed.md](catalog-feed.md)).
   On devcon1 it runs from the follower's checkout `~/e2s-mainnet-lc1` since 2026-12-24
   (drop-in `e2s-mainnet-head.service.d/build.conf`): the build in `~/e2s-mainnet` is from
   before zstd and must not run on this state again: it would store tip records uncompressed

@@ -31,7 +31,7 @@ pub enum Dataset {
 }
 
 impl Dataset {
-    pub const ALL: [Dataset; 7] = [
+    pub const ALL: [Dataset; 8] = [
         Dataset::Lc1,
         Dataset::Blocks1,
         Dataset::Tx1,
@@ -121,7 +121,7 @@ pub enum Coverage {
         accounts: bool,
         storage: bool,
     },
-    /// head: the newest blocks only.
+    /// head, addr1-tip: the newest blocks only.
     Newest,
 }
 
@@ -517,7 +517,10 @@ mod tests {
         v["datasets"].as_array_mut().unwrap().push(tip);
         let c = read(&v).unwrap();
         let tip = c.entries.last().unwrap();
-        assert_eq!((tip.dataset, &tip.coverage), (Dataset::Addr1Tip, &Coverage::Newest));
+        assert_eq!(
+            (tip.dataset, &tip.coverage),
+            (Dataset::Addr1Tip, &Coverage::Newest)
+        );
         assert_eq!(tip.unknown_kinds(), [99]);
         assert_eq!(c.entries[4].dataset, Dataset::Head);
         assert!(c.entries[4].unknown_kinds().is_empty());

@@ -143,7 +143,7 @@ balances on Gnosis Chain gave that day:
 
 | Field | Meaning |
 |---|---|
-| `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*), and `addr1`'s tip index (kinds 7 and 8, [address-index.md](address-index.md), *Tip index*) if that owner publishes it, listed ahead like any new kind (*Publishing*) |
+| `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*); or `addr1-tip`: `addr1`'s tip index ([address-index.md](address-index.md), *Tip index*), an entry of its own under the head's owner, so that a reader without the index still takes the head's |
 | `chain` | the chain ID in the identifiers |
 | `owner` | the address that signs the records: `0x` and 40 hex digits, written in lower case; a reader ignores case |
 | `status` | `live`: grows with the chain. `ended`: complete, no longer grows. `retiring`: replaced by another entry and not extended; readable until `paidUntil` |
@@ -169,7 +169,8 @@ where several fit, and the first listed among equals:
   `last`, if any, is at or above `n`; for the newest state, the `live` entry with the newest `base`;
 - **`lc1`**: an entry whose `firstPeriod` is at or below the period of the app's checkpoint or
   saved state;
-- **`head`**: the `live` entry only.
+- **`head`** and **`addr1-tip`**: the `live` entry only. An `addr1-tip` of another owner than
+  the head's in use is not read: its anchors are of the blocks that head names.
 
 A reader that cannot read a dataset's `live` entry (it lists a kind the reader does not know)
 may take the `retiring` entry it replaces in its place, the head's included, for as long as
@@ -317,7 +318,8 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   through `--check-bee` with every signature verified: blocks1's origin, its header record
   at `last` and, once ended, its end record; tx1's and addr1's origin and the head that
   ends at `last`; control1's likewise; lc1's update of `firstPeriod`, and that the period before is not there;
-  state1's origin and its base's head; an optimistic record of the head's last 64 slots. Every record
+  state1's origin and its base's head; an optimistic record of the head's last 64 slots, and for
+  `addr1-tip` the anchor of a block one of them names. Every record
   read must be of a kind in `kinds`. It does not check a state1's `last` or `versions`, nor that `kinds`
   is complete. The batches must be known to `--bee`; `paidUntil` is the day the first runs out.
   A batch that has run out stops the run, so an entry is taken off the list, or moved to
