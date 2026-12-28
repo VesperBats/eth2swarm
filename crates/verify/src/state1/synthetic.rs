@@ -16,7 +16,15 @@ const S: u64 = 21_000_000;
 
 type TestBase = Synthetic;
 
-impl TestBase {
+/// What the tests ask of a synthetic base.
+trait Reads {
+    fn fetch(&self) -> impl FnMut(B256) -> Result<Vec<u8>> + '_;
+    fn read(&self, key: &B256) -> Result<Option<Account>>;
+    /// The same read through the step API, with the records it asked for.
+    fn read_steps(&self, key: &B256) -> Result<(Option<Account>, Vec<B256>)>;
+}
+
+impl Reads for TestBase {
     fn fetch(&self) -> impl FnMut(B256) -> Result<Vec<u8>> + '_ {
         |id| {
             self.records
@@ -32,7 +40,6 @@ impl TestBase {
         base.account(self.root, key, &mut f)
     }
 
-    /// The same read through the step API, with the records it asked for.
     fn read_steps(&self, key: &B256) -> Result<(Option<Account>, Vec<B256>)> {
         use super::step::{OpenBase, StateRead};
         let mut asked = Vec::new();

@@ -42,7 +42,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 
 | Part | State | Where |
 |---|---|---|
-| Account-trie base: crown, path records, leaf buckets, split buckets holding their top nodes, with node records below | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
+| Account-trie base: crown, path records, leaf buckets, split buckets holding their top nodes, with node records below | **built** | [state1.md](state1.md); `crates/format/src/state1/` (formats, trie), `crates/verify/src/state1/` (reader), `src/state1/base.rs` |
 | Full-state dump from an Erigon archive over paged RPC, no node stopped (mainnet since 2026-12-09) | **built**; the whole-state check (a full dump through `state1-build`) is still to come | `ethswarm state1-dump-erigon`, `src/state1/erigon.rs` (PR 132) |
 | Flat-state dump from a stopped geth (`geth snapshot dump`), resumable; no longer for mainnet | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
 | Build checked against the header's state root before anything past the bucket records is staged | **built** | `ethswarm state1-build` |
@@ -51,8 +51,8 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
 | On mainnet | **whole base with storage and code**, block 26,651,700, and account versions from 26,651,701 (2026-12-22); before, nibble 0 of block 26,573,507 | [mainnet-run.md](mainnet-run.md) |
-| Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
-| Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, run on mainnet blocks to disk only (2026-12-22); the base's storage and code are on mainnet (row *On mainnet*), no storage slice published yet: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs`, `sslice.rs`, `svread.rs` |
+| Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/format/src/state1/versions.rs`, `slice.rs`; `crates/verify/src/state1/vread.rs` |
+| Storage tries and contract code | **format approved** 2026-12-11; codecs, the reader's slot and code proofs (base), the slices' storage builder, the slot read at a version, the follower's storage writer and its backfill built, run on mainnet blocks to disk only (2026-12-22); the base's storage and code are on mainnet (row *On mainnet*), no storage slice published yet: [state1-storage.md](state1-storage.md) | `crates/format/src/state1/storage.rs`, `sproof.rs`, `sslice.rs`; `crates/verify/src/state1/sread.rs`, `svread.rs` |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
 | Reads at the head through BALs | **planned** | — |
 

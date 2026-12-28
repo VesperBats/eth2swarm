@@ -27,8 +27,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   no trust in the publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md);
   `state1-build`, `state1-upload`, `state-get`); contract storage and code, written and read
   at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`); the
-  storage slices, built in the verification core, and the slot and code reads at a version, there and
-  in the browser module ([docs/state1-storage.md](docs/state1-storage.md)); and the versions
+  storage slices, built in `crates/format`, and the slot and code reads at a version, in
+  `crates/verify` and the browser module ([docs/state1-storage.md](docs/state1-storage.md)); and the versions
   follower `ethswarm state1-follow`, account changes by default
   ([docs/state1-versions.md](docs/state1-versions.md)), storage and code with
   `--storage-slices` after `state1-storage-backfill` (run on mainnet blocks to disk only). As

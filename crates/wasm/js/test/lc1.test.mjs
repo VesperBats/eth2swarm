@@ -96,7 +96,7 @@ test('the chain table', () => {
 });
 
 test('a Bee reference, and a chunk checked under it', () => {
-  // Bee 2.8.3's reference for "hello swarm" (crates/verify/src/bmt.rs).
+  // Bee 2.8.3's reference for "hello swarm" (crates/format/src/bmt.rs).
   const data = new TextEncoder().encode('hello swarm');
   const r = e2s.fileReference(data);
   assert.equal(hex(r), '0xf9335c1f06d729ae3e725352a445fa01a1e9dc20e937f0ef19ab199b1fb2827b');
