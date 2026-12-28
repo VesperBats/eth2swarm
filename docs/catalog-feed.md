@@ -287,7 +287,10 @@ not public and never goes into the catalog; it is a separate, private file.
 ## Settings
 
 Confirmed by the owner on 2026-12-24, but for the batch, which is proposed when it is to be
-bought, and the notice of a new record kind, confirmed on 2026-12-26. None changes the format.
+bought, and the notice of a new record kind, confirmed on 2026-12-26 and on 2026-12-28 limited
+to a new kind in an entry. None changes the format. Also confirmed on 2026-12-28: `addr1-tip`
+is an entry of its own, and the rules for it, for readers (*An entry*) and for the publisher
+(*Publishing*, *The software*).
 
 | Setting | Value |
 |---|---|

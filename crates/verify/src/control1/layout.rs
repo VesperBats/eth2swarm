@@ -598,7 +598,9 @@ mod tests {
     fn the_catalog_knows_every_kind() {
         let mut kinds: Vec<u64> = include_str!("layout.rs")
             .lines()
-            .filter_map(|l| l.strip_prefix("const KIND_")?.split_once("u8 = "))
+            // Of any visibility; not this line, which has quotes.
+            .filter(|l| !l.contains('"'))
+            .filter_map(|l| l.split_once("const KIND_")?.1.split_once("u8 = "))
             .map(|(_, v)| v.trim_end_matches(';').parse().unwrap())
             .collect();
         kinds.sort();
