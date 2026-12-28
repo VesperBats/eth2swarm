@@ -395,6 +395,9 @@ pub enum Outcome {
     Done(Vec<u8>),
     /// It reverted with this data: an answer too, over verified state.
     Reverted(Vec<u8>),
+    /// The code stopped without an answer, for a reason that holds under every fork
+    /// ([`halts_for_good`]; the reason, for a person).
+    Halted(String),
     /// It needs this state first: hand it in and run the call again.
     Needs(Needs),
 }
@@ -461,8 +464,25 @@ fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Re
     match result {
         Ok(out) => Ok(Outcome::Done(out)),
         Err(EvmError::Reverted { data }) => Ok(Outcome::Reverted(data)),
+        Err(EvmError::Halted { reason }) if halts_for_good(&reason) => Ok(Outcome::Halted(reason)),
         Err(e) => bail!("{e}"),
     }
+}
+
+/// Whether a halt (revm's name for it) is the code's own end: the opcode made to be invalid, a
+/// jump to nowhere, a stack error, a read past the returned data. Any other says as much of this build: an opcode it does not
+/// know may be a later fork's, and the gas a call gets is its own limit. This is the outermost
+/// frame's halt: one further in reaches its caller as a failed call, whatever its cause, and
+/// what the caller makes of it, a revert or a halt of its own, is not told apart here.
+fn halts_for_good(reason: &str) -> bool {
+    [
+        "InvalidFEOpcode",
+        "InvalidJump",
+        "StackUnderflow",
+        "StackOverflow",
+        "OutOfOffset",
+    ]
+    .contains(&reason)
 }
 
 /// Whether `e` is state the world does not hold yet, which the page can hand in.
@@ -589,13 +609,15 @@ pub fn items(v: &Value) -> Result<Vec<Item>> {
     Ok(out)
 }
 
-/// An outcome as JSON: `{status: "done" | "reverted", output}`, or `{status: "needs",
+/// An outcome as JSON: `{status: "done" | "reverted", output}`, `{status: "halted",
+/// reason}`, or `{status: "needs",
 /// accounts, slots: [{address, slot}], code: [{hash, from}]}`, `from` the accounts the
 /// world holds with that code hash (read the code through one of them).
 pub fn outcome_json(world: &World, o: &Outcome) -> Value {
     match o {
         Outcome::Done(out) => json!({ "status": "done", "output": hex0x(out) }),
         Outcome::Reverted(out) => json!({ "status": "reverted", "output": hex0x(out) }),
+        Outcome::Halted(reason) => json!({ "status": "halted", "reason": reason }),
         Outcome::Needs(n) => json!({
             "status": "needs",
             "accounts": n.accounts.iter().map(|a| hex0x(a)).collect::<Vec<_>>(),

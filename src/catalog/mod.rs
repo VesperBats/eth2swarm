@@ -235,7 +235,7 @@ impl List {
         for e in v["datasets"].as_array().context("datasets: not a list")? {
             let name = e["dataset"].as_str().unwrap_or("a dataset without a name");
             let own: &[&str] = match name {
-                "blocks1" | "tx1" | "addr1" => &["first", "last"],
+                "blocks1" | "tx1" | "addr1" | "control1" => &["first", "last"],
                 "lc1" => &["firstPeriod"],
                 "state1" => &["base", "last", "versions"],
                 _ => &[],

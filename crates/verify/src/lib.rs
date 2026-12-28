@@ -16,6 +16,7 @@ pub use ethswarm_format::{bmt, catalog, chain, feed, file, format, manifest, soc
 
 pub mod addr;
 pub mod blocks1;
+pub mod control1;
 pub mod lc1;
 pub mod state1;
 pub mod tx1;
