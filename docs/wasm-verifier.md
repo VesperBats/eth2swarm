@@ -15,8 +15,8 @@ so the browser runs the code the tests run.
 
 | Crate | Path | What |
 |---|---|---|
-| `ethswarm-format` | `crates/format` | The datasets' format without I/O, for publishers and readers: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table; the records of lc1 with its postage proofs, blocks1, tx1, addr1 (its tip index too) and state1, with the slice cover tx1 and addr1 share; state1's tries (RLP, accounts, nodes and proofs) and the builders of its buckets and slices; the catalog (`catalog`), with the feed updates (`feed`) and manifests (`manifest`) it is read through ([catalog-feed.md](catalog-feed.md)); blocks1's beacon branch check and body and receipts checks (`alloy-consensus` without `std`, with `k256`). `HeadRecord`'s serde derive is behind the `serde` feature, which the tool turns on. It depends on crates.io packages only, nothing from git or by path, and so never on Myotis (`tests/no_myotis.rs`). |
-| `ethswarm-verify` | `crates/verify` | What a reader decides, without I/O, over that format, whose modules it re-exports under its own paths: lc1's light client (Myotis's `myotis-consensus`, BLS through `blst`); the reader's decisions for blocks1 (`blocks1::read`), tx1 (`tx1::{lookup, read}`) and addr1 (`addr::{read, tip}`); state1's readers, of accounts, slots and code, at the base and at a version (`state1::{read, sread, vread, svread, codes, step}`). |
+| `ethswarm-format` | `crates/format` | The datasets' format without I/O, for publishers and readers: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table; the records of lc1 with its postage proofs, blocks1, tx1, addr1 (its tip index too) and state1, with the slice cover tx1, addr1 and control1 share; state1's tries (RLP, accounts, nodes and proofs) and the builders of its buckets and slices; the catalog (`catalog`), with the feed updates (`feed`) and manifests (`manifest`) it is read through ([catalog-feed.md](catalog-feed.md)); blocks1's beacon branch check and body and receipts checks (`alloy-consensus` without `std`, with `k256`). `HeadRecord`'s serde derive is behind the `serde` feature, which the tool turns on. It depends on crates.io packages only, nothing from git or by path, and so never on Myotis (`tests/no_myotis.rs`). |
+| `ethswarm-verify` | `crates/verify` | What a reader decides, without I/O, over that format, whose modules it re-exports under its own paths: lc1's light client (Myotis's `myotis-consensus`, BLS through `blst`); the reader's decisions for blocks1 (`blocks1::read`), tx1 (`tx1::{lookup, read}`) and addr1 (`addr::{read, tip}`); state1's readers, of accounts, slots and code, at the base and at a version (`state1::{read, sread, vread, svread, codes, step}`); control1 (`control1::{read, safe, admin, ownable}`), whose record codec (`control1::layout`) is still here, not in `ethswarm-format`. |
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
 | `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}`, `lc1::{record, verify, source::ChainSpec}` and `blocks1::{beacon, layout, receipts}`, `tx::{layout, lookup}`, `addr::{layout, tip}` and the cover in `addr::slice` re-export the core, so their paths are unchanged; its blocks1 reader drives the core's `blocks1::read::Trusted`. |
 
@@ -64,13 +64,14 @@ moves to Myotis, except `ethswarm-format`, which stays here (app plan, *Owner de
 - `crates/wasm/js/swarm.mjs`: the reads every reader shares (`readSoc`, `readFile`,
   `readLeaf`, `newestUpdate`) and `Missing`.
 - `crates/wasm/js/blocks1.mjs`: `Blocks1` ([wasm-readers.md](wasm-readers.md), *blocks1*).
-- `crates/wasm/js/sliced.mjs`: what tx1 and addr1 share (`SlicedIndex`: origin, head
+- `crates/wasm/js/sliced.mjs`: what tx1, addr1 and control1 share (`SlicedIndex`: origin, head
   search, slice descriptors; `searchSorted`, the binary search over a paged bucket).
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
 - `crates/wasm/js/addr1-tip.mjs`: `Addr1Tip` ([wasm-readers.md](wasm-readers.md), *addr1's tip
   index*).
 - `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
+- `crates/wasm/js/control1.mjs`: `Control1` and `KINDS` ([wasm-readers.md](wasm-readers.md), *control1*).
 - `crates/wasm/js/catalog.mjs`: the newest catalog of a feed, checked, or the kept copy, and
   which entry to read for what ([wasm-readers.md](wasm-readers.md), *The catalog*).
 
@@ -102,7 +103,10 @@ blocks1 and tx1 (`crates/wasm/tests/tx1-store.bin`, kept current by
 kept current by `the_node_fixture_is_current` in `src/addr/node_fixture.rs`). state1's reads
 two bases over a made-up chain published to blocks1 (`crates/wasm/tests/state1-store.bin`,
 kept current by `the_node_fixture_is_current` in `src/state1/node_fixture.rs`; the mainnet-cut
-base is synthetic, from `ethswarm_verify::state1::testkit`), and four forged bases, each under an owner of its own. CI's
+base is synthetic, from `ethswarm_verify::state1::testkit`), and four forged bases, each under an owner of its own. control1's
+runs `testdata/control1-reader-vectors.txt` and reads a made-up index and a flat state1 base
+with the Safes and proxies it lists (`crates/wasm/tests/control1-store.bin`, kept current by
+`the_node_fixture_is_current` in `src/control1/node_fixture.rs`). CI's
 *Wasm module* job builds the module, refuses one with imports, and runs the Node tests.
 
 ## Size and speed

@@ -1420,8 +1420,18 @@ pub(crate) async fn refuse_published_origin(
     refuse_published(bee, "an index", origin_id(chain_id), chain_id, owner).await
 }
 
+/// The units an origin was published at: addr1's and tx1's record, or control1's.
+fn origin_units(payload: &[u8]) -> Result<u64> {
+    HeadRecord::decode(payload).map(|o| o.units).or_else(|e| {
+        match crate::control1::read::origin(payload) {
+            Ok(o) => Ok(o.units as u64),
+            Err(_) => Err(e),
+        }
+    })
+}
+
 /// [`refuse_published_origin`] for any of the explorer's indexes that writes an origin and
-/// heads (addr1, tx1): `origin` is its origin's identifier, `index` names it in messages ("an
+/// heads (addr1, tx1, control1): `origin` is its origin's identifier, `index` names it in messages ("an
 /// index" for addr1, as before).
 pub(crate) async fn refuse_published(
     bee: &Bee,
@@ -1436,11 +1446,10 @@ pub(crate) async fn refuse_published(
     })?;
     match found {
         Some(raw) => {
-            let what =
-                match soc::verify(&raw, &address, &owner).and_then(|p| HeadRecord::decode(&p)) {
-                    Ok(origin) => format!("origin at {} units", origin.units),
-                    Err(e) => format!("an origin this version cannot read: {e:#}"),
-                };
+            let what = match soc::verify(&raw, &address, &owner).and_then(|p| origin_units(&p)) {
+                Ok(units) => format!("origin at {units} units"),
+                Err(e) => format!("an origin this version cannot read: {e:#}"),
+            };
             bail!(
                 "owner {owner} already published {index} on chain {chain_id} ({what}); restore \
                  its state directory instead of starting over, or use another key"
