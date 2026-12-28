@@ -321,8 +321,10 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   ends at `last`; control1's likewise; lc1's update of `firstPeriod`, and that the period before is not there;
   state1's origin and its base's head; an optimistic record of the head's last 64 slots, and for
   `addr1-tip` the anchor of a block one of them names, with a bucket. An `addr1-tip` is listed
-  only as `live`, beside its owner's live `head`. Every record
-  read must be of a kind in `kinds`. It does not check a state1's `last` or `versions`, nor that `kinds`
+  only as `live`, beside its owner's live `head`; while the index is out for longer than those
+  slots, its entry comes off the list, or no update is written. Every record read must be of a
+  kind in `kinds`, but for the head's optimistic records that `addr1-tip` is checked by: its
+  own `kinds` are 7 and 8. It does not check a state1's `last` or `versions`, nor that `kinds`
   is complete. The batches must be known to `--bee`; `paidUntil` is the day the first runs out.
   A batch that has run out stops the run, so an entry is taken off the list, or moved to
   another batch, before then.
