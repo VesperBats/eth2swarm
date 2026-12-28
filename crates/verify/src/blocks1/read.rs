@@ -10,6 +10,12 @@
 //!
 //! The reader never probes: it asks for a period or group record only once a record put
 //! after it is known to exist.
+//!
+//! From Gloas on a block is proven by the entry of the **next** block's slot (`docs/blocks1.md`,
+//! "Gloas"): [`Trusted::route`] then answers [`Route::Child`], the caller reads the next
+//! block's header record (it exists: the block is below the trusted one, and header records
+//! are put in order), and [`Trusted::route_child`] and [`Trusted::check_period_child`] take
+//! it. That record only says where the entry is; what it claims is checked against the entry.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +24,7 @@ use alloy_primitives::{B256, keccak256};
 use alloy_rlp::Decodable;
 use anyhow::{Context, Result, ensure};
 
-use super::beacon::{BeaconEras, ENTRY_SIZE, Entry, SLOTS_PER_PERIOD};
+use super::beacon::{BeaconEras, ENTRY_SIZE, Entry, Fork, SLOTS_PER_PERIOD};
 use super::layout::{Anchor, EndRecord, GROUP_BLOCKS, GroupRecord, HeaderRecord, PeriodRecord};
 use crate::bmt::CHUNK_SIZE;
 
@@ -88,12 +94,72 @@ pub fn entry_leaf(slot: u64) -> (u64, usize) {
 
 /// Checks that block `n` with hash `hash` at `slot` is in period record `rec`, and that the
 /// entry for `slot` in `leaf` (its proofs-file leaf, [`entry_leaf`]) ties it to
-/// `block_summary_root`.
+/// `block_summary_root`. For a block before Gloas only: a Gloas block takes
+/// [`check_child_entry`].
 pub fn check_entry(
     eras: &BeaconEras,
     rec: &PeriodRecord,
     leaf: &[u8],
     n: u64,
+    hash: &B256,
+    slot: u64,
+    block_summary_root: &B256,
+) -> Result<()> {
+    ensure!(
+        !eras.proves_parent(slot),
+        "block {n} is a Gloas block (slot {slot}): the entry of its own slot proves the block \
+         before it, its own proof is the entry of the next block's slot"
+    );
+    check_entry_at(eras, rec, leaf, n, n, hash, slot, block_summary_root)
+}
+
+/// Checks a Gloas block `n` with hash `hash` through the entry of `child_slot`, the slot of
+/// block `n + 1`: the beacon block of that slot builds on `hash` (its bid's
+/// `parent_block_hash`), so `hash` is the execution block before it. `rec` is the record of
+/// `child_slot`'s period, which must hold block `n + 1`, and `leaf` the proofs-file leaf of
+/// `child_slot` ([`entry_leaf`]). Block `n`'s own slot must be a Gloas slot before
+/// `child_slot`: a block before Gloas is proven by its own slot's entry.
+#[allow(clippy::too_many_arguments)]
+pub fn check_child_entry(
+    eras: &BeaconEras,
+    rec: &PeriodRecord,
+    leaf: &[u8],
+    n: u64,
+    hash: &B256,
+    slot: u64,
+    child_slot: u64,
+    block_summary_root: &B256,
+) -> Result<()> {
+    ensure!(
+        eras.proves_parent(slot),
+        "block {n} (slot {slot}) is before Gloas: its proof is the entry of its own slot"
+    );
+    ensure!(
+        child_slot > slot,
+        "block {}'s slot {child_slot} is not after block {n}'s slot {slot}",
+        n + 1
+    );
+    check_entry_at(
+        eras,
+        rec,
+        leaf,
+        n,
+        n + 1,
+        hash,
+        child_slot,
+        block_summary_root,
+    )
+}
+
+/// Checks `hash`, block `n`'s, against the entry of `slot`, the slot of block `held` (`n`, or
+/// from Gloas on `n + 1`), which period record `rec` must hold.
+#[allow(clippy::too_many_arguments)]
+fn check_entry_at(
+    eras: &BeaconEras,
+    rec: &PeriodRecord,
+    leaf: &[u8],
+    n: u64,
+    held: u64,
     hash: &B256,
     slot: u64,
     block_summary_root: &B256,
@@ -110,8 +176,8 @@ pub fn check_entry(
         rec.period
     );
     ensure!(
-        (rec.first_block..=rec.last_block).contains(&n),
-        "period {} holds blocks {} to {}, not {n}",
+        (rec.first_block..=rec.last_block).contains(&held),
+        "period {} holds blocks {} to {}, not {held}",
         rec.period,
         rec.first_block,
         rec.last_block
@@ -125,6 +191,12 @@ pub fn check_entry(
     let fork = eras
         .fork_at(slot)
         .with_context(|| format!("slot {slot} before Bellatrix"))?;
+    // The entry of a Gloas slot proves the block before the slot's own, and only that.
+    ensure!(
+        (fork >= Fork::Gloas) == (held == n + 1) && (held == n || held == n + 1),
+        "block {n} against the entry of block {held}'s slot {slot} ({})",
+        fork.name()
+    );
     let entry = Entry::decode(&leaf[at..at + ENTRY_SIZE], rec.anchor, fork)?
         .with_context(|| format!("period {} has no entry for slot {slot}", rec.period))?;
     entry
@@ -138,6 +210,9 @@ pub enum Route {
     /// By period record `period`: read it, then leaf `leaf` of its proofs file, and call
     /// [`Trusted::check_period`].
     Period { period: u64, slot: u64, leaf: u64 },
+    /// A Gloas block, proven by the entry of the next block's slot: read header record
+    /// `number` (block `n + 1`) and ask [`Trusted::route_child`].
+    Child { number: u64 },
     /// By walking parent hashes: [`Trusted::walk`].
     Walk,
     /// Its period's record is out, but the `historical_summaries` given do not list the
@@ -273,19 +348,105 @@ impl Trusted {
             let slot = self.eras.slot_of(rec.header.timestamp)?;
             let period = slot / SLOTS_PER_PERIOD;
             if self.periods_known.is_some_and(|k| period <= k) {
-                let index = period - self.eras.capella_period;
-                return Ok(if (index as usize) < self.block_summary_roots.len() {
-                    Route::Period {
-                        period,
-                        slot,
-                        leaf: entry_leaf(slot).0,
-                    }
-                } else {
-                    Route::StaleSummaries { period }
-                });
+                if self.eras.proves_parent(slot) {
+                    // Its entry is at the next block's slot, in this period or a later one.
+                    // The trusted block has no next block in reach: the walk ends on it at
+                    // once.
+                    return Ok(if n == self.finalized.0 {
+                        Route::Walk
+                    } else {
+                        Route::Child { number: n + 1 }
+                    });
+                }
+                return Ok(self.period_route(period, slot));
             }
         }
         Ok(Route::Walk)
+    }
+
+    /// The route through the record of `period`, which holds the entry of `slot`: by it if
+    /// the summaries list the period, else stale.
+    fn period_route(&self, period: u64, slot: u64) -> Route {
+        let index = period - self.eras.capella_period;
+        if (index as usize) < self.block_summary_roots.len() {
+            Route::Period {
+                period,
+                slot,
+                leaf: entry_leaf(slot).0,
+            }
+        } else {
+            Route::StaleSummaries { period }
+        }
+    }
+
+    /// The slot of block `n + 1` from its header record's payload `child`, for a Gloas block
+    /// `n` (header record `rec`): the record must be block `n + 1`'s and name `n` as its
+    /// parent, in a later slot. Not verified beyond that: the entry of that slot is what
+    /// proves `n`.
+    fn child_slot(&self, n: u64, rec: &HeaderRecord, child: &[u8]) -> Result<u64> {
+        let slot = self.eras.slot_of(rec.header.timestamp)?;
+        ensure!(
+            self.eras.proves_parent(slot),
+            "block {n} is before Gloas: it is proven by its own slot's entry"
+        );
+        let (next, _) = header_record(&self.eras, n + 1, child)?;
+        ensure!(
+            next.header.parent_hash == rec.hash(),
+            "header record {} names parent {}, header record {n} hashes to {}",
+            n + 1,
+            next.header.parent_hash,
+            rec.hash()
+        );
+        let child_slot = self.eras.slot_of(next.header.timestamp)?;
+        ensure!(
+            child_slot > slot,
+            "header record {} is of slot {child_slot}, not after block {n}'s slot {slot}",
+            n + 1
+        );
+        Ok(child_slot)
+    }
+
+    /// How a Gloas block `n` (header record `rec`) is verified, after [`Route::Child`]:
+    /// `child` is the payload of header record `n + 1`. [`Route::Period`] then names the
+    /// record and leaf of that block's slot, for [`Trusted::check_period_child`]; a block
+    /// whose next block lies in a period without a record yet is walked to.
+    pub fn route_child(&self, n: u64, rec: &HeaderRecord, child: &[u8]) -> Result<Route> {
+        match self.route(n, rec)? {
+            Route::Child { .. } => {}
+            other => return Ok(other),
+        }
+        let child_slot = self.child_slot(n, rec, child)?;
+        let period = child_slot / SLOTS_PER_PERIOD;
+        Ok(if self.periods_known.is_some_and(|k| period <= k) {
+            self.period_route(period, child_slot)
+        } else {
+            Route::Walk
+        })
+    }
+
+    /// Checks a Gloas block `n` (header record `rec`, hash `hash`) through the entry of block
+    /// `n + 1`'s slot: `child` is the payload of header record `n + 1`, `period` and `leaf`
+    /// the period record and proofs-file leaf [`Trusted::route_child`] named.
+    pub fn check_period_child(
+        &self,
+        rec: &HeaderRecord,
+        hash: &B256,
+        child: &[u8],
+        period: &PeriodRecord,
+        leaf: &[u8],
+    ) -> Result<()> {
+        let n = rec.header.number;
+        let Route::Period {
+            slot: child_slot,
+            period: p,
+            ..
+        } = self.route_child(n, rec, child)?
+        else {
+            anyhow::bail!("block {n} is not verified by the period record of the block after it");
+        };
+        let slot = self.eras.slot_of(rec.header.timestamp)?;
+        let root = &self.block_summary_roots[(p - self.eras.capella_period) as usize];
+        check_child_entry(&self.eras, period, leaf, n, hash, slot, child_slot, root)
     }
 
     /// Checks block `n` (header record `rec`, hash `hash`) through its period record `period`
@@ -440,6 +601,13 @@ pub fn check_end(
         p == end.last_period,
         "the end record names period {} for block {}, which is in period {p}",
         end.last_period,
+        end.last_block
+    );
+    // No dataset ends after a Gloas block yet (`docs/blocks1.md`, open point 1): its last
+    // period's record cannot prove it.
+    ensure!(
+        !eras.proves_parent(slot),
+        "the end record names block {}, a Gloas block: its last period's record cannot prove it",
         end.last_block
     );
     let Some(root) = p

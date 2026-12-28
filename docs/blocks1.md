@@ -1,7 +1,7 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
 Status: **built** (2026-12-04): records, lean receipts, beacon branch checks, the publisher,
-the reader, the period builder and blocks1 as a dataset of `ethswarm follow`; zstd files (*Compression*) 2026-12-07. Milestone M2 of the
+the reader, the period builder and blocks1 as a dataset of `ethswarm follow`; zstd files (*Compression*) 2026-12-07; Gloas slots (*Gloas*) 2026-12-28. Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -19,7 +19,8 @@ sink's `put_record`, a `HEAD` record) is stored after everything appended before
 and then `put_record`, as the plan's *Resume* says of origin records. The body, lean receipts,
 group headers and period proofs files are objects, put before the record that names them.
 
-**Chains.** The first version knows mainnet's beacon clock and forks only. Gnosis Chain (5 s
+**Chains.** The first version knows mainnet's beacon clock and forks, and Sepolia's, which
+it is tested against (in Gloas since 2026-10-06). Gnosis Chain (5 s
 slots, its own genesis and fork epochs, AuRa before its Merge) needs its own entry in the
 reader's chain table; nothing in the format changes.
 
@@ -171,7 +172,7 @@ entry is:
 |---|---|---|
 | `beacon_block_root` | 32 bytes | root of the beacon block at slot `s` |
 | `roots_branch` | 13 or 14 hashes | branch from `beacon_block_root` to the period's root (*Anchors*) |
-| `execution_branch` | 11 to 14 hashes | branch from the execution block hash to `beacon_block_root` |
+| `execution_branch` | 11 to 14 hashes | branch from the execution block hash to `beacon_block_root`; in a Gloas slot from the hash of the execution block **before** the slot's own (*Gloas*) |
 | padding | to 1,024 bytes | zeros |
 
 Both branch lengths follow from the slot's fork, which the reader knows; nothing in the entry
@@ -331,18 +332,100 @@ mainnet. The reader refuses a timestamp that is not on a slot boundary. Period `
 
 The body indices of Deneb and Gloas are Myotis's (`EXECUTION_BLOCK_HASH_GINDEX_DENEB`,
 `EXECUTION_BLOCK_HASH_GINDEX_GLOAS` in `myotis-consensus/src/spec.rs`); the others are
-computed from the containers. Myotis's Gloas index names the bid's **parent** block hash:
-it proves an earlier slot's payload, not slot `s`'s, which is what a light client can show to
-be canonical (below). The period builder (part 3) checks every row against a real beacon
-block of its fork before it relies on it.
+computed from the containers. The Gloas index is the consensus specs'
+`EXECUTION_BLOCK_HASH_GINDEX_GLOAS` (v1.7.3, `specs/gloas/light-client/sync-protocol.md`) and
+names the bid's **parent** block hash: it proves the execution block before slot `s`'s, not
+slot `s`'s own (*Gloas*, below). Every row is checked against real beacon blocks of its fork
+(`src/blocks1/ssz.rs`: one mainnet block per fork up to Fulu, five Sepolia blocks of Gloas).
 
-**Gloas** (not on mainnet yet: on Sepolia since 2026-10-06, Hoodi planned for 2026-12-15).
-With ePBS a beacon block commits to a builder's bid, not to a revealed payload, so a bid's
-block hash alone does not show that the block became canonical. Before Gloas reaches
-mainnet, blocks1 needs a rule for that: for example that the reader also checks the next
-block, whose `parent_hash` names it (the row above proves exactly that parent hash), or a branch to the payload availability the beacon state
-records. Until then the follower refuses Gloas slots rather than publish a weaker proof, and a
-reader refuses a Gloas entry from any publisher.
+### Gloas
+
+Mainnet: epoch 505,600, slot 16,179,200, 2027-01-26 14:40:23 UTC, the first slot of period
+1,975 (consensus-specs v1.7.3). Sepolia since 2026-10-06 (epoch 353,024, period 1,379).
+
+**The problem.** With ePBS (EIP-7732) a beacon block holds no payload. It holds a builder's
+signed bid, which commits to a payload by `block_hash`; the builder reveals the payload
+later in the slot, or never. So a canonical beacon block whose bid names hash `h` does not
+show that `h` is a block of the execution chain. The beacon chain decides that one block
+later (`process_parent_execution_payload`): the next beacon block's bid either builds on
+`h` (`bid.parent_block_hash == h`: the parent was *full*, and only then are its requests
+applied and `state.latest_block_hash` set to `h`) or on the block before it (the parent was
+*empty*: `h` is never part of the chain, and no later block can build on it, since every
+bid's `parent_block_hash` must be `state.latest_block_hash`).
+
+**The rule** (owner's brief of 2026-12-28: chosen by the implementing session, reviewed with
+its PR). *An execution block is canonical when a canonical beacon block's bid names it
+as its parent.* It is the rule the consensus specs give their own light client: a Gloas
+`LightClientHeader` carries `execution_block_hash`, the bid's `parent_block_hash`, proven at
+index 2,856 of the body. In blocks1:
+
+- **The entry of a Gloas slot proves the block before the slot's own.** Let block `n + 1`
+  be the execution block of slot `u`. The entry of slot `u` holds the root of the beacon
+  block of slot `u`, its `roots_branch`, and the 14 hashes from that block's
+  `bid.parent_block_hash` to its root. It verifies against `hash(n)`.
+- **A Gloas block `n` is therefore proven by the entry of block `n + 1`'s slot**, never by
+  its own slot's. The reader finds that slot from header record `n + 1` (its timestamp). That
+  record is not trusted for it: whatever slot it names, the entry there must prove
+  `hash(n)` under the period's `block_summary_root`, and any canonical beacon block that
+  names `hash(n)` as its bid's parent proves the same thing. The reader still refuses a
+  record `n + 1` that does not name `hash(n)` as its parent or lies in no later slot.
+- **A block before Gloas keeps its own slot's entry**, the last one before the fork
+  included (the first Gloas entry proves it a second time, which nobody reads).
+- **Entries stay where the dataset's blocks are**: a proofs file has an entry at the slot of
+  every block the dataset holds and nowhere else, as before, and each file is built from its
+  own period's beacon blocks alone.
+
+**The candidates compared** (consensus-specs v1.7.3, `specs/gloas/beacon-chain.md`):
+
+| | (a) the next bid's parent hash | (b) payload availability in the state |
+|---|---|---|
+| What is proven | a canonical beacon block has `bid.parent_block_hash == h` | `bid.block_hash == h` in the beacon block of the slot, and bit `slot mod 8192` of `state.execution_payload_availability` in some later state |
+| When it becomes true | when the next beacon block is processed | at the same moment: `apply_parent_execution_payload` sets the bit and `latest_block_hash` together |
+| Anchor | `block_summary_root`, which lc1's summaries records give already | `state_summary_root` (not in lc1's records today), then a state root, then a branch through the state |
+| What the publisher reads | the period's beacon blocks, as before | a state per period at least (a few hundred MB on mainnet, from an archive node for older periods), hashed whole as a progressive container to build the branch |
+| Proof size | 1 + 13 + 14 hashes, the entry as it is | block root + 13 + 16 (the bid's `block_hash`) + state root + 13 + the state branch: two entries' worth |
+| Same as | the specs' light client and Myotis's (`EXECUTION_BLOCK_HASH_GINDEX_GLOAS`) | nothing else in the project |
+
+Both say the same thing, since the bit is set by the very step that accepts the next bid's
+parent. (a) needs nothing new from lc1 or the beacon node and fits the entry, so blocks1
+takes (a). (b) has one more weakness: the bit vector is a ring of 8,192 slots, and the bit
+of a slot is cleared again 8,191 slots later (`process_slot`), so no single state holds a
+whole period's final bits.
+
+**Empty slots.** A slot without a beacon block has no bid; its entry is zeros, as before.
+The next beacon block's bid still names the last revealed payload, so the block before the
+gap is proven by the entry of the next execution block's slot, however many slots later.
+
+**Withheld payloads.** A beacon block whose payload never came (or came too late for the
+next proposer) leaves a slot with a beacon block and no execution block: the dataset holds
+no block there, and the entry is zeros. Its bid's `block_hash` is in no entry and verifies
+nowhere: the following bids build on the block before it. Seen on Sepolia at slot
+11,890,371 (2026-12-28): the bids of slots 11,890,371 and 11,890,372 both build on the
+payload of slot 11,890,370 (`testdata/blocks1/beacon-sepolia-*.ssz`, and the tests on
+them). The period builder looks a bid's block up by its hash among the dataset's blocks
+(a bid names no block number) and refuses a period in which a held block's bid does not
+build on the block the dataset holds before it.
+
+**The last block of a period.** Whether the payload of a period's last block was revealed
+is decided by a beacon block of the next period, so nothing under that period's
+`block_summary_root` can show it: this holds for (a) and (b) alike. With the rule above it
+needs no special case: the block's proof is the entry of the next block's slot, which is in
+the next period's file. Until that period's record is out, the reader walks to it from the
+finalized block (*Reading a header*, step 4), one step past the boundary. The first block of
+a Gloas period likewise proves the last block of the period before, so the period builder
+is given that block's hash.
+
+**What it costs.** A reader that verifies a Gloas block by its period reads one more
+record, header `n + 1` (one chunk; an explorer listing blocks has it already). Nothing
+else moves: the entry size, the records and the order of publication are unchanged, and a
+reader from before this version refuses Gloas entries as it did.
+
+**Not built: ending a dataset in Gloas.** An ended dataset's last block `L` is the last
+block of a period, and its proof would be the entry of block `L + 1`'s slot, in a period the
+ended dataset never publishes. So `--end` is refused after a Gloas block (*Open points*, 1).
+
+**A fork after Gloas** that a beacon node schedules and this build has no layout for stops
+blocks1 at the period boundary before it, as Gloas itself did until now.
 
 ### Between the Merge and Capella (kind 2)
 
@@ -394,6 +477,14 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
    to exist:** read period record `p`, check `first_block ≤ n ≤ last_block`, read the entry
    of slot `s`, refuse an all-zero entry, and check the execution branch from `h` and the
    roots branch to `historical_summaries[p − 758].block_summary_root`.
+   **A Gloas block** (slot `s` in Gloas) takes the entry of the next block instead
+   (*Gloas*): the trusted block itself is verified already; for any other, read header
+   record `n + 1` (it exists: `n` is below the trusted block), refuse it unless it is block
+   `n + 1`, names `h` as its parent and lies in a later slot `u`, and let `p` be the period
+   of `u`. If that period is closed and its record known to exist, read it, check
+   `first_block ≤ n + 1 ≤ last_block`, and check the entry of slot `u` from `h` as above. If
+   its record is not known to exist (`n` is the last block of the newest period whose
+   record is), walk (step 4).
    The reader knows `period:<p>` exists, without a probe, when it has read a header record of
    a later period (its `F_k` lies after `p`) or an end record with `last_period ≥ p`: blocks1
    puts the period record before `hdr:<first block of p + 1>` and before the end record, and
@@ -421,7 +512,8 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
    `F_k` walks again.
 
    The walk never crosses into a period whose record is known to exist: from there it takes
-   step 3. So it covers at most the period of `F_k`: the record of the period before is out
+   step 3 (in Gloas it takes one step into it, to that period's last block, whose proof is
+   in the next period's file). So it covers at most the period of `F_k`: the record of the period before is out
    before `hdr:<F_k>` (*Publishing*, step 6), so that period takes step 3. That is at most
    about 128 group files and 126 header records, and usually far fewer: an explorer shows
    recent blocks most.
@@ -481,14 +573,16 @@ means hash tree roots of every fork's `BeaconBlockBody`, from a schema per fork
 fork. The beacon node is the follower's `--beacon`, which blocks1 needs: any client, since
 blocks1 reads `historical_summaries` out of the finalized state's SSZ
 (`/eth/v2/debug/beacon/states/finalized`, about 340 MB on mainnet at the end of 2026, once a
-period), not from Lodestar's own endpoint (owner, 2026-12-04: the zbox Nimbus stays, Roost
+period; a Gloas state too, its layout checked against a Sepolia state of 2026-12-28), not
+from Lodestar's own endpoint (owner, 2026-12-04: the zbox Nimbus stays, Roost
 depends on it). blocks1 trusts `--beacon` for that state's `block_summary_root`s, as it
 would trust Lodestar's endpoint; verifying them through a light-client header, as `lc1`
 does, is an open point (5 below). This holds for blocks1 alone: `lc1` still reads its
 summaries records from Lodestar's route through the same `--beacon`, so a follower with both
 needs a node that serves it, until lc1 reads the state too. The follower checks each beacon
 block's `execution_payload.block_hash` against the hash of the block it published there
-(read back from the execution node, the last one checked against the state), and the
+(read back from the execution node, the last one checked against the state; in Gloas the
+bid's `block_hash`, and its `parent_block_hash` against the block published before it), and the
 period's `block_roots` against the finalized state's `block_summary_root`, before it writes
 anything. The state may lag the block that closes the period by a few epochs; the follower
 waits for it (an hour at most, then it stops and a restart tries again). It waits as long
@@ -504,11 +598,14 @@ or 406 that waiting does not change) is refused before anything is published; a 
 syncing is only warned about. At a period close the same answers stop the run, except a 404,
 which is waited for; errors of the finalized header are always waited for. It asks for the
 small finalized header first and for the state only once that header has reached the slot
-whose state holds the period's summary. A fork blocks1 does not hash yet (Gloas, or any
-after Fulu) that the node schedules is not refused: blocks1 stops at the period boundary
+whose state holds the period's summary. A fork blocks1 does not hash yet (any after
+Gloas) that the node schedules is not refused: blocks1 stops at the period boundary
 before it (it takes no block of the period the fork starts in, and a run with `--to` that
 boundary's last block and `--end` ends it). The schedule is read again at every period
-close, so a node upgraded under a running follower is seen. An ended blocks1 reads no beacon
+close, so a node upgraded under a running follower is seen. A node that does not schedule
+Gloas at all (a release from before it was scheduled) is taken with a warning while the fork
+is still ahead, and refused from the fork's first slot on; one that schedules it elsewhere
+is refused at once. An ended blocks1 reads no beacon
 node and needs no `--beacon`.
 
 **Ending a window.** The stop for good is asked for explicitly: `--to` names the last block
@@ -548,20 +645,29 @@ week. The origin, group, period and end records go to it too.
 
 ## Open points
 
-1. **Gloas** (above): the rule that a bid's block was revealed, before Gloas reaches mainnet.
-   Until then blocks1 stops before the first period that reaches into Gloas, from the beacon
-   node's schedule, read at start-up and at every period close. A schedule that puts Gloas
-   inside the period blocks1 is in, learned only after that period started, still leaves it
-   unable to close that period: the node's schedule is read once a period, and a release is
-   announced weeks ahead. The summary of the last period before Gloas is first held by a Gloas
-   state, whose layout this build does not read yet: closing that period, and so ending a
-   window there, needs Gloas's state layout too. Once the node's finalized state is Gloas,
-   blocks1 cannot start at all, even with older periods still to close, and a window that
-   holds blocks1 cannot start either, its other datasets included: a window cannot drop a
-   dataset (`same_datasets`; only lc1 may go on alone). So Gloas's state layout is needed
-   before the first finalized Gloas epoch of the chain a window follows (Sepolia since
-   2026-10-06, Hoodi from 2026-12-15, mainnet not scheduled yet). A window started without
-   blocks1 is not affected.
+1. **Gloas: what is left** (the rule is built, *Gloas* above).
+   - **Ending a dataset after a Gloas block** is refused (`--to` with `--end`), by the
+     follower before it waits and by a reader of an end record that names one. The last
+     block `L` of a period is proven by the first block of the next period, whose record an
+     ended dataset does not publish. Two ways, the owner's choice: the end waits for the
+     next period to close too and publishes its record with the one entry that proves `L`
+     (27 hours more, and the end record must say where that entry is); or the end record
+     names `L − 1`, the last block its own periods prove, and `L` stays in the window
+     without a period proof. A dataset can still be ended on the last boundary before the
+     fork (period 1,974 on mainnet), whose record needs a Gloas state's summaries, which
+     are read.
+   - **The reader's trusted block.** In Gloas the light client's finalized header names an
+     execution block by hash only (the bid's parent), no number, and blocks1 finds a header
+     by number. `Reader::trusted` and the browser's `trust()` still take `(number, hash)`:
+     the browser's refuses a Gloas finality record. A way from the hash to the number is
+     needed (the reader knows the slot it lies before, and header records are in block
+     order), with lc1's Gloas summaries (`docs/lc1.md`), before the explorer reads past
+     the fork.
+   - **Amsterdam's block access lists** (EIP-7928) are not stored: the header commits to
+     them (`block_access_list_hash`), the body file is unchanged. A dataset of its own, later.
+   - **`MIN_TX_GAS`** (10,500) bounds the transactions a body may list. It must be checked
+     against Amsterdam's final gas rules before the fork: an intrinsic cost below 21,000 or a
+     larger refund cap would make readers refuse real blocks.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification

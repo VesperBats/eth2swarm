@@ -32,6 +32,12 @@ pub enum Ty {
     Bitvector(usize),
     /// `ByteList[limit]` (`List[byte, limit]`).
     ByteList(usize),
+    /// `ProgressiveContainer` with every field active (EIP-7495), Gloas's containers.
+    ProgressiveContainer(Vec<Ty>),
+    /// `ProgressiveList[T]` (EIP-7916): no limit in the tree.
+    ProgressiveList(Box<Ty>),
+    /// `ProgressiveBitlist`.
+    ProgressiveBitlist,
 }
 
 use Ty::*;
@@ -43,8 +49,8 @@ impl Ty {
             Uint(n) | Bytes(n) => Some(*n),
             Bitvector(n) => Some(n.div_ceil(8)),
             Vector(t, n) => t.fixed_size().map(|s| s * n),
-            Container(fs) => fs.iter().map(Ty::fixed_size).sum(),
-            List(..) | Bitlist(_) | ByteList(_) => None,
+            Container(fs) | ProgressiveContainer(fs) => fs.iter().map(Ty::fixed_size).sum(),
+            List(..) | Bitlist(_) | ByteList(_) | ProgressiveList(_) | ProgressiveBitlist => None,
         }
     }
 
@@ -91,6 +97,72 @@ pub fn merkleize(chunks: &[B256], limit: usize) -> Result<B256> {
     })
 }
 
+/// The roots of the subtrees of a progressive tree over `chunks` (EIP-7916): the first holds
+/// one chunk, each next one four times as many, the last padded with zero chunks.
+fn progressive_subtrees(chunks: &[B256]) -> Result<Vec<B256>> {
+    let mut roots = Vec::new();
+    let (mut rest, mut width) = (chunks, 1usize);
+    while !rest.is_empty() {
+        let (head, tail) = rest.split_at(width.min(rest.len()));
+        roots.push(merkleize(head, width)?);
+        rest = tail;
+        width = width.saturating_mul(4);
+    }
+    Ok(roots)
+}
+
+/// The root of a progressive tree from its subtrees' roots, from subtree `from` on: each
+/// node is its subtree on the left and the rest of the tree on the right, a zero chunk
+/// after the last.
+fn progressive_root(subtrees: &[B256], from: usize) -> B256 {
+    subtrees[from.min(subtrees.len())..]
+        .iter()
+        .rev()
+        .fold(B256::ZERO, |rest, subtree| sha256_pair(subtree, &rest))
+}
+
+/// `merkleize_progressive` (EIP-7916).
+fn merkleize_progressive(chunks: &[B256]) -> Result<B256> {
+    Ok(progressive_root(&progressive_subtrees(chunks)?, 0))
+}
+
+/// The chunk a progressive container of `n` fields, all active, mixes in: its
+/// `active_fields` bitvector (EIP-7495).
+fn active_fields(n: usize) -> Result<B256> {
+    ensure!(n <= 256, "a progressive container of {n} fields");
+    let mut c = B256::ZERO;
+    for i in 0..n {
+        c[i / 8] |= 1 << (i % 8);
+    }
+    Ok(c)
+}
+
+/// The root of a progressive container from its fields' roots, and the siblings of field
+/// `index` bottom up: inside its subtree, the rest of the tree after it, the subtrees
+/// before it (nearest first), and the active fields.
+fn progressive_container_branch(fields: &[B256], index: usize) -> Result<(B256, Vec<B256>)> {
+    ensure!(
+        index < fields.len(),
+        "field {index} of {} in a progressive container",
+        fields.len()
+    );
+    let subtrees = progressive_subtrees(fields)?;
+    // Subtree `k` starts at field (4^k − 1) / 3 and holds 4^k of them.
+    let (mut k, mut start, mut width) = (0, 0, 1);
+    while index >= start + width {
+        start += width;
+        width *= 4;
+        k += 1;
+    }
+    let end = (start + width).min(fields.len());
+    let mut out = branch(&fields[start..end], width, index - start)?;
+    out.push(progressive_root(&subtrees, k + 1));
+    out.extend(subtrees[..k].iter().rev());
+    let active = active_fields(fields.len())?;
+    out.push(active);
+    Ok((sha256_pair(&progressive_root(&subtrees, 0), &active), out))
+}
+
 fn mix_in_length(root: &B256, len: usize) -> B256 {
     let mut l = B256::ZERO;
     l[..8].copy_from_slice(&(len as u64).to_le_bytes());
@@ -107,6 +179,22 @@ fn pack(bytes: &[u8]) -> Vec<B256> {
             b
         })
         .collect()
+}
+
+/// A bitlist's bits without its length bit, and how many they are.
+fn bitlist(data: &[u8]) -> Result<(Vec<u8>, usize)> {
+    let (&last, _) = data
+        .split_last()
+        .ok_or_else(|| anyhow::anyhow!("empty bitlist"))?;
+    ensure!(last != 0, "bitlist without its length bit");
+    let bits = (data.len() - 1) * 8 + (7 - last.leading_zeros() as usize);
+    let mut bytes = data.to_vec();
+    let i = bytes.len() - 1;
+    bytes[i] ^= 1 << (bits % 8);
+    if bits.is_multiple_of(8) {
+        bytes.pop();
+    }
+    Ok((bytes, bits))
 }
 
 /// The elements of a list or vector of `t` in `data`.
@@ -212,19 +300,34 @@ pub fn root(t: &Ty, data: &[u8]) -> Result<B256> {
             mix_in_length(&merkleize(&pack(data), limit.div_ceil(32))?, data.len())
         }
         Bitlist(limit) => {
-            let (&last, _) = data
-                .split_last()
-                .ok_or_else(|| anyhow::anyhow!("empty bitlist"))?;
-            ensure!(last != 0, "bitlist without its length bit");
-            let bits = (data.len() - 1) * 8 + (7 - last.leading_zeros() as usize);
+            let (bytes, bits) = bitlist(data)?;
             ensure!(bits <= *limit, "bitlist of {bits} above {limit}");
-            let mut bytes = data.to_vec();
-            let i = bytes.len() - 1;
-            bytes[i] ^= 1 << (bits % 8);
-            if bits.is_multiple_of(8) {
-                bytes.pop();
-            }
             mix_in_length(&merkleize(&pack(&bytes), limit.div_ceil(256))?, bits)
+        }
+        ProgressiveBitlist => {
+            let (bytes, bits) = bitlist(data)?;
+            mix_in_length(&merkleize_progressive(&pack(&bytes))?, bits)
+        }
+        ProgressiveContainer(fs) => {
+            let roots = fields(fs, data)?
+                .iter()
+                .zip(fs)
+                .map(|(d, f)| root(f, d))
+                .collect::<Result<Vec<_>>>()?;
+            sha256_pair(
+                &merkleize_progressive(&roots)?,
+                &active_fields(roots.len())?,
+            )
+        }
+        ProgressiveList(e) => {
+            let es = elements(e, data)?;
+            let r = if e.is_basic() {
+                merkleize_progressive(&pack(data))?
+            } else {
+                let roots = es.iter().map(|d| root(e, d)).collect::<Result<Vec<_>>>()?;
+                merkleize_progressive(&roots)?
+            };
+            mix_in_length(&r, es.len())
         }
         Container(fs) => {
             let roots = fields(fs, data)?
@@ -258,7 +361,7 @@ pub fn root(t: &Ty, data: &[u8]) -> Result<B256> {
     })
 }
 
-// The containers of the consensus specs, Bellatrix to Fulu.
+// The containers of the consensus specs, Bellatrix to Gloas.
 
 const ROOT: Ty = Bytes(32);
 const U64: Ty = Uint(8);
@@ -358,6 +461,79 @@ fn body(fork: Fork) -> Ty {
     Container(fields)
 }
 
+fn plist(t: Ty) -> Ty {
+    ProgressiveList(Box::new(t))
+}
+
+/// Gloas's `ExecutionPayloadBid` (consensus-specs v1.7.3, `specs/gloas/beacon-chain.md`).
+fn bid() -> Ty {
+    ProgressiveContainer(vec![
+        ROOT,             // parent_block_hash
+        ROOT,             // parent_block_root
+        ROOT,             // block_hash
+        ROOT,             // prev_randao
+        address(),        // fee_recipient
+        U64,              // gas_limit
+        U64,              // builder_index
+        U64,              // slot
+        U64,              // value
+        U64,              // execution_payment
+        plist(Bytes(48)), // blob_kzg_commitments
+        ROOT,             // execution_requests_root
+    ])
+}
+
+/// Gloas's `BeaconBlockBody`: a progressive container (EIP-7688) without a payload; it
+/// carries a builder's bid, the payload attestations and the parent payload's requests.
+fn gloas_body() -> Ty {
+    let indexed = ProgressiveContainer(vec![plist(U64), attestation_data(), sig()]);
+    let attestation = ProgressiveContainer(vec![
+        ProgressiveBitlist,
+        attestation_data(),
+        sig(),
+        Bitvector(64),
+    ]);
+    let payload_attestation = ProgressiveContainer(vec![
+        Bitvector(512),                               // PTC_SIZE
+        Container(vec![ROOT, U64, Uint(1), Uint(1)]), // PayloadAttestationData
+        sig(),
+    ]);
+    let requests = ProgressiveContainer(vec![
+        plist(Container(vec![pubkey(), ROOT, U64, sig(), U64])), // deposits
+        plist(Container(vec![address(), pubkey(), U64])),        // withdrawals
+        plist(Container(vec![address(), pubkey(), pubkey()])),   // consolidations
+        plist(Container(vec![pubkey(), ROOT, U64, sig()])),      // builder_deposits
+        plist(Container(vec![address(), pubkey()])),             // builder_exits
+    ]);
+    ProgressiveContainer(vec![
+        sig(),                                                    // randao_reveal
+        Container(vec![ROOT, U64, ROOT]),                         // eth1_data
+        ROOT,                                                     // graffiti
+        plist(Container(vec![signed_header(), signed_header()])), // proposer_slashings
+        plist(Container(vec![indexed.clone(), indexed])),         // attester_slashings
+        plist(attestation),                                       // attestations
+        plist(Container(vec![
+            Vector(Box::new(ROOT), 33),
+            Container(vec![pubkey(), ROOT, U64, sig()]),
+        ])), // deposits
+        plist(Container(vec![Container(vec![U64, U64]), sig()])), // voluntary_exits
+        Container(vec![Bitvector(512), sig()]),                   // sync_aggregate
+        plist(Container(vec![
+            Container(vec![U64, pubkey(), address()]),
+            sig(),
+        ])), // bls_to_execution_changes
+        Container(vec![bid(), sig()]),                            // signed_execution_payload_bid
+        plist(payload_attestation),                               // payload_attestations
+        requests,                                                 // parent_execution_requests
+    ])
+}
+
+/// Index of `signed_execution_payload_bid` in Gloas's body, and of `parent_block_hash` and
+/// `block_hash` in the bid.
+const BID_FIELD: usize = 10;
+const BID_PARENT_HASH_FIELD: usize = 0;
+const BID_BLOCK_HASH_FIELD: usize = 2;
+
 /// Index of `execution_payload` in the body, and of `block_hash` in the payload.
 const PAYLOAD_FIELD: usize = 9;
 const BLOCK_HASH_FIELD: usize = 12;
@@ -368,11 +544,18 @@ const BLOCK_NUMBER_FIELD: usize = 6;
 pub struct HashedBlock {
     pub slot: u64,
     pub root: B256,
-    /// The payload's block number and hash (zeros before the Merge).
-    pub execution_block_number: u64,
+    /// The payload's block number (zero before the Merge); `None` in Gloas, whose bid names
+    /// none.
+    pub execution_block_number: Option<u64>,
+    /// The hash of the slot's execution block (zero before the Merge): the payload's, and in
+    /// Gloas the bid's, a block that is on the chain only if a later bid builds on it.
     pub execution_block_hash: B256,
+    /// Gloas: the bid's `parent_block_hash`, the execution block the bid builds on, which
+    /// is what `execution_branch` proves there. `None` before Gloas.
+    pub parent_block_hash: Option<B256>,
     /// Bottom up, as [`super::beacon::branch_root`] takes it at the fork's
-    /// [`Fork::execution_gindex`].
+    /// [`Fork::execution_gindex`]: from `execution_block_hash`, in Gloas from
+    /// `parent_block_hash`.
     pub execution_branch: Vec<B256>,
 }
 
@@ -390,8 +573,10 @@ fn branch(leaves: &[B256], width: usize, index: usize) -> Result<Vec<B256>> {
 
 /// Hashes a `SignedBeaconBlock` of `fork` from its SSZ bytes.
 pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
-    if fork == Fork::Gloas {
-        bail!("Gloas blocks are not hashed yet");
+    match fork {
+        Fork::Gloas => return hash_gloas_block(ssz),
+        Fork::Later => bail!("blocks of a fork after Gloas are not hashed: no layout for them"),
+        _ => {}
     }
     let body_ty = body(fork);
     let block_ty = Container(vec![U64, U64, ROOT, ROOT, body_ty.clone()]);
@@ -451,14 +636,77 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
     Ok(HashedBlock {
         slot,
         root: block_root,
-        execution_block_number: u64::from_le_bytes(payload[BLOCK_NUMBER_FIELD].try_into()?),
+        execution_block_number: Some(u64::from_le_bytes(payload[BLOCK_NUMBER_FIELD].try_into()?)),
         execution_block_hash: B256::from_slice(payload[BLOCK_HASH_FIELD]),
+        parent_block_hash: None,
+        execution_branch,
+    })
+}
+
+/// Hashes a Gloas `SignedBeaconBlock`: its root, and the branch from its bid's
+/// `parent_block_hash` to it (generalized index 25,384).
+fn hash_gloas_block(ssz: &[u8]) -> Result<HashedBlock> {
+    let ProgressiveContainer(body_fields) = gloas_body() else {
+        unreachable!()
+    };
+    let block_fields = [
+        U64,
+        U64,
+        ROOT,
+        ROOT,
+        ProgressiveContainer(body_fields.clone()),
+    ];
+    let signed = fields(&[Container(block_fields.to_vec()), sig()], ssz)?;
+    let block = fields(&block_fields, signed[0])?;
+    let slot = u64::from_le_bytes(block[0].try_into()?);
+    let body = fields(&body_fields, block[4])?;
+    let ProgressiveContainer(bid_fields) = bid() else {
+        unreachable!()
+    };
+    let signed_bid = fields(&[bid(), sig()], body[BID_FIELD])?;
+    let bid = fields(&bid_fields, signed_bid[0])?;
+    let bid_roots = bid
+        .iter()
+        .zip(&bid_fields)
+        .map(|(d, f)| root(f, d))
+        .collect::<Result<Vec<_>>>()?;
+    let (bid_root, mut execution_branch) =
+        progressive_container_branch(&bid_roots, BID_PARENT_HASH_FIELD)?;
+    // `message` is field 0 of the signed bid: its sibling is the signature's root.
+    let signature_root = root(&sig(), signed_bid[1])?;
+    execution_branch.push(signature_root);
+    let signed_bid_root = sha256_pair(&bid_root, &signature_root);
+    let body_roots = body
+        .iter()
+        .zip(&body_fields)
+        .enumerate()
+        .map(|(i, (d, f))| match i {
+            BID_FIELD => Ok(signed_bid_root),
+            _ => root(f, d),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (body_root, in_body) = progressive_container_branch(&body_roots, BID_FIELD)?;
+    execution_branch.extend(in_body);
+    let block_roots = [
+        root(&U64, block[0])?,
+        root(&U64, block[1])?,
+        root(&ROOT, block[2])?,
+        root(&ROOT, block[3])?,
+        body_root,
+    ];
+    execution_branch.extend(branch(&block_roots, 8, 4)?);
+    Ok(HashedBlock {
+        slot,
+        root: merkleize(&block_roots, 5)?,
+        execution_block_number: None,
+        execution_block_hash: B256::from_slice(bid[BID_BLOCK_HASH_FIELD]),
+        parent_block_hash: Some(B256::from_slice(bid[BID_PARENT_HASH_FIELD])),
         execution_branch,
     })
 }
 
 /// The slot and the `block_summary_root`s of `historical_summaries` of a `BeaconState` in SSZ
-/// (`/eth/v2/debug/beacon/states/<id>`, which every client serves), from Capella to Fulu. Only
+/// (`/eth/v2/debug/beacon/states/<id>`, which every client serves), from Capella to Gloas. Only
 /// read, not hashed: it is taken from `--beacon` as is
 /// (`docs/blocks1.md`, *Beacon source*). The layout is checked through the first offset, which
 /// must be the fork's fixed size.
@@ -479,11 +727,24 @@ pub fn state_summaries(fork: Fork, ssz: &[u8]) -> Result<(u64, Vec<B256>)> {
     let at: usize = BEFORE.iter().sum();
     // Electra adds six u64s, then three lists (pending deposits, withdrawals and
     // consolidations); Fulu `proposer_lookahead` (64 u64s).
-    let (fixed, next) = match fork {
-        Fork::Capella | Fork::Deneb => (at + 4, None),
-        Fork::Electra => (at + 4 + 48 + 12, Some(at + 4 + 48)),
-        Fork::Fulu => (at + 4 + 48 + 12 + 512, Some(at + 4 + 48)),
-        f => bail!("a {} state: blocks1 reads Capella to Fulu", f.name()),
+    // Gloas: `latest_execution_payload_header` (an offset) became `latest_block_hash` (32
+    // bytes), which moves `historical_summaries`' offset by 28; after `proposer_lookahead`
+    // come `builders` (offset), `next_withdrawal_builder_index`,
+    // `execution_payload_availability` (8,192 bits), `builder_pending_payments` (64 of 52
+    // bytes), `builder_pending_withdrawals`, `latest_execution_payload_bid` and
+    // `payload_expected_withdrawals` (offsets) and `ptc_window` (96 committees of 512
+    // indices). Serialized as a container; only its hashing is progressive.
+    const GLOAS_TAIL: usize = 4 + 8 + 1024 + 64 * 52 + 4 + 4 + 4 + 96 * 512 * 8;
+    let (at, fixed, next) = match fork {
+        Fork::Capella | Fork::Deneb => (at, at + 4, None),
+        Fork::Electra => (at, at + 4 + 48 + 12, Some(at + 4 + 48)),
+        Fork::Fulu => (at, at + 4 + 48 + 12 + 512, Some(at + 4 + 48)),
+        Fork::Gloas => (
+            at + 28,
+            at + 28 + 4 + 48 + 12 + 512 + GLOAS_TAIL,
+            Some(at + 28 + 4 + 48),
+        ),
+        f => bail!("a {} state: blocks1 reads Capella to Gloas", f.name()),
     };
     ensure!(
         ssz.len() >= fixed,
@@ -561,12 +822,168 @@ pub(crate) mod tests {
             };
             assert!(state_summaries(other, &s).is_err());
         }
+        // Gloas: the offset 28 bytes later, a fixed part of 3,134,845 bytes (the size of a
+        // Sepolia state of 2026-12-28, whose first offset it is).
+        let gloas = at + 28;
+        let fixed = 3_134_845;
+        let s = fake_state(fixed, gloas, Some(gloas + 52));
+        let (slot, roots) = state_summaries(Fork::Gloas, &s).unwrap();
+        assert_eq!((slot, roots.len()), (7, 2));
+        assert!(state_summaries(Fork::Fulu, &s).is_err());
         // Cut off, or summaries that are not whole.
         let s = fake_state(at + 576, at, Some(at + 52));
         assert!(state_summaries(Fork::Fulu, &s[..at]).is_err());
         let mut bad = s.clone();
         bad[at + 52..at + 56].copy_from_slice(&((at + 576 + 100) as u32).to_le_bytes());
         assert!(state_summaries(Fork::Fulu, &bad).is_err());
+    }
+
+    /// Sepolia beacon blocks of Gloas as the owner's Nimbus (v26.11.2) served them on
+    /// 2026-12-28, with the block roots its headers endpoint gave. The payload of slot
+    /// 11,890,371 was withheld: the block of slot 11,890,372 builds on the payload of slot
+    /// 11,890,370 again.
+    const SEPOLIA: &[(u64, &str)] = &[
+        (
+            11_890_369,
+            "0x65b2b1002465be50e9255e2e1e78773649f5f95d4585c552dbd922dd12ec4157",
+        ),
+        (
+            11_890_370,
+            "0xce315c7024e75f0be8d33c9d1e8ffdeb19f72bafd33be94ff62ec9f6a44be60a",
+        ),
+        (
+            11_890_371,
+            "0x60fe1ed8522918519c76ff804050fd64aa2519a82f620388caa5bf2d1c608651",
+        ),
+        (
+            11_890_372,
+            "0xc9c50c022a326de4dbedb7542b99dca9a8d0c57a448ab6e7ae21fc0e1462f95d",
+        ),
+        (
+            11_890_373,
+            "0xc405bb60dce61d5f71e2d06f773c7d006835f4bc5cef94522bf8bab88ea1945f",
+        ),
+    ];
+
+    /// `testdata/blocks1/beacon-sepolia-<slot>.ssz`.
+    pub(crate) fn sepolia_fixture(slot: u64) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/testdata/blocks1/beacon-sepolia-{slot}.ssz",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// The five Sepolia blocks, hashed.
+    pub(crate) fn sepolia_blocks() -> Vec<HashedBlock> {
+        SEPOLIA
+            .iter()
+            .map(|(slot, _)| hash_signed_block(Fork::Gloas, &sepolia_fixture(*slot)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn gloas_blocks_hash_to_their_roots_and_prove_their_bids_parent() {
+        let blocks = sepolia_blocks();
+        for (h, (slot, want)) in blocks.iter().zip(SEPOLIA) {
+            assert_eq!(h.slot, *slot);
+            assert_eq!(h.root, want.parse::<B256>().unwrap(), "slot {slot}");
+            assert_eq!(h.execution_block_number, None);
+            let parent = h.parent_block_hash.unwrap();
+            assert_eq!(h.execution_branch.len(), 14);
+            assert_eq!(
+                branch_root(&parent, &h.execution_branch, Fork::Gloas.execution_gindex()).unwrap(),
+                h.root,
+                "slot {slot}"
+            );
+            // The branch proves the parent, not the bid's own block.
+            assert_ne!(
+                branch_root(
+                    &h.execution_block_hash,
+                    &h.execution_branch,
+                    Fork::Gloas.execution_gindex()
+                )
+                .unwrap(),
+                h.root
+            );
+        }
+        // Each bid builds on the bid before it, except after the withheld payload of slot
+        // 11,890,371: slot 11,890,372 names the payload of slot 11,890,370 again, and no
+        // block names 11,890,371's.
+        let parent = |i: usize| blocks[i].parent_block_hash.unwrap();
+        assert_eq!(parent(1), blocks[0].execution_block_hash);
+        assert_eq!(parent(2), blocks[1].execution_block_hash);
+        assert_eq!(parent(3), blocks[1].execution_block_hash);
+        assert_eq!(parent(4), blocks[3].execution_block_hash);
+        assert!(
+            blocks
+                .iter()
+                .all(|b| b.parent_block_hash != Some(blocks[2].execution_block_hash))
+        );
+    }
+
+    #[test]
+    fn malformed_gloas_blocks_are_errors() {
+        let ssz = sepolia_fixture(11_890_372);
+        for n in 0..ssz.len() {
+            assert!(
+                hash_signed_block(Fork::Gloas, &ssz[..n]).is_err(),
+                "cut at {n}"
+            );
+        }
+        let len = ssz.len() as u32;
+        for at in (0..600).step_by(4) {
+            for v in [0, len, len + 1, u32::MAX] {
+                let mut b = ssz.clone();
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                let _ = hash_signed_block(Fork::Gloas, &b);
+            }
+        }
+        assert!(hash_signed_block(Fork::Fulu, &ssz).is_err());
+    }
+
+    #[test]
+    fn progressive_trees() {
+        let c = |b: u8| B256::repeat_byte(b);
+        // No chunk: a zero chunk. One: the chunk and a zero rest. Then subtrees of 1 and 4.
+        assert_eq!(merkleize_progressive(&[]).unwrap(), B256::ZERO);
+        assert_eq!(
+            merkleize_progressive(&[c(1)]).unwrap(),
+            sha256_pair(&c(1), &B256::ZERO)
+        );
+        let four = merkleize(&[c(2), c(3)], 4).unwrap();
+        assert_eq!(
+            merkleize_progressive(&[c(1), c(2), c(3)]).unwrap(),
+            sha256_pair(&c(1), &sha256_pair(&four, &B256::ZERO))
+        );
+        // Every field's branch leads to the container's root, at the index the specs give
+        // the 13-field body's field 10 (2,856 = 357 · 8 under the bid, so 357 here).
+        let fields: Vec<B256> = (1..=13).map(c).collect();
+        for i in 0..fields.len() {
+            let (root, b) = progressive_container_branch(&fields, i).unwrap();
+            let (k, start) = match i {
+                0 => (0u32, 0),
+                1..=4 => (1, 1),
+                _ => (2, 5),
+            };
+            // Mix-in (0), `k` steps right, one left, then the leaf in its subtree of 4^k.
+            let prefix = (1u64 << (k + 2)) + (((1 << k) - 1) << 1);
+            let gindex = (prefix << (2 * k)) + (i - start) as u64;
+            assert_eq!(branch_root(&fields[i], &b, gindex).unwrap(), root, "{i}");
+            if i == 10 {
+                assert_eq!(gindex, 357);
+            }
+        }
+        assert!(progressive_container_branch(&fields, 13).is_err());
+        let mut active = B256::ZERO;
+        active[0] = 0xff;
+        active[1] = 0x1f;
+        assert_eq!(active_fields(13).unwrap(), active);
+        // An empty progressive bitlist is its length bit alone.
+        assert_eq!(
+            root(&ProgressiveBitlist, &[1]).unwrap(),
+            mix_in_length(&B256::ZERO, 0)
+        );
     }
 
     #[test]
@@ -665,12 +1082,14 @@ pub(crate) mod tests {
                 let _ = hash_signed_block(Fork::Electra, &b);
             }
         }
-        // Another fork's schema on these bytes, and Gloas, are refused.
+        // Another fork's schema on these bytes, Gloas's included, and a fork without a layout
+        // are refused.
         assert!(hash_signed_block(Fork::Deneb, &ssz).is_err());
-        let e = hash_signed_block(Fork::Gloas, &ssz)
+        assert!(hash_signed_block(Fork::Gloas, &ssz).is_err());
+        let e = hash_signed_block(Fork::Later, &ssz)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("Gloas"), "{e}");
+        assert!(e.contains("after Gloas"), "{e}");
     }
 
     #[test]
@@ -691,7 +1110,8 @@ pub(crate) mod tests {
             let ssz = fixture(*slot);
             let h = hash_signed_block(*fork, &ssz).unwrap();
             assert_eq!(h.slot, *slot);
-            assert_eq!(h.execution_block_number, *number, "slot {slot}");
+            assert_eq!(h.execution_block_number, Some(*number), "slot {slot}");
+            assert_eq!(h.parent_block_hash, None);
             assert_eq!(h.root, want.parse::<B256>().unwrap(), "slot {slot}");
             assert_eq!(
                 branch_root(

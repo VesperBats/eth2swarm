@@ -191,8 +191,9 @@ impl ChainSpec {
 impl ChainSpec {
     /// The parameters of a chain this module knows, by execution chain ID: Ethereum
     /// mainnet (1) and Gnosis Chain (100). Each is checked against a node's answer in the
-    /// tests (`testdata/lc1/spec-*.json`). A fork scheduled later needs an entry here,
-    /// in a reviewed release.
+    /// tests (`testdata/lc1/spec-*.json`; mainnet's Gloas, which that node's release did
+    /// not schedule yet, against the consensus specs' `configs/mainnet.yaml` at v1.7.3). A
+    /// fork scheduled later needs an entry here, in a reviewed release.
     pub fn known(chain_id: u64) -> Option<ChainSpec> {
         match chain_id {
             1 => Some(ChainSpec {
@@ -209,9 +210,12 @@ impl ChainSpec {
                     (269_568, [4, 0, 0, 0]),
                     (364_032, [5, 0, 0, 0]),
                     (411_392, [6, 0, 0, 0]),
+                    // Gloas: 2027-01-26 14:40:23 UTC (consensus-specs v1.7.3,
+                    // `configs/mainnet.yaml`).
+                    (505_600, [7, 0, 0, 0]),
                 ],
                 capella_epoch: 194_048,
-                gloas_epoch: None,
+                gloas_epoch: Some(505_600),
                 genesis_validators_root: b256!(
                     "4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95"
                 ),
@@ -284,7 +288,20 @@ mod tests {
     /// from a Nimbus node (`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, 2026-12-04).
     #[test]
     fn the_table_matches_the_nodes() {
-        assert_eq!(ChainSpec::known(1), Some(mainnet()));
+        // The node's release (2026-12-04) had no Gloas yet: epoch 505,600 and fork version
+        // 0x07000000 are those of consensus-specs v1.7.3 (`configs/mainnet.yaml`).
+        let mut with_gloas = mainnet();
+        with_gloas.forks.push((505_600, [7, 0, 0, 0]));
+        with_gloas.gloas_epoch = Some(505_600);
+        let known = ChainSpec::known(1).unwrap();
+        assert_eq!(known, with_gloas);
+        // The first slot of period 1,975, at 2027-01-26 14:40:23 UTC.
+        assert_eq!(known.period_of(505_600 * 32), 1975);
+        assert_eq!(505_600 * 32 % known.slots_per_period(), 0);
+        assert_eq!(known.genesis_time + 505_600 * 32 * 12, 1_800_974_423);
+        assert!(!known.is_gloas(505_600 * 32 - 1) && known.is_gloas(505_600 * 32));
+        assert_eq!(known.fork_version_at(505_600 * 32 - 1), [6, 0, 0, 0]);
+        assert_eq!(known.fork_version_at(505_600 * 32), [7, 0, 0, 0]);
         let gnosis = from_node(
             "spec-gnosis.json",
             serde_json::json!({
