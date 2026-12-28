@@ -13,7 +13,8 @@ use alloy::signers::local::PrivateKeySigner;
 use alloy::transports::http::reqwest::Url;
 use anyhow::{Context, Result, ensure};
 use ethswarm_verify::catalog::{
-    self as format, Catalog, Coverage, Entry, Moved, SCHEMA, Status, TOPIC, format_day, format_time,
+    self as format, Catalog, Coverage, Dataset, Entry, Moved, SCHEMA, Status, TOPIC, format_day,
+    format_time,
 };
 use serde_json::{Value, json};
 
@@ -263,6 +264,16 @@ impl List {
                     .iter()
                     .any(|o| (o.dataset, o.chain, o.owner) == (e.dataset, e.chain, e.owner)),
                 "{}: listed twice (one key publishes one dataset of a name per chain)",
+                label(e)
+            );
+            let live_head = |o: &Entry| {
+                (o.dataset, o.status) == (Dataset::Head, Status::Live)
+                    && (o.chain, o.owner) == (e.chain, e.owner)
+            };
+            ensure!(
+                e.dataset != Dataset::Addr1Tip
+                    || (e.status == Status::Live && c.entries.iter().any(live_head)),
+                "{}: only live, beside the live head of its owner, whose blocks it indexes",
                 label(e)
             );
         }

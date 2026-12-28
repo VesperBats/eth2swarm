@@ -197,11 +197,9 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
             );
         }
         (Coverage::Newest, d) => {
-            let known = ChainSpec::known(e.chain);
-            let spec = known.as_ref();
-            let slot = spec
-                .and_then(|s| s.slot_at(now))
-                .with_context(|| format!("chain {}: its slots are not known", e.chain))?;
+            let unknown = || format!("chain {}: its slots are not known", e.chain);
+            let spec = &ChainSpec::known(e.chain).with_context(unknown)?;
+            let slot = spec.slot_at(now).with_context(unknown)?;
             // Misses are routine (a skipped slot, a record on its way): asked together, once.
             let quick = bee.clone().with_retries(1);
             let r = &Records {
@@ -224,17 +222,21 @@ async fn records(bee: &Bee, e: &Entry, now: u64) -> Result<()> {
                         return Ok(false);
                     };
                     let o = Record::decode_expected(&p, Kind::Optimistic, s)?;
-                    let (Object::Inline(ssz), Some(spec)) = (&o.object, spec) else {
+                    let Object::Inline(ssz) = &o.object else {
+                        bail!("the optimistic update of slot {s} is not in its record");
+                    };
+                    let (n, hash) = optimistic_block(spec, ssz)?;
+                    let id = tip::anchor_id(e.chain, tip::TIP_ROLES, &hash);
+                    let Some(p) = r.if_any(id).await? else {
                         return Ok(false);
                     };
-                    let hash = optimistic_block(spec, ssz)?;
-                    let Some(p) = r
-                        .if_any(tip::anchor_id(e.chain, tip::TIP_ROLES, &hash))
-                        .await?
-                    else {
-                        return Ok(false);
-                    };
-                    tip::Anchor::decode(&p, tip::TIP_ROLES, &hash, None)?;
+                    let anchor = tip::Anchor::decode(&p, tip::TIP_ROLES, &hash, n)?;
+                    // And one bucket of its newest piece, which every piece has.
+                    let pieces = anchor.pieces();
+                    let piece = pieces.first().context("an anchor without pieces")?;
+                    let id = tip::bucket_id(e.chain, tip::TIP_ROLES, piece.level, &piece.hash, 0);
+                    let what = format!("bucket 0 of the tip index's block {}", piece.last);
+                    tip::Bucket::decode(&r.soc(id, &what).await?, tip::TIP_ROLES, piece, 0)?;
                     Ok(true)
                 })
                 .buffer_unordered(8);
