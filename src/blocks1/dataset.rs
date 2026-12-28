@@ -132,8 +132,29 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
         // finalized already, rather than after a whole run.
-        if let Some(to) = o.end
-            && finalized(o.provider).await? > to
+        let newest = match o.end {
+            Some(_) => Some(finalized(o.provider).await?),
+            None => None,
+        };
+        // A `--to` still ahead lies after the finalized block: once that one is a Gloas
+        // block, so is `--to`, and the end is refused now, not after the run.
+        if let (Some(to), Some(newest)) = (o.end, newest)
+            && newest <= to
+        {
+            let block = with_retry(newest, move || {
+                crate::chain::fetch_verified_block(o.provider, newest)
+            })
+            .await?;
+            ensure!(
+                !eras.proves_parent(eras.slot_of(block.header.timestamp)?),
+                "blocks1 cannot end after block {to} (--to with --end) yet: it will be a Gloas \
+                 block (the finalized block {newest} is one), proven by the block after it, \
+                 whose entry belongs to the next period's record, which an ended dataset does \
+                 not publish (docs/blocks1.md, open point 1)"
+            );
+        }
+        if let (Some(to), Some(newest)) = (o.end, newest)
+            && newest > to
         {
             let [this, next] = [to, to + 1]
                 .map(|n| with_retry(n, move || crate::chain::fetch_verified_block(o.provider, n)));
@@ -221,7 +242,15 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         );
         let root = self.block_summary_root(period).await?;
         let blocks = &self.beacon()?.blocks;
-        let (entries, _) = period::build(blocks, &self.eras, period, &root, &held, before).await?;
+        let slots = &state.period_slots;
+        ensure!(
+            slots.len() == held.len(),
+            "period {period}: the dataset holds {} blocks at {} slots",
+            held.len(),
+            slots.len()
+        );
+        let (entries, _) =
+            period::build(blocks, &self.eras, period, &root, &held, slots, before).await?;
         let planned = self.publisher.period(next, period, &entries)?;
         info!("blocks1: period {period} built");
         Ok(planned)
@@ -583,8 +612,9 @@ fn check_not_stopped(
     let last = last.number;
     bail!(
         "blocks1 stops before period {period}: a fork it does not hash yet (one after Gloas \
-         that --beacon schedules) reaches into it. End the window at the boundary with \
-         --to {last} --end"
+         that --beacon schedules) reaches into it. Block {last} is the last it publishes; \
+         the window cannot be ended there yet (an end after a Gloas block is not built: \
+         docs/blocks1.md, open point 1), and goes on only with a build that hashes the fork"
     )
 }
 
@@ -1068,7 +1098,7 @@ mod tests {
         // A fork inside period p: its first block is refused, naming where to end.
         eras.stop_before(p * SLOTS_PER_PERIOD + 100);
         let e = check_not_stopped(&eras, &next, last).unwrap_err();
-        assert!(e.to_string().contains("--to 7 --end"), "{e}");
+        assert!(e.to_string().contains("Block 7 is the last"), "{e}");
     }
 
     #[test]

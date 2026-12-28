@@ -355,16 +355,21 @@ const CONCURRENCY: usize = 16;
 /// `historical_summaries`: the entries verify under that anchor only.
 ///
 /// From Gloas on an entry proves the block **before** its slot's own (`docs/blocks1.md`,
-/// "Gloas"): the beacon block's bid must commit to the held block of that slot, and build on
+/// "Gloas"). `slots` are the slots of the held blocks, in block order, as offsets into the
+/// period (the publisher's `State::period_slots`): a Gloas bid is looked at only in the
+/// beacon block of a held block's own slot, where it must commit to that block and build on
 /// the block before it, which is `held`'s, or for the first held block `before`, the hash of
-/// the block before it (`None` only when no held block is in a Gloas slot). A bid whose
-/// block the dataset does not hold was never revealed, or is outside the dataset: no entry.
+/// the block before it (`None` only when no held block is in a Gloas slot). A bid of any
+/// other slot is ignored, whatever hash it names: its payload was never revealed (nothing
+/// ties such a bid's `block_hash` to a block, so it may even name one the dataset holds), or
+/// its block is outside the dataset. Before Gloas `slots` is not used.
 pub async fn build(
     src: &impl BeaconSource,
     eras: &BeaconEras,
     period: u64,
     block_summary_root: &B256,
     held: &BTreeMap<u64, B256>,
+    slots: &[u16],
     before: Option<B256>,
 ) -> Result<(Vec<Option<Entry>>, (u64, u64))> {
     ensure!(
@@ -427,9 +432,13 @@ pub async fn build(
     let mut entries = vec![None; SLOTS_PER_PERIOD as usize];
     let mut found = BTreeMap::new();
     let first_held = *held.keys().next().context("a period without blocks")?;
-    // Gloas bids name no block number: their blocks are looked up by hash.
-    let by_hash: std::collections::HashMap<B256, u64> =
-        held.iter().map(|(n, h)| (*h, *n)).collect();
+    // Gloas bids name no block number: the held block of a slot is the one the dataset
+    // published there.
+    let at_slot: std::collections::HashMap<usize, u64> = slots
+        .iter()
+        .zip(held.keys())
+        .map(|(slot, n)| (*slot as usize, *n))
+        .collect();
     for (i, b) in blocks.iter().enumerate() {
         // A block before the Merge has an empty payload.
         let Some(b) = b.as_ref().filter(|b| !b.execution_block_hash.is_zero()) else {
@@ -450,12 +459,21 @@ pub async fn build(
                 number
             }
             (None, Some(parent)) => {
-                // A bid for a block the dataset does not hold: a payload that was never
+                // A bid in a slot where the dataset holds no block: a payload that was never
                 // revealed (the chain went on from the block before it), or a block outside
-                // the dataset. A held block without a bid fails the count below.
-                let Some(&number) = by_hash.get(&b.execution_block_hash) else {
+                // the dataset. Its hash is not looked at: an unrevealed bid may name any.
+                // A held block without a bid fails the count below.
+                let Some(&number) = at_slot.get(&i) else {
                     continue;
                 };
+                let hash = held[&number];
+                ensure!(
+                    hash == b.execution_block_hash,
+                    "period {period}: block {number} is {hash} in the dataset, the bid of \
+                     its slot {} commits to {}",
+                    b.slot,
+                    b.execution_block_hash
+                );
                 let want = if number == first_held {
                     before.with_context(|| {
                         format!(
@@ -577,9 +595,10 @@ mod tests {
         // The period's first slot and one later are missed.
         let (f, held) = fake(&[first, first + 10]);
         let root = summary(&f);
-        let (entries, (lo, hi)) = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &held, None)
-            .await
-            .unwrap();
+        let (entries, (lo, hi)) =
+            build(&f, &BeaconEras::mainnet(), PERIOD, &root, &held, &[], None)
+                .await
+                .unwrap();
         assert_eq!(
             (lo, hi),
             (*held.keys().next().unwrap(), *held.keys().last().unwrap())
@@ -670,7 +689,17 @@ mod tests {
         );
         let root = summary_of(&f, GLOAS);
         let eras = BeaconEras::mainnet();
-        let (entries, (lo, hi)) = build(&f, &eras, GLOAS, &root, &held, Some(before))
+        // The slots of the dataset's blocks, in block order, as the publisher keeps them.
+        let revealed: std::collections::HashSet<B256> = held.values().copied().collect();
+        let slots: Vec<u16> = (first..first + SLOTS_PER_PERIOD)
+            .filter(|s| {
+                f.blocks
+                    .get(s)
+                    .is_some_and(|b| revealed.contains(&b.execution_block_hash))
+            })
+            .map(|s| (s - first) as u16)
+            .collect();
+        let (entries, (lo, hi)) = build(&f, &eras, GLOAS, &root, &held, &slots, Some(before))
             .await
             .unwrap();
         assert_eq!(held.len() as u64, SLOTS_PER_PERIOD - 4);
@@ -709,27 +738,46 @@ mod tests {
         );
 
         // Without the block before the first, or with another one: refused.
-        let e = build(&f, &eras, GLOAS, &root, &held, None)
+        let e = build(&f, &eras, GLOAS, &root, &held, &slots, None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("must build on"), "{e}");
-        let e = build(&f, &eras, GLOAS, &root, &held, Some(B256::ZERO))
+        let e = build(&f, &eras, GLOAS, &root, &held, &slots, Some(B256::ZERO))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("builds on"), "{e}");
         // A dataset block that is the withheld payload of slot 10, in place of slot 11's:
-        // the next bid does not build on it.
+        // the bid of its slot commits to another block.
         let mut other = held.clone();
         let n = *held.keys().nth(8).unwrap();
         other.insert(n, f.blocks[&(first + 10)].execution_block_hash);
-        let e = build(&f, &eras, GLOAS, &root, &other, Some(before))
+        let e = build(&f, &eras, GLOAS, &root, &other, &slots, Some(before))
             .await
             .unwrap_err();
-        assert!(e.to_string().contains("builds on"), "{e}");
+        assert!(e.to_string().contains("commits to"), "{e}");
+        // A withheld bid may name any hash, nothing ties it to a payload: the bids of slots
+        // 9 and 10 name blocks the dataset holds (an earlier one, and the head they build
+        // on's parent). They are in no held block's slot: ignored, the period builds as
+        // before.
+        let mut f2 = Fake {
+            blocks: f.blocks.clone(),
+        };
+        f2.blocks
+            .get_mut(&(first + 9))
+            .unwrap()
+            .execution_block_hash = hashes[2];
+        f2.blocks
+            .get_mut(&(first + 10))
+            .unwrap()
+            .execution_block_hash = hashes[6];
+        let (again, _) = build(&f2, &eras, GLOAS, &root, &held, &slots, Some(before))
+            .await
+            .unwrap();
+        assert_eq!(again, entries);
         // A dataset block no bid of the period names.
         let mut extra = held.clone();
         extra.insert(hi + 1, B256::repeat_byte(7));
-        let e = build(&f, &eras, GLOAS, &root, &extra, Some(before))
+        let e = build(&f, &eras, GLOAS, &root, &extra, &slots, Some(before))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("no beacon block"), "{e}");
@@ -766,8 +814,10 @@ mod tests {
         let root = summary_of(&f, period);
         let hash = |i: usize| blocks[i].execution_block_hash;
         let held: BTreeMap<u64, B256> = [(100, hash(1)), (101, hash(3)), (102, hash(4))].into();
+        let offset = |slot: u64| (slot - first) as u16;
+        let slots = [11_890_370, 11_890_372, 11_890_373].map(offset);
         let eras = BeaconEras::sepolia();
-        let (entries, _) = build(&f, &eras, period, &root, &held, Some(hash(0)))
+        let (entries, _) = build(&f, &eras, period, &root, &held, &slots, Some(hash(0)))
             .await
             .unwrap();
         let at = |slot: u64| entries[(slot - first) as usize].as_ref();
@@ -786,7 +836,8 @@ mod tests {
         // it is refused: the next bid does not build on it.
         assert!(verify(11_890_372, &hash(2)).is_err());
         let wrong: BTreeMap<u64, B256> = [(100, hash(1)), (101, hash(2)), (102, hash(3))].into();
-        let e = build(&f, &eras, period, &root, &wrong, Some(hash(0)))
+        let slots = [11_890_370, 11_890_371, 11_890_372].map(offset);
+        let e = build(&f, &eras, period, &root, &wrong, &slots, Some(hash(0)))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("builds on"), "{e}");
@@ -797,26 +848,34 @@ mod tests {
         let (f, held) = fake(&[]);
         let root = summary(&f);
         // A period before Capella has no historical summary.
-        let e = build(&f, &BeaconEras::mainnet(), 757, &root, &held, None)
+        let e = build(&f, &BeaconEras::mainnet(), 757, &root, &held, &[], None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("before Capella"), "{e}");
         // Another summary root: the node's blocks are not that period's.
-        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &B256::ZERO, &held, None)
-            .await
-            .unwrap_err();
+        let e = build(
+            &f,
+            &BeaconEras::mainnet(),
+            PERIOD,
+            &B256::ZERO,
+            &held,
+            &[],
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(e.to_string().contains("historical_summaries"), "{e}");
         // A dataset block the beacon chain does not name.
         let mut other = held.clone();
         *other.values_mut().nth(5).unwrap() = B256::repeat_byte(1);
-        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &other, None)
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &other, &[], None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("names"), "{e}");
         // A dataset block that is in no beacon block of the period.
         let mut extra = held.clone();
         extra.insert(1, B256::ZERO);
-        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &extra, None)
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &extra, &[], None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("no beacon block"), "{e}");

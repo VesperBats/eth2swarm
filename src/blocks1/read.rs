@@ -759,8 +759,19 @@ mod tests {
             assert!(t.check_period(&rec9, &hash9, &period_rec, &leaf).is_err());
         });
         // No dataset ends after a Gloas block: the publisher refuses, and so does the reader
-        // of an end record that names one.
+        // of an end record that names one (here period 1,975's last block, signed by the
+        // owner, its period listed and its record out).
         assert!(p.can_end().is_err());
+        let end = EndRecord {
+            last_block: FIRST + 59,
+            last_block_hash: hashes[59],
+            last_period: 1_975,
+        };
+        let soc = soc::sign(&signer, end_id(1), end.encode().unwrap()).unwrap();
+        let address = soc_address(&end_id(1), &signer.address());
+        store.0.lock().unwrap().insert(address, soc.wire());
+        let e = r.ended(&summaries).await.unwrap_err();
+        assert!(format!("{e:#}").contains("a Gloas block"), "{e:#}");
     }
 
     #[tokio::test]

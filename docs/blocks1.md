@@ -399,12 +399,15 @@ gap is proven by the entry of the next execution block's slot, however many slot
 **Withheld payloads.** A beacon block whose payload never came (or came too late for the
 next proposer) leaves a slot with a beacon block and no execution block: the dataset holds
 no block there, and the entry is zeros. Its bid's `block_hash` is in no entry and verifies
-nowhere: the following bids build on the block before it. Seen on Sepolia at slot
+nowhere: the following bids build on the block before it. Nothing ties that hash to a
+payload, so it may be any value, the hash of an older block included. Seen on Sepolia at slot
 11,890,371 (2026-12-28): the bids of slots 11,890,371 and 11,890,372 both build on the
 payload of slot 11,890,370 (`testdata/blocks1/beacon-sepolia-*.ssz`, and the tests on
-them). The period builder looks a bid's block up by its hash among the dataset's blocks
-(a bid names no block number) and refuses a period in which a held block's bid does not
-build on the block the dataset holds before it.
+them). The period builder looks at a bid only in the beacon block of a slot where the
+dataset holds a block (a revealed payload's timestamp is its slot's; a bid names no block
+number), and refuses a period in which that bid does not commit to the held block or does
+not build on the block the dataset holds before it. Bids of other slots are ignored,
+whatever they name.
 
 **The last block of a period.** Whether the payload of a period's last block was revealed
 is decided by a beacon block of the next period, so nothing under that period's
@@ -600,8 +603,8 @@ which is waited for; errors of the finalized header are always waited for. It as
 small finalized header first and for the state only once that header has reached the slot
 whose state holds the period's summary. A fork blocks1 does not hash yet (any after
 Gloas) that the node schedules is not refused: blocks1 stops at the period boundary
-before it (it takes no block of the period the fork starts in, and a run with `--to` that
-boundary's last block and `--end` ends it). The schedule is read again at every period
+before it (it takes no block of the period the fork starts in; the window cannot be ended
+there yet, since that boundary's last block is a Gloas block: open point 1). The schedule is read again at every period
 close, so a node upgraded under a running follower is seen. A node that does not schedule
 Gloas at all (a release from before it was scheduled) is taken with a warning while the fork
 is still ahead, and refused from the fork's first slot on; one that schedules it elsewhere
@@ -647,7 +650,10 @@ week. The origin, group, period and end records go to it too.
 
 1. **Gloas: what is left** (the rule is built, *Gloas* above).
    - **Ending a dataset after a Gloas block** is refused (`--to` with `--end`), by the
-     follower before it waits and by a reader of an end record that names one. The last
+     follower at start-up (once the block after `--to` or the finalized block is a Gloas
+     block) and before it waits, and by a reader of an end record that names one. Nothing
+     of the end is published then, the last period's record included: a window stopped in
+     Gloas has no record for its last period. The last
      block `L` of a period is proven by the first block of the next period, whose record an
      ended dataset does not publish. Two ways, the owner's choice: the end waits for the
      next period to close too and publishes its record with the one entry that proves `L`
