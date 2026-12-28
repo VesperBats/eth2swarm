@@ -98,6 +98,10 @@ impl EthCaller for Caller<'_> {
                 *self.stopped.borrow_mut() = Some(Ok(needs));
                 Err(self.unavailable(target))
             }
+            Ok(Outcome::Halted(reason)) => {
+                *self.stopped.borrow_mut() = Some(Err(anyhow!("execution halted: {reason}")));
+                Err(self.unavailable(target))
+            }
             Err(e) => {
                 *self.stopped.borrow_mut() = Some(Err(e));
                 Err(self.unavailable(target))

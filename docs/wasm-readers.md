@@ -275,6 +275,37 @@ version, where the code's record is stored; a code of at most 255 bytes that a b
 brought has none if the format with packed codes was in use, and is read at the versions of
 kind 49. The page says which block it is from (`block`).
 
+## control1
+
+Built 2026-12-26. `new Control1(e2s, src, { chainId, owner })`: which contracts an address
+controls ([control-index.md](control-index.md)): the Safes it is an owner of, the proxies it is
+the admin of, the contracts whose `owner()` it is. `src` as above; `src.bytes` is not used.
+
+```js
+import { Control1, KINDS } from './control1.mjs';
+
+const control = new Control1(e2s, src, { chainId: 1, owner: owners.control1 });
+const head = await control.head(trusted.number);
+const { entries, kinds, block } = await control.candidates(address, head);
+for (const e of entries) {
+  // state: a State1, header: verified, evm: a loaded Evm (wasm-evm.md)
+  const c = await control.check(address, e, state, header, { evm });
+  if (c.result === 'controls') show(e.contract, e.kind === KINDS.SAFE_OWNER ? [c.threshold, c.owners] : null);
+}
+```
+
+| Method | Returns | Notes |
+|---|---|---|
+| `origin()` | `{ firstUnit, firstBlock, n0 }` | the first base's units, the first block after it, and `N0` |
+| `head(n)` | a head | as `Tx1`'s, `settled` included. `firstUnit` is the units of the head's **base**, which changes with every new one; `slices` the parts a lookup reads as `[level, index]`, newest first, the base `[255, 0]` last; `kinds` what the index covers, `[{ kind, rule, name, known }]` |
+| `candidates(address, head, { from = 0, limit = 1000 })` | `{ block, blockHash, kinds, unresolved, entries, next }` | what the index claims as of `block`: `entries` `[{ contract, kind }]`, each once, without those of a kind this version does not know (`known` false in `kinds`). **Not proved, and not known to be complete**: a page says "as of block …, the kinds …", never "this address controls nothing". `unresolved`: how many contracts the base says it leaves out. At most `limit` stored entries are read; `next` is the `from` of the next call with the same head, or `null` (an entry can come again in a later call). Reads per part a descriptor (kept) and a bucket, for a paged one its pages by binary search, and only the spill pages needed. A record that is missing is `Missing`, a wrong one a `VerifyError`, never fewer entries |
+| `check(address, entry, state1, header, { evm })` | one of three results | proves one entry with a `State1` at the block of `header`, a header the page verified: with `storage()`, `account()` and `code()` at the base's block, else with their `…At()`, so only at a block with storage versions. `{ result: 'controls', block, blockHash, codeHash }`, for a Safe with `threshold`, `owners` (their number, both `bigint`), `singleton`, `version`, `l2`; `{ result: 'refuted', reason, block, blockHash }`, proved, for an owner within the limits of control-index.md (*Client lookup*), `reason` `'noAccount'`, for a Safe `'notOnList'` or `'notListed'` (no Safe on a listed singleton), for a proxy `'noAdmin'` or `'otherAdmin'` (with `admin`), for an owner `'otherOwner'` (with `owner`), `'noOwner'` (given up) or `'noAnswer'` (it reverts, halts by its own fault (`error.halted` in wasm-evm.md), or returns no address, without another contract's code having a part in it); `{ result: 'unproven', error }` when a record is missing or wrong (`Missing`, `VerifyError`, `NoStorage`), or `owner()` could not be run (`EvmError`: out of gas, an opcode the module does not know, or no address after calls to other contracts, whose failure may be the module's own, or with a coinbase of the contract's own code; reading the same block again does not change these) or asked for more than `READ_BUDGET` (32) accounts, slots and codes (`OverBudget`): **this is not "refuted"**, and a page shows it as unknown. An owner is proved by running the contract's `owner()` in `evm`; without it that is a `TypeError`, as is a kind it cannot check. Other errors (`src`'s, a header without `rlp`) are thrown |
+
+The storage proves who a Safe's owners or a proxy's admin are, not that the contract runs the
+code that obeys them: `codeHash` is there for a page that wants to compare it. A page should
+also say that anyone can create a Safe, or a contract with an `owner()`, that names a stranger
+(control-index.md, *What a reader has to trust*).
+
 ## The catalog
 
 `catalog.mjs` (built 2026-12-25): where the datasets are, from the catalog feed
@@ -321,6 +352,13 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
   `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →
   `Header` fields and the file references, refused unless the header hashes to the hash).
+- control1: `control1_identifier` (origin, head update, part descriptor, bucket),
+  `control1_origin`, `control1_head`, `control1_slice` (a part's descriptor checked to be
+  that part's on that base, with the address's bucket), `control1_records` (a bucket → the
+  address's records, or its pages file), `control1_page`, `control1_spill_page`; and
+  `control1_safe_slots` (address → the four slots to prove), `control1_safe_check` (their
+  values → controls, or why not), `control1_admin_slot`, `control1_admin_check` (its value),
+  `control1_owner_call` (the call data), `control1_owner_check` (the call's output).
 - the catalog: `feed_identifier` (topic and index → identifier), `feed_update` (a verified
   update's payload → timestamp and reference), `manifest_step` (a manifest node and the rest
   of a path → the file there, the next node, or nothing), `catalog_parse`.

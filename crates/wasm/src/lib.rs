@@ -607,6 +607,7 @@ pub mod addr1;
 pub mod addr1_tip;
 pub mod blocks1;
 pub mod catalog;
+pub mod control1;
 pub mod state1;
 pub mod tx1;
 

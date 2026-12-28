@@ -25,6 +25,7 @@ pub enum Dataset {
     Tx1,
     Addr1,
     State1,
+    Control1,
     Head,
     Addr1Tip,
 }
@@ -36,6 +37,7 @@ impl Dataset {
         Dataset::Tx1,
         Dataset::Addr1,
         Dataset::State1,
+        Dataset::Control1,
         Dataset::Head,
         Dataset::Addr1Tip,
     ];
@@ -47,6 +49,7 @@ impl Dataset {
             Dataset::Tx1 => "tx1",
             Dataset::Addr1 => "addr1",
             Dataset::State1 => "state1",
+            Dataset::Control1 => "control1",
             Dataset::Head => "head",
             Dataset::Addr1Tip => "addr1-tip",
         }
@@ -69,6 +72,8 @@ impl Dataset {
             Dataset::State1 => &[
                 21, 22, 23, 24, 25, 26, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49,
             ],
+            // part, bucket, head.
+            Dataset::Control1 => &[50, 51, 52],
             // lc1's optimistic records, blocks1's tip records, plain and packed.
             Dataset::Head => &[18, 27, 29],
             // The anchor and the bucket. An entry of its own, not in the head's: a reader
@@ -103,7 +108,8 @@ impl Status {
 /// What an entry covers, in its dataset's own terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Coverage {
-    /// blocks1, tx1, addr1: the first and the last block (`None`: it grows).
+    /// blocks1, tx1, addr1: the first and the last block (`None`: it grows). control1: the
+    /// first and the last block it says who controls what at.
     Blocks { first: u64, last: Option<u64> },
     /// lc1: the oldest sync-committee period with an update record.
     Periods { first: u64 },
@@ -218,7 +224,7 @@ fn entry(v: &Value, dataset: Dataset, status: Status) -> Result<Entry> {
         Ok(Some(last))
     };
     let coverage = match dataset {
-        Dataset::Blocks1 | Dataset::Tx1 | Dataset::Addr1 => {
+        Dataset::Blocks1 | Dataset::Tx1 | Dataset::Addr1 | Dataset::Control1 => {
             let first = int(v, "first")?;
             Coverage::Blocks {
                 first,
@@ -416,6 +422,24 @@ mod tests {
 
     fn read(v: &Value) -> Result<Catalog> {
         parse(&serde_json::to_vec(v).unwrap())
+    }
+
+    #[test]
+    fn a_control1_entry_has_the_blocks_it_answers_for() {
+        let mut v = example();
+        v["datasets"] = json!([{
+            "dataset": "control1", "chain": 1, "status": "live",
+            "owner": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+            "first": 26_570_431, "last": null, "kinds": [50, 51, 52, 53],
+        }]);
+        let c = read(&v).unwrap();
+        assert_eq!(c.entries[0].dataset, Dataset::Control1);
+        assert_eq!(c.entries[0].unknown_kinds(), vec![53]);
+        let grows = Coverage::Blocks {
+            first: 26_570_431,
+            last: None,
+        };
+        assert_eq!(c.entries[0].coverage, grows);
     }
 
     #[test]
