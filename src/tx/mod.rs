@@ -9,6 +9,6 @@ pub mod publish;
 #[cfg(test)]
 mod vectors;
 
-// The records and the lookup have no I/O: they live in `ethswarm-verify`, which the browser's
-// wasm module shares.
+// The records and the lookup have no I/O: they live in `ethswarm-format` and
+// `ethswarm-verify`, which the browser's wasm module shares.
 pub use ethswarm_verify::tx1::{layout, lookup};

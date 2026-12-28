@@ -1,7 +1,7 @@
 # lc1 on Gnosis Chain, and postage records (spec)
 
 Status: **built and run on bee-factory** (2026-12-09, PR 121): the record and its check
-(`crates/verify/src/lc1/postage.rs`), the publisher (`ethswarm follow --datasets lc1
+(`crates/format/src/lc1/postage.rs`), the publisher (`ethswarm follow --datasets lc1
 --lc1-no-summaries --lc1-postage <batch>`), the reader check (`lc1-check --no-summaries
 --postage <batch>`) and the app's verified funding read (`lc_check_postage`, `postage()` in
 `crates/wasm/js/lc1.mjs`, the worker's `postage` op). The trie proofs and the balance
@@ -142,7 +142,7 @@ fill moves with uploads, not with the chain's clock.
 |---|---|---|---|
 | Fill | `eth:<chain>:lc1:fill:<h>` | 34 | a `Fill` (below), inline |
 
-**`Fill`**, integers big-endian (`crates/verify/src/lc1/fill.rs`):
+**`Fill`**, integers big-endian (`crates/format/src/lc1/fill.rs`):
 
 | Field | Size | Meaning |
 |---|---|---|
@@ -201,7 +201,7 @@ the interval and passes over a newer record that does not prove it (below).
 |---|---|---|---|
 | Batch list | `eth:<chain>:lc1:batches:<h>` | 46 | a `BatchList` (below), inline |
 
-**`BatchList`** (`crates/verify/src/lc1/batches.rs`): `count (1)`, at most 48, then per batch
+**`BatchList`** (`crates/format/src/lc1/batches.rs`): `count (1)`, at most 48, then per batch
 `id (32) ‖ flags (1) ‖ label_length (1) ‖ label`; flags bit 0 a rolling batch, the other bits
 0; a label 1 to 40 bytes of ASCII letters, digits, space, `_`, `.`, `-`; an ID once. At most
 3,553 bytes, so always inline. Kind 46: 35 to 45 are state1's (docs/state1-storage.md).

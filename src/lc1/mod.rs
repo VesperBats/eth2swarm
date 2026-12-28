@@ -10,6 +10,6 @@ pub mod publish;
 pub mod read;
 pub mod source;
 
-// The record format and the verifier have no I/O: they live in `ethswarm-verify`, which the
-// browser's wasm module shares.
+// The record format and the verifier have no I/O: they live in `ethswarm-format` and
+// `ethswarm-verify`, which the browser's wasm module shares.
 pub use ethswarm_verify::lc1::{record, verify};

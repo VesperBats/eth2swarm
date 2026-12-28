@@ -1,6 +1,6 @@
 //! Building addr1's tip index (`docs/address-index.md`, "Tip index (unfinalized blocks)"):
 //! the pieces and anchors `ethswarm head` publishes for blocks not final yet. The records are
-//! `ethswarm_verify::addr::tip`'s.
+//! `ethswarm_format::addr::tip`'s.
 
 use std::collections::{BTreeMap, btree_map};
 use std::time::Duration;

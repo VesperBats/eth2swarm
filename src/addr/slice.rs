@@ -8,8 +8,8 @@ use super::build::{Output, SliceBuilder};
 use super::detect::Appearance;
 use super::layout::SliceRecord;
 
-// The cover and the bucket math have no I/O: they live in `ethswarm-verify`, which the
-// browser's wasm module shares.
+// The cover and the bucket math have no I/O: they live in `ethswarm-format`, which the
+// browser's wasm module shares through `ethswarm-verify`.
 pub use ethswarm_verify::addr::cover::*;
 
 /// A slice built in memory: its descriptor, its bucket payloads (index = bucket number) and

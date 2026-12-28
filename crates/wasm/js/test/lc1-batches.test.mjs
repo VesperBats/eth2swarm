@@ -16,7 +16,7 @@ const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
 const e2s = await load(readFileSync(wasmPath));
 
-// The bytes the Rust encoder writes for its test object (crates/verify/src/lc1/batches.rs, `GOLDEN`).
+// The bytes the Rust encoder writes for its test object (crates/format/src/lc1/batches.rs, `GOLDEN`).
 const GOLDEN = '0299999999999999999999999999999999999999999999999999999999999999990004686561643f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f010a6c633120476e6f736973';
 const bytes = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
 
@@ -75,6 +75,6 @@ test('batchList() takes the newest interval with a record, and steps back past m
 });
 
 test('the batch-list kind has an identifier', () => {
-  // The wasm module knows kind 46 (crates/verify/src/lc1/record.rs).
+  // The wasm module knows kind 46 (crates/format/src/lc1/record.rs).
   assert.ok(e2s.lc1Identifier(100, KIND.batches, 45));
 });

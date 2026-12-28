@@ -1,7 +1,7 @@
-//! What a reader of the eth2swarm datasets verifies, without I/O: Swarm chunk and file
-//! addresses, single owner chunks, the chain table, lc1's light-client records, blocks1's
-//! headers, bodies and receipts, state1's account trie (RLP, accounts, trie nodes and
-//! proofs), and the catalog that says where the datasets are.
+//! What a reader of the eth2swarm datasets verifies, without I/O: lc1's light client and the
+//! readers of blocks1, tx1, addr1, state1 and control1. The record codecs, the tries and the
+//! Swarm hashing below them are `ethswarm-format` (`crates/format`), re-exported here; only
+//! control1's codec (`control1::layout`) is still in this crate.
 //!
 //! The `ethswarm` tool and the browser's wasm module (`crates/wasm`) share this crate, so
 //! the code that checks a dataset in the browser is the code its tests and its publisher
@@ -11,22 +11,13 @@
 
 // Re-exported so dependents name the same `B256` and `Address` types, and the same block
 // types.
-pub use alloy_consensus;
-pub use alloy_eips;
-pub use alloy_primitives;
-pub use alloy_rlp;
+pub use ethswarm_format::{alloy_consensus, alloy_eips, alloy_primitives, alloy_rlp};
+// The format (`crates/format`), under the paths it had when it was part of this crate.
+pub use ethswarm_format::{bmt, catalog, chain, feed, file, format, manifest, soc};
 
 pub mod addr;
 pub mod blocks1;
-pub mod bmt;
-pub mod catalog;
-pub mod chain;
 pub mod control1;
-pub mod feed;
-pub mod file;
-pub mod format;
 pub mod lc1;
-pub mod manifest;
-pub mod soc;
 pub mod state1;
 pub mod tx1;

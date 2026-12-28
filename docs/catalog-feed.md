@@ -26,7 +26,7 @@ The explorer's own entry point (`ethOnSwarm.eth`) is fixed, but it leads to a we
 
 | | From |
 |---|---|
-| Software that reads the records | the record formats in `docs/`; `crates/verify` and `crates/wasm` (Apache-2.0, not published as packages yet) |
+| Software that reads the records | the record formats in `docs/`; `crates/format`, `crates/verify` and `crates/wasm` (Apache-2.0, not published as packages yet) |
 | Access to Swarm | a Bee node or a gateway |
 | The chain ID, and each dataset's owner, range and record kinds | **the catalog** |
 | How long the data is paid for | **the catalog** (a claim, *Trust*) |
@@ -345,7 +345,7 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
 fails is mailed to `MAIL_TO` (`~/.config/e2s/mail.env`); the feed's batch is among those
 `e2s-mainnet-batch-watch` mails about ([mainnet-run.md](mainnet-run.md)).
 
-**`crates/verify`** (`catalog`, `feed`, `manifest`) holds the checks without I/O, and
+**`crates/format`** (`catalog`, `feed`, `manifest`) holds the checks without I/O, and
 **`crates/wasm/js/catalog.mjs`** the reader over them ([wasm-readers.md](wasm-readers.md),
 *The catalog*): the newest update, the kept copy, `movedTo`, and which entry to take.
 

@@ -1,8 +1,8 @@
 //! state1 versions: the records of a dataset that follows the chain (docs/state1-versions.md,
 //! *As built*). A version is the state at one block, found by its state root: the version
 //! record names the base and the cover, the slices that hold what changed since the base.
-//! This module holds the identifiers and the byte formats; [`super::vread`] reads an account
-//! at a version and [`super::slice`] builds slices.
+//! This module holds the identifiers and the byte formats; `ethswarm-verify`'s `vread` reads
+//! an account at a version and [`super::slice`] builds slices.
 
 use super::account::Account;
 use super::records::{

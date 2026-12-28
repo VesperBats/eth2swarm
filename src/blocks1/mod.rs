@@ -12,5 +12,6 @@ pub mod read;
 pub mod ssz;
 
 // The records, the beacon branches, the lean receipts and the body check have no I/O: they
-// live in `ethswarm-verify`, which the browser's wasm module shares.
+// live in `ethswarm-format`, which the browser's wasm module shares through
+// `ethswarm-verify`.
 pub use ethswarm_verify::blocks1::{beacon, codec, layout, receipts};

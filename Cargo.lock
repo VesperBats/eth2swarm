@@ -2215,7 +2215,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ethswarm-verify"
+name = "ethswarm-format"
 version = "0.1.0"
 dependencies = [
  "alloy",
@@ -2225,11 +2225,24 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "anyhow",
- "myotis-consensus",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "ethswarm-verify"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "alloy-rlp",
+ "alloy-trie",
+ "anyhow",
+ "ethswarm-format",
+ "myotis-consensus",
+ "serde_json",
 ]
 
 [[package]]
