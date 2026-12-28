@@ -771,7 +771,11 @@ mod tests {
         let address = soc_address(&end_id(1), &signer.address());
         store.0.lock().unwrap().insert(address, soc.wire());
         let e = r.ended(&summaries).await.unwrap_err();
-        assert!(format!("{e:#}").contains("a Gloas block"), "{e:#}");
+        // `check_end`'s own refusal, before any entry is looked at.
+        assert!(
+            format!("{e:#}").contains("the end record names block"),
+            "{e:#}"
+        );
     }
 
     #[tokio::test]
