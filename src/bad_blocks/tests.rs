@@ -95,13 +95,13 @@ async fn put(bee: &Bee, batch: &B256, key: &PrivateKeySigner, planned: Planned) 
     }
 }
 
-/// An honest dataset of three closed periods of 40 blocks each, one per slot, on a beacon
+/// An honest dataset of four closed periods of 40 blocks each, one per slot, on a beacon
 /// chain made up as the reader's tests make theirs. Every tenth block is empty.
 async fn honest(bee: &Bee, batch: &B256, key: &PrivateKeySigner) {
     let mut p = Publisher::new(1, State::default()).unwrap();
     let (mut parent, mut n) = (B256::repeat_byte(0xaa), FIRST);
     let branch: Vec<B256> = (0..12u64).map(|i| keccak256(i.to_be_bytes())).collect();
-    for period in PERIOD - 2..=PERIOD {
+    for period in PERIOD - 2..=PERIOD + 1 {
         let mut roots: Vec<B256> = (0..SLOTS_PER_PERIOD)
             .map(|i| keccak256((i + period).to_be_bytes()))
             .collect();
@@ -164,25 +164,37 @@ async fn every_case_ends_as_it_says() {
             .all(|p| p.case != Case::TxValue || p.block % 10 != 5)
     );
 
-    // A second run writes the same records again.
-    let again = build(&bee, source.address(), PERIOD, Some(batch), &key)
-        .await
-        .unwrap();
-    for (a, b) in segments.iter().zip(&again) {
-        assert_eq!((a.owner, a.first, a.last), (b.owner, b.first, b.last));
-        for id in [origin_id(1), end_id(1), header_id(1, a.last)] {
-            let at = soc::soc_address(&id, &a.owner);
-            assert!(bee.get_chunk(&at).await.is_ok());
+    // Neither a second run nor a catalogue of the next period touches the records of this one.
+    let ids = [origin_id(1), end_id(1), period_id(1, PERIOD)];
+    let records = async || {
+        let mut out = Vec::new();
+        for s in &segments {
+            for id in ids.into_iter().chain([header_id(1, s.last)]) {
+                let at = soc::soc_address(&id, &s.owner);
+                out.push(bee.get_chunk_if_any(&at).await.unwrap());
+            }
         }
-    }
+        out
+    };
+    let before = records().await;
+    let from = |period| build(&bee, source.address(), period, Some(batch), &key);
+    let again = from(PERIOD).await.unwrap();
+    assert!(segments.iter().zip(&again).all(|(a, b)| a.owner == b.owner));
+    assert!(records().await == before);
+    let next = from(PERIOD + 1).await.unwrap();
+    assert!(
+        next.iter()
+            .all(|n| segments.iter().all(|s| s.owner != n.owner))
+    );
+    assert!(records().await == before);
 
     let base = json!({ "chain": 1, "owners": { "blocks1": source.address(), "tx1": null } });
     let last = segments[2].last;
-    let live = output::live_segment(&base, last, async |_| Ok(FIRST))
+    let above = output::above(&base, last, async |_| Ok(FIRST))
         .await
         .unwrap();
     let config: Value =
-        serde_json::from_str(&output::config(base, &segments, live).unwrap()).unwrap();
+        serde_json::from_str(&output::config(base, &segments, above).unwrap()).unwrap();
     let list = config["owners"]["blocks1"].as_array().unwrap();
     assert_eq!(list.len(), 4);
     assert_eq!(list[3]["first"], last + 1);
@@ -194,13 +206,22 @@ async fn every_case_ends_as_it_says() {
 }
 
 #[tokio::test]
-async fn an_ended_live_segment_is_refused() {
+async fn the_configs_own_segments_stay_above_the_catalogue() {
     let owner = "0x00000000000000000000000000000000000000aa";
-    let base =
-        json!({ "chain": 1, "owners": { "blocks1": [{ "owner": owner, "first": 5, "last": 9 }] } });
-    let no_read = async |_| anyhow::bail!("not read");
-    assert!(output::live_segment(&base, 3, no_read).await.is_err());
-    let base = json!({ "chain": 1, "owners": { "blocks1": [{ "owner": owner, "first": 5 }] } });
-    let live = output::live_segment(&base, 3, no_read).await.unwrap();
-    assert_eq!(live["first"], 5);
+    let above = async |list: Value, last| {
+        let base = json!({ "chain": 1, "owners": { "blocks1": list } });
+        output::above(&base, last, async |_| anyhow::bail!("not read")).await
+    };
+    let ended = json!({ "owner": owner, "first": 5, "last": 9 });
+    let live = json!({ "owner": owner, "first": 10 });
+    let list = json!([ended, live]);
+    // The catalogue ends below them, inside the ended one, and at its end.
+    assert_eq!(
+        above(list.clone(), 3).await.unwrap(),
+        [ended.clone(), live.clone()]
+    );
+    assert_eq!(above(list.clone(), 7).await.unwrap()[0]["first"], 8);
+    assert_eq!(above(list, 9).await.unwrap(), [live]);
+    assert!(above(json!([ended]), 3).await.is_err());
+    assert!(above(Value::Null, 3).await.is_err());
 }

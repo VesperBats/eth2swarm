@@ -6,7 +6,7 @@
 //! ones are named where they are, not copied. Only for a test stack (`GET /wallet` reports
 //! chain 1337: Wasp, bee-factory).
 //!
-//! Every run is a resume: the keys follow from the given key, the period and [`SET`], every
+//! Every run is a resume: the keys follow from the given key, the source, the period and [`SET`], every
 //! byte from the honest records, so a second run writes the same chunks again. After the
 //! upload each case is read back as the explorer reads it and must fail as it says.
 
@@ -55,7 +55,7 @@ pub struct Args {
     #[arg(long)]
     period: u64,
     /// The explorer config to start from (explorer/configs/mainnet.json): its light client,
-    /// anchor and other datasets stay, blocks1 gets the bad segments below its live one.
+    /// anchor and other datasets stay, blocks1 gets the bad segments below its own.
     #[arg(long)]
     config: PathBuf,
     /// Where config.json (for E2S_CONFIG of explorer/build.sh), cases.html and cases.json go.
@@ -109,7 +109,7 @@ pub async fn run(bee: &Bee, a: Args) -> Result<()> {
     .with_context(|| format!("{} is not JSON", a.config.display()))?;
     let segments = build(bee, a.source, a.period, a.batch, &key).await?;
     let last = segments.last().context("no segments")?.last;
-    let live = output::live_segment(&base, last, async |owner| {
+    let above = output::above(&base, last, async |owner| {
         Ok(Reader::new(bee.clone(), owner, CHAIN)?
             .origin()
             .await?
@@ -121,7 +121,7 @@ pub async fn run(bee: &Bee, a: Args) -> Result<()> {
         let p = a.out.join(name);
         std::fs::write(&p, text).with_context(|| format!("writing {}", p.display()))
     };
-    write("config.json", output::config(base, &segments, live)?)?;
+    write("config.json", output::config(base, &segments, above)?)?;
     write("cases.json", output::json(&segments)?)?;
     write("cases.html", output::html(&segments))?;
     for s in &segments {
@@ -162,19 +162,36 @@ pub(crate) async fn build(
         batch,
         source: Reader::new(bee.clone(), source, CHAIN)?,
     };
+    let keys = Keys {
+        master: key,
+        source,
+        period,
+    };
     let earlier = |n: u64| period.checked_sub(n).context("--period is too low");
     Ok(vec![
-        b.small(Case::OriginHash, earlier(2)?, key).await?,
-        b.small(Case::EndHash, earlier(1)?, key).await?,
-        b.main(period, key).await?,
+        b.small(Case::OriginHash, earlier(2)?, &keys).await?,
+        b.small(Case::EndHash, earlier(1)?, &keys).await?,
+        b.main(period, &keys).await?,
     ])
 }
 
-/// The key of the dataset in `period`: a key signs one blocks1 dataset only.
-fn derive(key: &PrivateKeySigner, period: u64) -> Result<PrivateKeySigner> {
-    let mut seed = key.to_bytes().to_vec();
-    seed.extend(format!("eth2swarm bad-blocks {SET} period {period}").bytes());
-    PrivateKeySigner::from_bytes(&keccak256(seed)).context("deriving a key")
+/// What a catalogue's bytes follow from, besides the honest records: its keys are derived from
+/// all of it, since a key signs one blocks1 dataset only.
+struct Keys<'a> {
+    master: &'a PrivateKeySigner,
+    source: Address,
+    /// `--period`, whichever period the dataset itself is in.
+    period: u64,
+}
+
+impl Keys<'_> {
+    /// The key of the dataset named `role`.
+    fn of(&self, role: &str) -> Result<PrivateKeySigner> {
+        let mut seed = self.master.to_bytes().to_vec();
+        let Self { source, period, .. } = self;
+        seed.extend(format!("eth2swarm bad-blocks {SET} {source:#x} {period} {role}").bytes());
+        PrivateKeySigner::from_bytes(&keccak256(seed)).context("deriving a key")
+    }
 }
 
 struct Builder<'a> {
@@ -244,8 +261,8 @@ impl Builder<'_> {
     }
 
     /// The cases on single blocks, the control last: the end of `period`.
-    async fn main(&self, period: u64, master: &PrivateKeySigner) -> Result<Segment> {
-        let key = derive(master, period)?;
+    async fn main(&self, period: u64, keys: &Keys<'_>) -> Result<Segment> {
+        let key = keys.of("main")?;
         let p = self.period(period).await?;
         let mut proofs = p.proofs.clone();
         let mut placed = Vec::new();
@@ -309,8 +326,8 @@ impl Builder<'_> {
     }
 
     /// A dataset of `period`'s last two blocks, both honest, for a case on the dataset itself.
-    async fn small(&self, case: Case, period: u64, master: &PrivateKeySigner) -> Result<Segment> {
-        let key = derive(master, period)?;
+    async fn small(&self, case: Case, period: u64, keys: &Keys<'_>) -> Result<Segment> {
+        let key = keys.of(case.id())?;
         let p = self.period(period).await?;
         let last = p.rec.last_block;
         let first = last - 1;

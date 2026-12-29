@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use ethswarm_verify::blocks1::max_transactions;
 
 use super::Honest;
-use crate::blocks1::codec::Codec;
+use crate::blocks1::codec::{Codec, max_window};
 use crate::blocks1::layout::HeaderRecord;
 use crate::blocks1::pack::{Compression, pack};
 use crate::blocks1::receipts;
@@ -220,6 +220,9 @@ pub(crate) fn forge(case: Case, h: &Honest) -> Result<Option<Forged>> {
             let (mut data, codec) = pack(Compression::Zstd, raw_body())?;
             let length = codec.length().context("a zstd file without a length")?;
             let length = match case {
+                // The smaller length must still allow the frame's window, or it is refused for
+                // that (a body of 2^k + 1 bytes).
+                Case::ZstdLonger if max_window(length - 1) < u64::from(length) => return Ok(None),
                 Case::ZstdLonger => length - 1,
                 Case::ZstdShorter => length + 1,
                 _ => {

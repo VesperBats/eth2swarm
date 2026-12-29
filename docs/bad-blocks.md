@@ -34,9 +34,9 @@ node must hold those too, and the build ages with its anchor like any other (doc
 There is no catalog feed: the config names the segments itself, and one with a feed would put
 the real owners back. A new period needs a new build.
 
-**A second run** with the same key and period writes the same bytes again, so a stopped run is
-completed by running it again. The keys depend on the period and on `SET` in
-`src/bad_blocks/mod.rs`, which goes up whenever a case's bytes change: no record is ever written
+**A second run** with the same key, source and period writes the same bytes again, so a stopped run is
+completed by running it again. The keys depend on all three and on `SET` in
+`src/bad_blocks/mod.rs`, which goes up whenever a case's bytes change, so another period gets a catalogue of its own and no record is ever written
 twice with different content.
 
 After the upload the command reads every case back with the tool's own reader and fails unless

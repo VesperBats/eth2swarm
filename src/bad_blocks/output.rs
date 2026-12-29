@@ -10,46 +10,52 @@ use serde_json::{Value, json};
 use super::Segment;
 use super::cases::Expect;
 
-/// The live blocks1 segment of `base` as it follows the catalogue, which ends at block `last`:
-/// its owner, from its first block (`origin` reads it when the config does not say) or from the
-/// block after `last`, whichever is later.
-pub(crate) async fn live_segment(
+/// The blocks1 segments of `base` that reach above the catalogue, which ends at block `last`,
+/// oldest first, none starting at or below it. `origin` reads the first block of an owner whose
+/// segment does not say it.
+pub(crate) async fn above(
     base: &Value,
     last: u64,
-    origin: impl AsyncFnOnce(Address) -> Result<u64>,
-) -> Result<Value> {
+    origin: impl AsyncFn(Address) -> Result<u64>,
+) -> Result<Vec<Value>> {
     ensure!(base["chain"] == 1, "the config is not for chain 1");
     let b = &base["owners"]["blocks1"];
-    // Of a list of segments, the newest is the live one.
-    let newest = match b.as_array() {
-        Some(list) => list
-            .last()
-            .context("the config's blocks1 has no segments")?,
-        None => b,
-    };
-    let owner = newest.as_str().or(newest["owner"].as_str());
-    let owner: Address = owner
-        .context("the config names no blocks1 owner")?
-        .parse()
-        .context("the config's blocks1 owner")?;
+    let one = std::slice::from_ref(b);
+    let mut out = Vec::new();
+    for g in b.as_array().map_or(one, Vec::as_slice) {
+        let owner = g.as_str().or(g["owner"].as_str());
+        let owner: Address = owner
+            .context("the config names no blocks1 owner")?
+            .parse()
+            .context("the config's blocks1 owner")?;
+        let end = g["last"].as_u64();
+        if end.is_some_and(|end| end <= last) {
+            continue;
+        }
+        let first = match g["first"].as_u64() {
+            Some(n) => n,
+            None => origin(owner).await.context("the live blocks1's origin")?,
+        };
+        let mut s = json!({ "owner": format!("{owner:#x}"), "first": first.max(last + 1) });
+        if let Some(end) = end {
+            s["last"] = json!(end);
+        }
+        out.push(s);
+    }
     ensure!(
-        newest["last"].is_null(),
-        "the config's newest blocks1 segment has ended"
+        out.last().is_some_and(|g| g["last"].is_null()),
+        "the config names no live blocks1"
     );
-    let first = match newest["first"].as_u64() {
-        Some(n) => n,
-        None => origin(owner).await.context("the live blocks1's origin")?,
-    };
-    Ok(json!({ "owner": format!("{owner:#x}"), "first": first.max(last + 1) }))
+    Ok(out)
 }
 
-/// `base` with blocks1 read from the catalogue's segments, then from `live`.
-pub(crate) fn config(mut base: Value, segments: &[Segment], live: Value) -> Result<String> {
+/// `base` with blocks1 read from the catalogue's segments, then from those `above` it.
+pub(crate) fn config(mut base: Value, segments: &[Segment], above: Vec<Value>) -> Result<String> {
     let mut list: Vec<Value> = segments
         .iter()
         .map(|s| json!({ "owner": format!("{:#x}", s.owner), "first": s.first, "last": s.last }))
         .collect();
-    list.push(live);
+    list.extend(above);
     base["owners"]["blocks1"] = json!(list);
     // A catalog feed would put the real owners back.
     if let Some(o) = base.as_object_mut() {
