@@ -145,7 +145,7 @@ holds) and stay the owner's to top up, on the mail alerts above.
   the highest noted in December 2026 was 211,554); 7 days between two top-ups of a batch; 300
   xBZZ in a calendar month (UTC), apart from the head's 160; in the wallet always
   100 xBZZ and the price of the next head batch (as head-roll would buy it at the current price,
-  about 23 xBZZ), so that a top-up never takes what the head needs; 0.001 xDAI for gas; chain 100 only. When the month, the wallet or the gas does not
+  about 23 xBZZ), so that a top-up does not take what the head needs next, unless the price rises before; 0.001 xDAI for gas; chain 100 only. When the month, the wallet or the gas does not
   reach for one batch, those after it are refused too, though a cheaper one would fit: its
   money is the earlier one's.
 - **Ledger:** `$DIR/topup/ledger.json` (not `batch-…`: `batch-watch.sh` reads those as batch
@@ -163,15 +163,16 @@ holds) and stay the owner's to top up, on the mail alerts above.
   - only one of them runs at a time: the top-up takes head-roll's lock for its run. It waits up
     to 45 minutes for a running head-roll; a head-roll that starts meanwhile does nothing, and
     its next hourly run goes on;
-  - each sets aside what the other has under way, from the other's ledger: `pending` entries,
-    and `unknown` ones as long as they are looked for (7 days for a top-up, 14 for a head
-    purchase). A top-up that is not seen before its run ends stays `pending` until the next
-    daily run, so for that day the head may be refused money the wallet has; it buys two days
-    or a quarter of its room ahead, and tries again every hour;
+  - each sets aside what is under way: the `pending` and `unknown` entries of the last 36 hours
+    in the other's ledger, and the top-up in its own too. The next daily run settles a top-up,
+    so 36 hours are enough for one that arrived late, and a lost one cannot keep the head from
+    being bought for longer than its two days ahead. Meanwhile the head may be refused money
+    the wallet has; it tries again every hour. A transaction mined later than that could still
+    take the wallet below 100 xBZZ;
   - without the other's ledger (not installed, or nothing sent yet) nothing is set aside, and
     head-roll logs that. A ledger that is there but cannot be read stops the spending and is
-    mailed daily: head-roll refuses the purchase, the top-up run fails. Repair the file, or move
-    it away once nothing in it is under way.
+    mailed daily: head-roll refuses the purchase, the top-up run fails. Repair or restore the
+    file: moved away, that script's limits (the month, the days between) start again.
 - **Mail:** every top-up, refusal and error (the same refusal or error at most once a day); daily
   when the wallet above its 100 xBZZ pays less than 14 days of these five and the head (about
   136 xBZZ at the price above; all five top-ups and the next head batch come to about 131, so at

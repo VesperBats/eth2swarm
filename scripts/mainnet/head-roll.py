@@ -63,7 +63,7 @@ BUY_WAIT = 15 * 60  # the node answers a purchase once its transactions are in b
 SETTLE_SECS = BUY_WAIT + 25 * 60
 EXPIRY_MARGIN = 3600  # a head batch the node does not know: bought for from an hour before it was due to end
 USABLE_WAIT = 10 * 60  # a bought batch is waited for this long in the run that bought it
-TOPUP_LOOK_SECS = 7 * 86400  # batch-topup.py looks for an `unknown` top-up this long
+ASIDE_SECS = 36 * 3600  # an unsettled top-up is set aside this long, as in batch-topup.py
 REPEAT_SECS = 86400  # the same refusal or error is mailed again after this long
 
 # Required: on devcon1 the run directory is /data/e2s/eth2swarm-mainnet (the unit sets it).
@@ -386,15 +386,14 @@ def settle(ledger, p):
 
 
 def topups_unsettled(now):
-    """What top-ups of batch-topup.py may still take from the wallet: its `pending` ones, and
-    its `unknown` ones as long as it looks for them. No ledger: it is not installed or has sent
+    """What top-ups of batch-topup.py may still take from the wallet: its `pending` and
+    `unknown` ones of the last ASIDE_SECS. No ledger: it is not installed or has sent
     none, so nothing. A ledger that cannot be read raises ValueError."""
     try:
         with open(TOPUP_LEDGER) as f:
             topups = json.load(f)["topups"]
         return sum(int(t["cost"]) for t in topups
-                   if t["status"] == "pending"
-                   or (t["status"] == "unknown" and now - t["at"] <= TOPUP_LOOK_SECS))
+                   if t["status"] in ("pending", "unknown") and now - t["at"] <= ASIDE_SECS)
     except FileNotFoundError:
         log("no top-up ledger (%s): nothing set aside for top-ups" % TOPUP_LEDGER)
         return 0
@@ -422,11 +421,11 @@ def buy(ledger, why):
         aside = topups_unsettled(now)
     except ValueError as e:
         key, why_not = "topup-ledger", ("what batch-topup.py has under way is not known (%s); "
-                                        "repair or move that file" % e)
+                                        "repair or restore that file; moved away, the top-ups' month and 7 days start again" % e)
     else:
         key, why_not = refusal(ledger, cost, int(wallet["bzzBalance"]) - aside,
                                int(wallet["nativeTokenBalance"]), now)
-        if why_not and aside:
+        if key == "floor" and aside:
             why_not += " (%s set aside for top-ups not seen on the node yet, %s)" % (xbzz(aside), TOPUP_LEDGER)
     if why_not:
         log("refused: " + why_not)

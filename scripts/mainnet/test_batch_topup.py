@@ -366,7 +366,7 @@ class BatchTopup(unittest.TestCase):
         self.assertEqual(len(self.mail_list()), n)  # each at most once a day
 
     def test_pending_head_purchase_is_set_aside(self):
-        self.head_roll({"status": "pending", "cost": str(40 * X)})
+        self.head_roll({"status": "pending", "cost": str(40 * X), "at": int(time.time())})
         self.bee.batch("tx1", 5)
         self.bee.bzz = 165 * X  # enough without it
         self.run_script()
@@ -395,8 +395,9 @@ class BatchTopup(unittest.TestCase):
         m = module()
         now = int(time.time())
         led = [{"status": s, "cost": "1", "at": now - ago} for s, ago in (
-            ("pending", 30 * 86400), ("unknown", 6 * 86400), ("unknown", 8 * 86400), ("done", 0), ("refused", 0))]
-        self.assertEqual(m.unsettled(led, m.LOOK_SECS), 2)
+            ("pending", 0), ("unknown", 36 * 3600), ("pending", 36 * 3600 + 1), ("unknown", 5 * 86400),
+            ("done", 0), ("refused", 0))]
+        self.assertEqual(m.unsettled(led, now), 2)
 
     def test_unknown_top_up_is_set_aside_from_the_others(self):
         self.write_ledger(self.entry("addr1", 86400, "unknown", ttl_days=12))

@@ -19,8 +19,8 @@ most once a day; a mail the mail command refuses is kept in $STATE/unsent and se
 later run. It also mails when the wallet runs low and when a covered batch fills up.
 
 Environment: DIR (required: the run directory holding the batch-<index> files), BEE
-(http://127.0.0.1:1633), STATE ($DIR/topup; not batch-*, which batch-watch.sh reads as batch
-files), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i"), CONFIRM_WAIT (600:
+(http://127.0.0.1:1633), STATE ($DIR/topup, where head-roll.py reads it: leave it there; not
+batch-*, which batch-watch.sh reads as batch files), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i"), CONFIRM_WAIT (600:
 seconds a run waits to see a top-up on the node), DRY_RUN (1: read the node and log what it
 would do; it writes, mails and sends nothing).
 """
@@ -75,7 +75,9 @@ def max_topup(depth):
 # head-roll.py's, for the reserve and the wallet warning.
 HEAD_DEPTH = 23
 HEAD_DAYS = 9
-HEAD_LOOK_SECS = 14 * 86400  # it looks for an `unknown` purchase this long
+# What is asked for and not seen on the node is set aside this long, here and in head-roll.py:
+# past the next daily run, which settles it, and less than the two days head-roll.py has to buy.
+ASIDE_SECS = 36 * 3600
 WARN_DAYS = 14  # the wallet above its floor should pay the covered batches and the head this long
 MAX_FILL = 0.9  # --max-fill's default
 MIN_FREE = 16  # src/sink.rs MIN_FREE
@@ -334,12 +336,11 @@ def chain_state():
     return chain
 
 
-def unsettled(entries, look):
-    """What entries of a ledger may still take from the wallet: the `pending` ones, and the
-    `unknown` ones as long as they are looked for."""
-    now = time.time()
+def unsettled(entries, now):
+    """What entries of a ledger may still take from the wallet: the `pending` and `unknown` ones
+    of the last ASIDE_SECS."""
     return sum(int(e["cost"]) for e in entries
-               if e["status"] == "pending" or (e["status"] == "unknown" and now - e["at"] <= look))
+               if e["status"] in ("pending", "unknown") and now - e["at"] <= ASIDE_SECS)
 
 
 def head_reserve(price):
@@ -348,16 +349,17 @@ def head_reserve(price):
 
 
 def wallet(ledger):
-    """(xBZZ in PLUR less the unsettled top-ups and head purchases, xDAI in wei), or None
-    (mailed) on a node of another chain. A head ledger that cannot be read ends the run."""
+    """(xBZZ in PLUR less the unsettled top-ups and head purchases, xDAI in wei, what was
+    subtracted), or None (mailed) on a node of another chain. A head ledger that cannot be read
+    ends the run."""
     head = load(os.path.join(HEAD_STATE, "ledger.json"), {"purchases": []})["purchases"]
-    aside = unsettled(ledger["topups"], LOOK_SECS) + unsettled(head, HEAD_LOOK_SECS)
+    aside = unsettled(ledger["topups"] + head, time.time())
     w = get("/wallet")
     if w.get("chainID") != CHAIN:
         mail("ERROR", "not a Swarm mainnet node",
              "%s reports chain %s, not %d. Nothing topped up." % (BEE, w.get("chainID"), CHAIN), key="chain")
         return None
-    return int(w["bzzBalance"]) - aside, int(w["nativeTokenBalance"])
+    return int(w["bzzBalance"]) - aside, int(w["nativeTokenBalance"]), aside
 
 
 def arrived(t, info, price, now):
@@ -478,15 +480,16 @@ def warn_wallet(ledger, price, simulated):
     funds = wallet(ledger)
     if funds is None:
         return
-    funds = (funds[0] - simulated, funds[1])
+    free, aside = funds[0] - simulated, funds[2]
+    held = "%s%s" % (xbzz(free + aside), " (%s of it set aside for what is under way)" % xbzz(aside) if aside else "")
     day = daily_cost(price)
-    above = funds[0] - FLOOR
-    log("wallet %s, %s a day for these batches and the head" % (xbzz(funds[0]), xbzz(day)))
+    above = free - FLOOR
+    log("wallet %s, %s a day for these batches and the head" % (held, xbzz(day)))
     if above < WARN_DAYS * day:
         mail("WARNING", "the wallet runs low",
              "The wallet holds %s, %s above the %s it keeps: %.1f days of the covered batches and the "
              "head together, at %s a day. Under %d days this is mailed daily." % (
-                 xbzz(funds[0]), xbzz(max(above, 0)), xbzz(FLOOR), max(above, 0) / day if day else 0,
+                 held, xbzz(max(above, 0)), xbzz(FLOOR), max(above, 0) / day if day else 0,
                  xbzz(day), WARN_DAYS), key="wallet")
 
 

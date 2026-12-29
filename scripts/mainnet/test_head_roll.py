@@ -333,8 +333,8 @@ class HeadRoll(Base):
         self.bee.batch(OLD, fill=0.9)
         self.bee.bzz = 200 * x  # a head batch is about 27.6
         now = int(time.time())
-        for status, ago, buys in (("pending", 86400, False), ("unknown", 6 * 86400, False),
-                                  ("unknown", 8 * 86400, True)):
+        for status, ago, buys in (("pending", 60, False), ("unknown", 86400, False),
+                                  ("unknown", 37 * 3600, True)):
             with self.subTest(status=status, ago=ago):
                 self.topups(json.dumps({"topups": [{"status": status, "cost": str(76 * x), "at": now - ago}]}))
                 self.run_script()
