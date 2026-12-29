@@ -30,6 +30,8 @@ Then open `<wasp>/bzz/<reference>/cases.html`: a table that links every case and
 explorer should show. `cases.json` is the same for a script. The rest of the
 config is the one given: the light client, the head and the indexes stay the real ones, so the
 node must hold those too, and the build ages with its anchor like any other (docs/lc1.md).
+Blocks between the catalogue and the config's own first block are in no dataset: the good
+block's "next" link says "Outside this explorer's window" unless that block follows it directly.
 
 There is no catalog feed: the config names the segments itself, and one with a feed would put
 the real owners back. A new period needs a new build.
@@ -70,6 +72,9 @@ block last. A block a case cannot use (an empty one, say) is copied as it is.
 **Accepted without an error:** no reader compares the origin record's `first_block_hash` with
 anything. That lets no false block through, since every block is proven on its own, but the
 field says nothing a reader may rely on.
+
+**Seen in the explorer** on 2026-12-29: all 26 cases, made from real blocks of period 1870 on a
+separate Wasp and opened in Chromium, ended as `cases.html` says.
 
 ## Not covered
 

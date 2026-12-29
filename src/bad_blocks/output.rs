@@ -109,7 +109,10 @@ pub(crate) fn html(segments: &[Segment]) -> String {
         let (class, shows) = match p.case.expect() {
             Expect::Verifies => ("verifies", "The block, as usual"),
             Expect::Refused(_) => ("refused", "Verification failed"),
-            Expect::Missing => ("missing", "Not published on Swarm"),
+            Expect::Missing => (
+                "missing",
+                "Something went wrong: not published on Swarm (yet)",
+            ),
         };
         // Every text is this module's own: nothing here needs escaping.
         writeln!(
