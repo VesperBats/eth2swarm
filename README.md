@@ -67,6 +67,9 @@ Importer of Ethereum blocks into Ethereum Swarm.
   (feeds included), written with `ethswarm site-publish` (`bzz-copy` can copy one from a Bee
   node, which the project's Wasp no longer takes); see
   [docs/wasp.md](docs/wasp.md).
+- `ethswarm bad-blocks` — writes blocks that fail verification, one per check the explorer
+  makes, to a test node, for testing its error pages by hand; see
+  [docs/bad-blocks.md](docs/bad-blocks.md).
 - `ethswarm catalog` — builds, checks and publishes the catalog feed, a JSON file that tells
   any app where the datasets are ([docs/catalog-feed.md](docs/catalog-feed.md)).
 - `ethswarm site-publish` — uploads a website chunk by chunk with a manifest built on the

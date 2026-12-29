@@ -1,5 +1,6 @@
 mod accumulator;
 mod addr;
+mod bad_blocks;
 mod blocks1;
 mod bzz_copy;
 mod catalog;
@@ -1247,6 +1248,10 @@ enum Command {
         #[command(subcommand)]
         command: catalog::Command,
     },
+    /// Writes a small blocks1 catalogue whose blocks fail verification, one per check the
+    /// explorer makes, under test keys of its own, to a test node only (Wasp, bee-factory), and
+    /// reads every case back (docs/bad-blocks.md).
+    BadBlocks(bad_blocks::Args),
     /// Uploads a website (a directory) chunk by chunk with a manifest built here, so that Wasp,
     /// which takes no /bzz uploads, and Bee alike serve it under the same reference, and with
     /// --key and --feed-topic points that sequence feed at it (docs/wasp.md, "Publishing a
@@ -2660,6 +2665,7 @@ async fn main() -> Result<()> {
             control1::cli::run(&bee, provider.erased(), command).await?
         }
         Command::Catalog { command } => catalog::run(&bee, command).await?,
+        Command::BadBlocks(args) => bad_blocks::run(&bee, args).await?,
         Command::SitePublish {
             dir,
             batch,
