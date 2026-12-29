@@ -7,7 +7,8 @@ Run daily by e2s-batch-topup.timer, from a copy the owner installs outside the c
 (docs/mainnet-run.md, *What runs*). For each batch of COVERED, in that order, read from
 $DIR/batch-<index>: one that lives less than 10 days more is topped up by 15 days at the
 current price, within the limits below. It never buys or dilutes, and never touches another
-batch: not the head's (head-roll.py's), not a replaced batch-<index>.<n>.
+batch: not the head's (head-roll.py's), not a replaced batch-<index>.<n>. A top-up leaves the
+price of the next head batch in the wallet on top of its floor.
 
 Resumable: every top-up is written to the ledger ($STATE/ledger.json) as `pending` before
 the node is asked, and is `done` only once the batch's amount or lifetime on the node shows
@@ -71,7 +72,10 @@ def max_topup(depth):
     return 100 * XBZZ >> (24 - depth)
 
 
-HEAD_DEPTH = 23  # head-roll.py's, for the wallet warning only
+# head-roll.py's, for the reserve and the wallet warning.
+HEAD_DEPTH = 23
+HEAD_DAYS = 9
+HEAD_LOOK_SECS = 14 * 86400  # it looks for an `unknown` purchase this long
 WARN_DAYS = 14  # the wallet above its floor should pay the covered batches and the head this long
 MAX_FILL = 0.9  # --max-fill's default
 MIN_FREE = 16  # src/sink.rs MIN_FREE
@@ -165,6 +169,8 @@ def load(path, empty):
             return json.load(f)
     except FileNotFoundError:
         return empty
+    except ValueError as e:
+        raise ValueError("%s cannot be read: %s" % (path, e)) from e
 
 
 def save_ledger(ledger):
@@ -235,7 +241,7 @@ def month_spent(ledger, now):
     return sum(int(t["cost"]) for t in counted(ledger) if month_of(t["at"]) == month_of(now))
 
 
-def refusal(ledger, batch, depth, cost, wallet_bzz, wallet_native, now):
+def refusal(ledger, batch, depth, cost, wallet_bzz, wallet_native, reserve, now):
     """(key, why) when a limit refuses the top-up, else (None, None)."""
     if cost <= 0:
         return "price", "the node reports a storage price of 0"
@@ -250,9 +256,10 @@ def refusal(ledger, batch, depth, cost, wallet_bzz, wallet_native, now):
     if spent + cost > MAX_MONTH:
         return "month", "%s spent in %s; %s more would pass the %s a month" % (
             xbzz(spent), month_of(now), xbzz(cost), xbzz(MAX_MONTH))
-    if wallet_bzz - cost < FLOOR:
-        return "floor", "the wallet holds %s; %s would leave less than the %s it keeps" % (
-            xbzz(wallet_bzz), xbzz(cost), xbzz(FLOOR))
+    if wallet_bzz - cost < FLOOR + reserve:
+        return "floor", ("the wallet holds %s free of what is under way; %s would leave less than the "
+                         "%s it keeps and the %s of the next head batch" % (
+                             xbzz(wallet_bzz), xbzz(cost), xbzz(FLOOR), xbzz(reserve)))
     if wallet_native < MIN_GAS_WEI:
         return "gas", "the wallet holds %d wei of xDAI, less than 0.001 xDAI for gas" % wallet_native
     return None, None
@@ -327,21 +334,30 @@ def chain_state():
     return chain
 
 
-def head_pending():
-    """What a purchase head-roll.py has asked for and not settled may still take."""
-    purchases = load(os.path.join(HEAD_STATE, "ledger.json"), {"purchases": []})["purchases"]
-    return sum(int(p["cost"]) for p in purchases if p["status"] == "pending")
+def unsettled(entries, look):
+    """What entries of a ledger may still take from the wallet: the `pending` ones, and the
+    `unknown` ones as long as they are looked for."""
+    now = time.time()
+    return sum(int(e["cost"]) for e in entries
+               if e["status"] == "pending" or (e["status"] == "unknown" and now - e["at"] <= look))
 
 
-def wallet():
-    """(xBZZ in PLUR less a pending head purchase, xDAI in wei), or None (mailed) on a node of
-    another chain."""
+def head_reserve(price):
+    """The next head batch, as head-roll.py would buy it at `price`: left to it by every top-up."""
+    return price * (HEAD_DAYS * 86400 // BLOCK_SECS) << HEAD_DEPTH
+
+
+def wallet(ledger):
+    """(xBZZ in PLUR less the unsettled top-ups and head purchases, xDAI in wei), or None
+    (mailed) on a node of another chain. A head ledger that cannot be read ends the run."""
+    head = load(os.path.join(HEAD_STATE, "ledger.json"), {"purchases": []})["purchases"]
+    aside = unsettled(ledger["topups"], LOOK_SECS) + unsettled(head, HEAD_LOOK_SECS)
     w = get("/wallet")
     if w.get("chainID") != CHAIN:
         mail("ERROR", "not a Swarm mainnet node",
              "%s reports chain %s, not %d. Nothing topped up." % (BEE, w.get("chainID"), CHAIN), key="chain")
         return None
-    return int(w["bzzBalance"]) - head_pending(), int(w["nativeTokenBalance"])
+    return int(w["bzzBalance"]) - aside, int(w["nativeTokenBalance"])
 
 
 def arrived(t, info, price, now):
@@ -458,8 +474,8 @@ def warn_fill(index, depth, stop, bid, info):
          key="fill:" + bid, repeat=FILL_REPEAT_SECS)
 
 
-def warn_wallet(price, simulated):
-    funds = wallet()
+def warn_wallet(ledger, price, simulated):
+    funds = wallet(ledger)
     if funds is None:
         return
     funds = (funds[0] - simulated, funds[1])
@@ -476,7 +492,7 @@ def warn_wallet(price, simulated):
 
 def run():
     ledger = load(LEDGER, {"topups": []})
-    if wallet() is None:
+    if wallet(ledger) is None:
         return
     chain = chain_state()
     if chain is None:
@@ -507,10 +523,11 @@ def run():
         if short:
             key, why = "after", "%s comes first and could not be paid" % short
         else:
-            funds = wallet()  # read again: an earlier top-up of this run took from it
+            funds = wallet(ledger)  # read again: an earlier top-up of this run took from it
             if funds is None:
                 return
-            key, why = refusal(ledger, bid, depth, cost, funds[0] - simulated, funds[1], time.time())
+            key, why = refusal(ledger, bid, depth, cost, funds[0] - simulated, funds[1],
+                               head_reserve(price), time.time())
             if key in SHORT:
                 short = index
         if why:
@@ -529,16 +546,15 @@ def run():
              "These batches live less than 10 days more, and their top-up is refused:\n\n" +
              "\n".join(line for _, _, line in refused),
              key="refused:" + ",".join("%s=%s" % (i, k) for i, k, _ in refused))
-    warn_wallet(price, simulated)
+    warn_wallet(ledger, price, simulated)
 
 
 def head_lock():
     """head-roll.py's own lock, held for the run, so the two do not send at the same time (its
-    hourly run then does nothing and the next one goes on). A top-up still pending when the run
-    ends is not covered: head-roll.py does not read this ledger. None: head-roll.py
-    has never run here."""
-    if not os.path.isdir(HEAD_STATE):
-        return None
+    hourly run then does nothing and the next one goes on). A top-up still unsettled when the run
+    ends is set aside by head-roll.py, which reads this ledger. The directory is made if
+    head-roll.py has not run yet: its first run may start at this moment."""
+    os.makedirs(HEAD_STATE, exist_ok=True)
     lock = open(os.path.join(HEAD_STATE, "lock"), "a")
     deadline = time.time() + HEAD_LOCK_WAIT
     while True:

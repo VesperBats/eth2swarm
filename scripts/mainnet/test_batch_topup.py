@@ -49,6 +49,8 @@ class Bee:
         self.keeps_amount = True
         self.asked = []
         self.others = []
+        self.sells = False  # a purchase by head-roll.py is answered
+        self.bought = []
 
     def batch(self, index, days, fill=1, depth=None, immutable=True):
         d = depth or DEPTHS.get(index, 23)
@@ -100,7 +102,13 @@ def handler(bee):
                 return self.reply(500, {"message": "cannot topup batch"})
             self.reply(202, {"batchID": bid, "txHash": "0xfeed"})
 
-        def other(self):  # a purchase or a dilution: never
+        def other(self):  # a dilution, or a purchase by batch-topup.py: never
+            if bee.sells and self.command == "POST":
+                _, _, amount, depth = urllib.parse.urlparse(self.path).path.split("/")
+                bee.bought.append(int(amount) << int(depth))
+                bee.bzz -= bee.bought[-1]
+                bee.stamps["dd" * 32] = dict(bee.stamps[ID["head"]], batchID="dd" * 32, batchTTL=9 * 86400)
+                return self.reply(201, {"batchID": "dd" * 32})
             bee.others.append((self.command, self.path))
             self.reply(400, {})
         do_POST = do_PUT = do_DELETE = other
@@ -221,7 +229,7 @@ class BatchTopup(unittest.TestCase):
         self.env["DRY_RUN"] = "1"
         for index in DEPTHS:
             self.bee.batch(index, 5)
-        self.bee.bzz = 190 * X  # addr1 alone would fit, not after webapp, lc1 and tx1
+        self.bee.bzz = 200 * X  # addr1 alone would fit, not after webapp, lc1 and tx1
         r = self.run_script()
         self.assertIn("would top up tx1", r.stdout)
         self.assertIn("addr1 refused", r.stdout)
@@ -360,9 +368,80 @@ class BatchTopup(unittest.TestCase):
     def test_pending_head_purchase_is_set_aside(self):
         self.head_roll({"status": "pending", "cost": str(40 * X)})
         self.bee.batch("tx1", 5)
-        self.bee.bzz = 150 * X
+        self.bee.bzz = 165 * X  # enough without it
         self.run_script()
         self.assertEqual(self.bee.asked, [])
+
+    def test_a_top_up_leaves_the_next_head_batch(self):
+        head = PRICE * 9 * 17280 << 23  # about 22.8 xBZZ
+        self.bee.batch("tx1", 5)
+        self.bee.bzz = 100 * X + head + (AMOUNT << 22) - 1
+        self.run_script()
+        self.assertEqual(self.bee.asked, [])
+        self.assertIn("of the next head batch", " ".join(self.mail_list()[0].split()))
+        self.bee.bzz += 1
+        self.run_script()
+        self.assertEqual(self.asked(), [ID["tx1"]])
+        self.assertEqual(self.bee.bzz, 100 * X + head)
+
+    def test_a_wallet_not_warned_about_pays_for_all(self):
+        # Above the warning's 14 days, all five and the next head batch can be paid, at any price.
+        m = module()
+        for price in (1000, PRICE, 229000):
+            all_five = sum(price * 15 * 17280 << d for d in DEPTHS.values())
+            self.assertGreater(m.WARN_DAYS * m.daily_cost(price), all_five + m.head_reserve(price))
+
+    def test_what_counts_as_unsettled(self):
+        m = module()
+        now = int(time.time())
+        led = [{"status": s, "cost": "1", "at": now - ago} for s, ago in (
+            ("pending", 30 * 86400), ("unknown", 6 * 86400), ("unknown", 8 * 86400), ("done", 0), ("refused", 0))]
+        self.assertEqual(m.unsettled(led, m.LOOK_SECS), 2)
+
+    def test_unknown_top_up_is_set_aside_from_the_others(self):
+        self.write_ledger(self.entry("addr1", 86400, "unknown", ttl_days=12))
+        self.bee.batch("addr1", 11)  # nothing arrived
+        self.bee.batch("tx1", 5)
+        self.bee.bzz = 200 * X  # 76 of it may still go to addr1
+        self.run_script()
+        self.assertEqual(self.bee.asked, [])
+
+    def test_unreadable_head_ledger_sends_nothing(self):
+        self.head_roll()
+        with open(os.path.join(self.dir, "head-roll", "ledger.json"), "w") as f:
+            f.write("{")
+        self.bee.batch("tx1", 5)
+        self.assertNotEqual(self.run_script(ok=False).returncode, 0)
+        self.assertEqual(self.bee.asked, [])
+        self.assertIn("head-roll/ledger.json cannot be read", self.mail_list()[0])
+
+    def test_both_timers_at_the_same_moment(self):
+        # The head is due, and so are all five; the wallet reaches for some of it only.
+        self.bee.sells = True
+        for index in DEPTHS:
+            self.bee.batch(index, 5)
+        env = dict(self.env, SYSTEMCTL="true")
+        scripts = (SCRIPT, os.path.join(HERE, "head-roll.py"))
+        for answer in ("ok", "slow"):  # slow: the top-up is still under way when its run ends
+            for first in (0, 1):
+                with self.subTest(answer=answer, first=first):
+                    subprocess.run(["rm", "-rf", self.path(""), os.path.join(self.dir, "head-roll")], check=True)
+                    self.name("head", ID["head"])
+                    self.bee.answer = answer
+                    self.bee.bzz = 150 * X
+                    self.bee.asked.clear()
+                    self.bee.bought.clear()
+                    for index in DEPTHS:
+                        self.bee.batch(index, 5)
+                    ps = [subprocess.Popen([sys.executable, s], env=env, stdout=subprocess.DEVNULL)
+                          for s in (scripts[first], scripts[1 - first])]
+                    self.assertEqual([p.wait(timeout=300) for p in ps], [0, 0])
+                    subprocess.run([sys.executable, scripts[1]], env=env, check=True, timeout=300,
+                                   stdout=subprocess.DEVNULL)  # the next hour
+                    late = sum(a << self.bee.stamps[b]["depth"] for b, a in self.bee.asked) if answer == "slow" else 0
+                    self.assertEqual(len(self.bee.bought), 1)
+                    self.assertGreaterEqual(len(self.bee.asked), 1)
+                    self.assertGreaterEqual(self.bee.bzz - late, 100 * X)
 
     def head_roll(self, *purchases):
         os.makedirs(os.path.join(self.dir, "head-roll"))
@@ -386,9 +465,9 @@ class BatchTopup(unittest.TestCase):
         jan1 = calendar.timegm((2027, 1, 1, 0, 0, 0))
         t0 = calendar.timegm((2027, 1, 20, 12, 0, 0))
 
-        def no(topups, now, cost=76 * X, bzz=10000 * X, gas=10**18, depth=24, batch="b"):
+        def no(topups, now, cost=76 * X, bzz=10000 * X, gas=10**18, depth=24, batch="b", reserve=0):
             led = {"topups": [{"at": a, "batch": b, "cost": str(c * X), "status": s} for a, b, c, s in topups]}
-            return m.refusal(led, batch, depth, cost, bzz, gas, now)[0]
+            return m.refusal(led, batch, depth, cost, bzz, gas, reserve, now)[0]
 
         # 300 xBZZ a calendar month (UTC).
         full = [(jan1, "x", 100, "done"), (jan1, "y", 100, "unknown"), (jan1, "z", 30, "pending")]
@@ -406,6 +485,8 @@ class BatchTopup(unittest.TestCase):
         self.assertIsNone(no([], feb1, cost=100 * X))
         self.assertEqual(no([], feb1, bzz=176 * X - 1), "floor")
         self.assertIsNone(no([], feb1, bzz=176 * X))
+        self.assertEqual(no([], feb1, bzz=199 * X - 1, reserve=23 * X), "floor")
+        self.assertIsNone(no([], feb1, bzz=199 * X, reserve=23 * X))
         self.assertEqual(no([], feb1, gas=10**15 - 1), "gas")
         self.assertEqual(no([], feb1, cost=0), "price")
 
@@ -460,7 +541,7 @@ class BatchTopup(unittest.TestCase):
         self.env["BEE"] = "http://127.0.0.1:1"
         os.remove(self.path("ledger.json"))
         self.assertNotEqual(self.run_script(ok=False).returncode, 0)
-        self.assertEqual([("JSONDecodeError" in m, "does not answer" in m) for m in self.mail_list()],
+        self.assertEqual([("ledger.json cannot be read" in m, "does not answer" in m) for m in self.mail_list()],
                          [(True, False), (False, True)])
 
     # Warnings

@@ -118,9 +118,11 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
        days at the price of its purchase, labelled `eth2swarm mainnet head #<n>`. It serves
        the head only.
      - Limits: at most 40 xBZZ a purchase, at least 5 days between purchases, at most 160 xBZZ
-       in a calendar month (UTC), and 100 xBZZ always left in the node wallet (proposed
-       2026-12-29, the owner's yes pending; 500 before). A purchase a limit refuses is not
-       made.
+       in a calendar month (UTC), and 100 xBZZ always left in the node wallet, after what
+       unsettled top-ups of `batch-topup.py` (next exception) may still take is set aside; while
+       that script's ledger exists and cannot be read, nothing is bought (proposed 2026-12-29,
+       the owner's yes pending; before: 500 xBZZ, nothing set aside). A purchase a limit refuses
+       is not made.
      - Every purchase is written to its ledger (`head-roll/ledger.json` in the run
        directory that holds `batch-head`) before it is sent, and completed after. That ledger is the record of these batches
        under rules 3 and 4, and the approval is the answer of rules 1 and 4 for them.
@@ -151,9 +153,10 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      - Limits: at most 100 xBZZ a top-up at depth 24 and half of it for each depth less (tx1
        25, control1 12.5, lc1 3.125, webapp 1.5625), at least 7 days between two top-ups of
        the same batch, at most 300 xBZZ in a calendar month (UTC; the head's 160 are apart),
-       and 100 xBZZ always left in the node wallet. A top-up a limit refuses is not made; when
-       the month's sum, the wallet or its xDAI does not reach for one batch, those after it
-       are refused too.
+       and always left in the node wallet: 100 xBZZ and the price of the next head batch (depth
+       23, 9 days, at the current price), after unsettled top-ups and head purchases are set
+       aside. A top-up a limit refuses is not made; when the month's sum, the wallet or its
+       xDAI does not reach for one batch, those after it are refused too.
      - Every top-up is written to its ledger (`topup/ledger.json` in the run directory) before
        it is sent, and is settled from the batch's amount or lifetime on the node, never by
        sending it again. One with an unclear answer counts as spent.

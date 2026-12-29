@@ -112,7 +112,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   2026-12-29, the owner's yes pending and not in force before it, devcon1's
   `batch-topup.py` tops up the webapp, lc1, tx1, addr1 and control1 batches by 15 days once
   they live less than 10, at most 100 xBZZ a top-up (less for a smaller batch) and 300 a
-  month, 100 always left in the wallet, logged in its ledger, and never buys or dilutes;
+  month, 100 and the price of the next head batch always left in the wallet, logged in its
+  ledger, and never buys or dilutes;
   these two are the owner's own units, which no agent enables or starts, nor runs against a
   real node): give the owner the command, with the immutable flag named.
   Record every batch ID an index uses, with its role

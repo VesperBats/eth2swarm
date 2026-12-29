@@ -80,7 +80,8 @@ and longer-lived than a rolling batch may be.
   27.6 xBZZ.
 - **Limits:** at most 40 xBZZ a purchase, at least 5 days between purchases (a refused one
   does not count, a lost one does), at most 160 xBZZ in a calendar month (UTC), 100 xBZZ always
-  left in the wallet (500 until the change proposed on 2026-12-29), and 0.001 xDAI for gas. A node on any chain but 100 buys nothing.
+  left in the wallet, after what unsettled top-ups of `batch-topup.py` (below) may still take is
+  set aside (both proposed on 2026-12-29; 500 and nothing set aside before), and 0.001 xDAI for gas. A node on any chain but 100 buys nothing.
 - **Ledger:** `$DIR/head-roll/ledger.json` (on devcon1 `/data/e2s/eth2swarm-mainnet/head-roll/ledger.json`), every purchase with number,
   label, batch ID, depth, amount, cost, time, reason and status: `pending` written before the
   node is asked, then `bought`, `installed`, `refused` (Bee answered 400 to 405 or 429:
@@ -142,8 +143,9 @@ holds) and stay the owner's to top up, on the mail alerts above.
   than 10 days more is topped up by 15 days: `currentPrice` × 259,200 blocks of 5 s a chunk.
 - **Limits:** the cap a top-up above, which is one price for all of them (about 230,000 PLUR;
   the highest noted in December 2026 was 211,554); 7 days between two top-ups of a batch; 300
-  xBZZ in a calendar month (UTC), apart from the head's 160; 100 xBZZ always left in the
-  wallet; 0.001 xDAI for gas; chain 100 only. When the month, the wallet or the gas does not
+  xBZZ in a calendar month (UTC), apart from the head's 160; in the wallet always
+  100 xBZZ and the price of the next head batch (as head-roll would buy it at the current price,
+  about 23 xBZZ), so that a top-up never takes what the head needs; 0.001 xDAI for gas; chain 100 only. When the month, the wallet or the gas does not
   reach for one batch, those after it are refused too, though a cheaper one would fit: its
   money is the earlier one's.
 - **Ledger:** `$DIR/topup/ledger.json` (not `batch-…`: `batch-watch.sh` reads those as batch
@@ -157,14 +159,23 @@ holds) and stay the owner's to top up, on the mail alerts above.
 - **Seen on the node:** in the batch's `amount`, or in what is left a chunk (lifetime × price),
   since Bee 2.8.3 may forget a top-up in `amount` over a restart. A node more than 120 blocks
   behind the chain's tip is not judged at all.
-- **Beside head-roll:** it holds head-roll's lock while it runs, and sets a pending head
-  purchase aside. What can still take the wallet below its 100 xBZZ is a transaction that is
-  mined late: head-roll does not read this ledger, so it does not set aside a top-up that is
-  still pending after its run, and neither script sets an `unknown` one aside. It is then below
-  by at most that transaction's cost.
+- **Beside head-roll:** both spend from one wallet, so
+  - only one of them runs at a time: the top-up takes head-roll's lock for its run. It waits up
+    to 45 minutes for a running head-roll; a head-roll that starts meanwhile does nothing, and
+    its next hourly run goes on;
+  - each sets aside what the other has under way, from the other's ledger: `pending` entries,
+    and `unknown` ones as long as they are looked for (7 days for a top-up, 14 for a head
+    purchase). A top-up that is not seen before its run ends stays `pending` until the next
+    daily run, so for that day the head may be refused money the wallet has; it buys two days
+    or a quarter of its room ahead, and tries again every hour;
+  - without the other's ledger (not installed, or nothing sent yet) nothing is set aside, and
+    head-roll logs that. A ledger that is there but cannot be read stops the spending and is
+    mailed daily: head-roll refuses the purchase, the top-up run fails. Repair the file, or move
+    it away once nothing in it is under way.
 - **Mail:** every top-up, refusal and error (the same refusal or error at most once a day); daily
   when the wallet above its 100 xBZZ pays less than 14 days of these five and the head (about
-  136 xBZZ at the price above); weekly when a batch's fullest bucket reaches 75 % of where its
+  136 xBZZ at the price above; all five top-ups and the next head batch come to about 131, so at
+  any price a wallet that is not warned about can pay them all); weekly when a batch's fullest bucket reaches 75 % of where its
   publisher stops. That is a full bucket for webapp (nothing checks before it), lc1, tx1 and
   addr1 (`addr-upload` refuses what would overflow one), and for control1 `--max-fill`
   (`src/sink.rs`: at least 16 chunks free at depth 21, so 16 of 32). A top-up adds no room.

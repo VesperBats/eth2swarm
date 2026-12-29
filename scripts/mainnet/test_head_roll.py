@@ -323,6 +323,52 @@ class HeadRoll(Base):
         self.assertEqual(self.bee.bought, [])
         self.assertIn("100.0000 xBZZ", self.mail_list()[0])
 
+    def topups(self, text):
+        os.makedirs(os.path.join(self.dir, "topup"), exist_ok=True)
+        with open(os.path.join(self.dir, "topup", "ledger.json"), "w") as f:
+            f.write(text)
+
+    def test_unsettled_top_ups_are_set_aside(self):
+        x = 10**16
+        self.bee.batch(OLD, fill=0.9)
+        self.bee.bzz = 200 * x  # a head batch is about 27.6
+        now = int(time.time())
+        for status, ago, buys in (("pending", 86400, False), ("unknown", 6 * 86400, False),
+                                  ("unknown", 8 * 86400, True)):
+            with self.subTest(status=status, ago=ago):
+                self.topups(json.dumps({"topups": [{"status": status, "cost": str(76 * x), "at": now - ago}]}))
+                self.run_script()
+                self.assertEqual(len(self.bee.bought), int(buys))
+        self.assertIn("76.0000 xBZZ set aside for top-ups", " ".join(self.mail_list()[0].split()))
+
+    def test_done_and_refused_top_ups_are_not_set_aside(self):
+        self.bee.batch(OLD, fill=0.9)
+        self.bee.bzz = 130 * 10**16
+        self.topups(json.dumps({"topups": [{"status": s, "cost": str(76 * 10**16), "at": int(time.time())}
+                                           for s in ("done", "refused")]}))
+        self.run_script()
+        self.assertEqual(len(self.bee.bought), 1)
+
+    def test_no_top_up_ledger_buys_and_says_so(self):
+        self.bee.batch(OLD, fill=0.9)
+        self.bee.bzz = 130 * 10**16
+        r = self.run_script()
+        self.assertEqual(len(self.bee.bought), 1)
+        self.assertIn("no top-up ledger", r.stdout)
+
+    def test_unreadable_top_up_ledger_refuses_and_mails(self):
+        self.bee.batch(OLD, fill=0.9)
+        for text in ("{", "[]", '{"topups": [{}]}'):
+            with self.subTest(text=text):
+                self.topups(text)
+                self.run_script()
+                self.assertEqual(self.bee.bought, [])
+        self.assertEqual(len(self.mail_list()), 1)  # once a day
+        self.assertIn("cannot be read", self.mail_list()[0])
+        os.remove(os.path.join(self.dir, "topup", "ledger.json"))
+        self.run_script()
+        self.assertEqual(len(self.bee.bought), 1)
+
     def test_limits_at_fixed_times(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("head_roll", os.path.join(HERE, "head-roll.py"))
