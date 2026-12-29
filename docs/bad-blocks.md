@@ -42,7 +42,9 @@ completed by running it again. The keys depend on all three and on `SET` in
 twice with different content. A run that finds one of its records with other content stops.
 
 After the upload the command reads every case back with the tool's own reader and fails unless
-each one ends as it should. That reader shares its checks with the browser's module.
+each one ends as it should. That reader shares its checks with the browser's module, but takes the
+source's own proofs at their word: only the explorer's light client shows that the source is the
+real chain. With another one the good block fails there too.
 
 ## The cases
 

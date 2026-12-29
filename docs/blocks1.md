@@ -128,7 +128,7 @@ About 750 bytes at Prague: one chunk.
 | Field | Type | Meaning |
 |---|---|---|
 | `first_block` | u64 | the first block the dataset holds, the same for the life of the dataset |
-| `first_block_hash` | 32 bytes | its hash |
+| `first_block_hash` | 32 bytes | its hash; no reader compares it (2026-12-29) |
 
 Written right after the first block's header record, so a reader that finds the origin also
 finds that block. As with addr1, the first explorer covers a fixed

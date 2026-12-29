@@ -23,7 +23,9 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
-use crate::blocks1::beacon::{Entry, ROOTS_BRANCH_SUMMARIES, SLOTS_PER_PERIOD, branch_root};
+use crate::blocks1::beacon::{
+    ENTRY_SIZE, Entry, ROOTS_BRANCH_SUMMARIES, SLOTS_PER_PERIOD, branch_root,
+};
 use crate::blocks1::layout::{
     EndRecord, HeaderRecord, OriginRecord, PeriodRecord, end_id, header_id, origin_id, period_id,
 };
@@ -31,9 +33,10 @@ use crate::blocks1::read::{Reader, Verified};
 use crate::blocks1::receipts;
 use crate::chain::Body;
 use crate::swarm::bee::{BEE_FACTORY_CHAIN, Bee};
-use crate::swarm::file::read_leaves;
+use crate::swarm::file::{read_leaf, read_leaves};
 use crate::swarm::soc;
 use cases::{Case, Expect, Forged};
+use ethswarm_verify::blocks1::read::entry_leaf;
 
 /// The version of the case set, part of the keys: bump it when a case's bytes change:
 /// a run that finds a record of its own with other content stops ([`Builder::record`]).
@@ -43,7 +46,7 @@ const CHAIN: u64 = 1;
 /// How far below the period's last block cases are placed at most.
 const SEARCH: u64 = 256;
 /// The largest proofs file read: one entry per slot.
-const MAX_PROOFS: u64 = SLOTS_PER_PERIOD * 1024;
+const MAX_PROOFS: u64 = SLOTS_PER_PERIOD * ENTRY_SIZE as u64;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -76,10 +79,9 @@ pub(crate) struct Honest {
     pub receipts: Vec<ReceiptEnvelope>,
 }
 
-/// An honest period: its record and its proofs file.
+/// An honest period.
 struct Period {
     rec: PeriodRecord,
-    proofs: Vec<u8>,
     /// `block_summary_root`s up to this period, its own (from its last block's entry) last.
     /// The source is taken at its word here; the explorer takes them from its light client.
     summaries: Vec<B256>,
@@ -207,13 +209,22 @@ impl Builder<'_> {
         self.bee.upload_file(&self.batch, data).await
     }
 
+    /// The chunk at `address`, or `None`. A 404, the usual answer here, is taken at once; any
+    /// other failure is asked again, Bee's 500 for a chunk it lacks or cannot reach included.
+    async fn there(&self, address: &B256) -> Result<Option<Vec<u8>>> {
+        match self.bee.clone().with_retries(1).get_chunk(address).await {
+            Ok(wire) => Ok(Some(wire)),
+            Err(e) if is_404(&e) => Ok(None),
+            Err(_) => self.bee.get_chunk_if_any(address).await,
+        }
+    }
+
     /// Puts a record, never a second version of one.
     async fn record(&self, key: &PrivateKeySigner, id: B256, payload: Vec<u8>) -> Result<()> {
         let s = soc::sign(key, id, payload)?;
         // Wasp would replace it without a word.
         let at = soc::soc_address(&id, &key.address());
-        let once = self.bee.clone().with_retries(1); // a miss is the usual answer
-        if let Some(there) = once.get_chunk_if_any(&at).await? {
+        if let Some(there) = self.there(&at).await? {
             ensure!(
                 there == s.wire(),
                 "record {id} of {:#x} is there with other content: the code or the source has \
@@ -228,6 +239,32 @@ impl Builder<'_> {
     async fn period(&self, p: u64) -> Result<Period> {
         let rec = (self.source.period_record(p).await)
             .with_context(|| format!("the source has no record of period {p}"))?;
+        let (last, _, _) = self.source.record(rec.last_block).await?;
+        let eras = self.source.eras();
+        let slot = eras.slot_of(last.header.timestamp)?;
+        let fork = eras.fork_at(slot).context("a slot before Bellatrix")?;
+        let (leaf, at) = entry_leaf(slot);
+        let leaf = read_leaf(self.bee, rec.proofs_ref, leaf)
+            .await
+            .with_context(|| format!("period {p}'s proofs file"))?;
+        let entry = (leaf.get(at..at + ENTRY_SIZE)).context("a short proofs file")?;
+        let entry = Entry::decode(entry, rec.anchor, fork)?
+            .with_context(|| format!("period {p} has no entry for its last block"))?;
+        ensure!(entry.roots_branch.len() == ROOTS_BRANCH_SUMMARIES);
+        let root = branch_root(
+            &entry.beacon_block_root,
+            &entry.roots_branch,
+            SLOTS_PER_PERIOD + slot % SLOTS_PER_PERIOD,
+        )?;
+        let before = (p.checked_sub(eras.capella_period)).context("a period before Capella")?;
+        let mut summaries = vec![B256::ZERO; before as usize];
+        summaries.push(root);
+        Ok(Period { rec, summaries })
+    }
+
+    /// The whole proofs file of period record `rec`.
+    async fn proofs(&self, rec: &PeriodRecord) -> Result<Vec<u8>> {
+        let p = rec.period;
         let mut proofs = Vec::new();
         read_leaves(self.bee, rec.proofs_ref, MAX_PROOFS, 16, &mut |leaf| {
             proofs.extend(leaf);
@@ -240,26 +277,7 @@ impl Builder<'_> {
             "period {p}'s proofs file has {} bytes",
             proofs.len()
         );
-        let (last, _, _) = self.source.record(rec.last_block).await?;
-        let eras = self.source.eras();
-        let slot = eras.slot_of(last.header.timestamp)?;
-        let fork = eras.fork_at(slot).context("a slot before Bellatrix")?;
-        let entry = Entry::decode(&proofs[entry_at(slot)], rec.anchor, fork)?
-            .with_context(|| format!("period {p} has no entry for its last block"))?;
-        ensure!(entry.roots_branch.len() == ROOTS_BRANCH_SUMMARIES);
-        let root = branch_root(
-            &entry.beacon_block_root,
-            &entry.roots_branch,
-            SLOTS_PER_PERIOD + slot % SLOTS_PER_PERIOD,
-        )?;
-        let before = (p.checked_sub(eras.capella_period)).context("a period before Capella")?;
-        let mut summaries = vec![B256::ZERO; before as usize];
-        summaries.push(root);
-        Ok(Period {
-            rec,
-            proofs,
-            summaries,
-        })
+        Ok(proofs)
     }
 
     /// Honest block `n` of a closed period, verified through the source's own period record.
@@ -278,7 +296,7 @@ impl Builder<'_> {
     async fn main(&self, period: u64, keys: &Keys<'_>) -> Result<Segment> {
         let key = keys.of("main")?;
         let p = self.period(period).await?;
-        let mut proofs = p.proofs.clone();
+        let mut proofs = self.proofs(&p.rec).await?;
         let mut placed = Vec::new();
         let mut n = p.rec.last_block;
         let lowest = (p.rec.first_block + 1).max(n.saturating_sub(SEARCH));
@@ -431,7 +449,7 @@ impl Builder<'_> {
 
     /// Reads every case back as the explorer does, and refuses one that does not end as it says.
     async fn check(&self, s: &mut Segment, summaries: &[B256]) -> Result<()> {
-        let r = Reader::new(self.bee.clone().with_retries(1), s.owner, CHAIN)?;
+        let r = Reader::new(self.bee.clone(), s.owner, CHAIN)?;
         for p in &mut s.cases {
             let got = read_block(&r, p.block, summaries).await;
             p.said = match (p.case.expect(), got) {
@@ -460,14 +478,17 @@ struct Ends {
 
 /// Where `slot`'s entry is in its period's proofs file.
 fn entry_at(slot: u64) -> std::ops::Range<usize> {
-    let at = (slot % SLOTS_PER_PERIOD) as usize * 1024;
-    at..at + 1024
+    let at = (slot % SLOTS_PER_PERIOD) as usize * ENTRY_SIZE;
+    at..at + ENTRY_SIZE
+}
+
+fn is_404(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains("failed: 404 Not Found")
 }
 
 /// A chunk the node does not have.
 fn is_miss(e: &anyhow::Error) -> bool {
-    let s = format!("{e:#}");
-    s.contains("failed: 404 Not Found") || s.contains("read chunk failed")
+    is_404(e) || format!("{e:#}").contains("read chunk failed")
 }
 
 /// Block `n` as the explorer's block page reads it: the end record, the header, the body, and
