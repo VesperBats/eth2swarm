@@ -219,7 +219,8 @@ impl Builder<'_> {
         }
     }
 
-    /// Puts a record, never a second version of one.
+    /// Puts a record, unless one with other content is there. Sure on Wasp only: a Bee answers
+    /// for a chunk it cannot reach as for one that does not exist.
     async fn record(&self, key: &PrivateKeySigner, id: B256, payload: Vec<u8>) -> Result<()> {
         let s = soc::sign(key, id, payload)?;
         // Wasp would replace it without a word.

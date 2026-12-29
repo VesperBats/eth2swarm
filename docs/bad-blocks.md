@@ -39,7 +39,8 @@ the real owners back. A new period needs a new build.
 **A second run** with the same key, source and period writes the same bytes again, so a stopped run is
 completed by running it again. The keys depend on all three and on `SET` in
 `src/bad_blocks/mod.rs`, which goes up whenever a case's bytes change, so another period gets a catalogue of its own and no record is ever written
-twice with different content. A run that finds one of its records with other content stops.
+twice with different content. A run that finds one of its records with other content stops. Only Wasp
+makes that certain: bee-factory's Bee answers for a record it cannot reach as for one that does not exist.
 
 After the upload the command reads every case back with the tool's own reader and fails unless
 each one ends as it should. That reader shares its checks with the browser's module, but takes the
