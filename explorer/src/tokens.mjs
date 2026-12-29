@@ -8,8 +8,11 @@
  * The tokens every address page offers, per chain (the owner's decision, 2026-12-14: a fixed
  * list plus a box for any token's address). Each address and its symbol and decimals
  * checked against mainnet on 2026-12-14; SAFE and GNO added at the owner's request and
- * checked on 2026-12-20 (safe.global/token, docs.gnosischain.com/about/tokens/gno). A
- * listed token's symbol is the list's; its balance and decimals are what the token answers.
+ * checked on 2026-12-20 (safe.global/token, docs.gnosischain.com/about/tokens/gno); COW
+ * (CoW Protocol's token, not its vCOW 0xd057…8048; github.com/cowprotocol/token, Etherscan's
+ * verified contract) and Gnosis' OWL (its TokenOWLProxy; npm @gnosis.pm/owl-token) added at
+ * the owner's request and checked on 2026-12-23, each `name()` and `symbol()` read on chain.
+ * A listed token's symbol is the list's; its balance and decimals are what the token answers.
  */
 export const TOKENS = {
   1: [
@@ -26,6 +29,8 @@ export const TOKENS = {
     ['BZZ', '0x19062190b1925b5b6689d7073fdfc8c2976ef8cb', 16],
     ['SAFE', '0x5afe3855358e112b5647b952709e6165e1c1eeee', 18],
     ['GNO', '0x6810e776880c02933d47db1b9fc05908e5386b96', 18],
+    ['COW', '0xdef1ca1fb7fbcdc777520aa7f396b4e015f497ab', 18],
+    ['OWL', '0x1a5f9352af8af974bfc03399e3767df6370d82e4', 18],
   ].map(([symbol, address, decimals]) => ({ symbol, address, decimals })),
 };
 

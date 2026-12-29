@@ -80,6 +80,10 @@ test('the fixed list: mainnet\'s tokens, each address once', () => {
   const by = Object.fromEntries(list.map((t) => [t.symbol, t]));
   assert.deepEqual(by.SAFE, { symbol: 'SAFE', address: '0x5afe3855358e112b5647b952709e6165e1c1eeee', decimals: 18 });
   assert.deepEqual(by.GNO, { symbol: 'GNO', address: '0x6810e776880c02933d47db1b9fc05908e5386b96', decimals: 18 });
+  // Added 2026-12-23: CoW Protocol's COW, not its vesting token vCOW.
+  assert.deepEqual(by.COW, { symbol: 'COW', address: '0xdef1ca1fb7fbcdc777520aa7f396b4e015f497ab', decimals: 18 });
+  // Added 2026-12-23: Gnosis' OWL, through its proxy (StealthSwap's OWL is another token).
+  assert.deepEqual(by.OWL, { symbol: 'OWL', address: '0x1a5f9352af8af974bfc03399e3767df6370d82e4', decimals: 18 });
 });
 
 test('balanceOf run in the EVM over state proved from state1', async () => {
