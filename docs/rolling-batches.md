@@ -80,7 +80,7 @@ and longer-lived than a rolling batch may be.
   27.6 xBZZ.
 - **Limits:** at most 40 xBZZ a purchase, at least 5 days between purchases (a refused one
   does not count, a lost one does), at most 160 xBZZ in a calendar month (UTC), 100 xBZZ always
-  left in the wallet, after what unsettled top-ups of `batch-topup.py` (below) may still take is
+  left in the wallet, after what unsettled top-ups of `batch-topup.py` (below) of the last 36 hours may still take is
   set aside (both proposed on 2026-12-29; 500 and nothing set aside before), and 0.001 xDAI for gas. A node on any chain but 100 buys nothing.
 - **Ledger:** `$DIR/head-roll/ledger.json` (on devcon1 `/data/e2s/eth2swarm-mainnet/head-roll/ledger.json`), every purchase with number,
   label, batch ID, depth, amount, cost, time, reason and status: `pending` written before the
@@ -164,9 +164,9 @@ holds) and stay the owner's to top up, on the mail alerts above.
     to 45 minutes for a running head-roll; a head-roll that starts meanwhile does nothing, and
     its next hourly run goes on;
   - each sets aside what is under way: the `pending` and `unknown` entries of the last 36 hours
-    in the other's ledger, and the top-up in its own too. The next daily run settles a top-up,
-    so 36 hours are enough for one that arrived late, and a lost one cannot keep the head from
-    being bought for longer than its two days ahead. Meanwhile the head may be refused money
+    in the other's ledger; the top-up its own of the last 7 days too. The next daily run settles
+    a top-up, so 36 hours are enough for one that arrived late, and one lost top-up does not
+    keep the head from being bought for longer than its two days ahead. Meanwhile the head may be refused money
     the wallet has; it tries again every hour. A transaction mined later than that could still
     take the wallet below 100 xBZZ;
   - without the other's ledger (not installed, or nothing sent yet) nothing is set aside, and

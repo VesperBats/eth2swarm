@@ -75,8 +75,9 @@ def max_topup(depth):
 # head-roll.py's, for the reserve and the wallet warning.
 HEAD_DEPTH = 23
 HEAD_DAYS = 9
-# What is asked for and not seen on the node is set aside this long, here and in head-roll.py:
-# past the next daily run, which settles it, and less than the two days head-roll.py has to buy.
+# A head purchase not seen on the node is set aside this long, as head-roll.py does with a
+# top-up: past the next daily run, which settles that, and less than the two days it has to buy.
+# This script's own top-ups are set aside as long as they are looked for (LOOK_SECS).
 ASIDE_SECS = 36 * 3600
 WARN_DAYS = 14  # the wallet above its floor should pay the covered batches and the head this long
 MAX_FILL = 0.9  # --max-fill's default
@@ -336,11 +337,11 @@ def chain_state():
     return chain
 
 
-def unsettled(entries, now):
+def unsettled(entries, secs, now):
     """What entries of a ledger may still take from the wallet: the `pending` and `unknown` ones
-    of the last ASIDE_SECS."""
+    of the last `secs`."""
     return sum(int(e["cost"]) for e in entries
-               if e["status"] in ("pending", "unknown") and now - e["at"] <= ASIDE_SECS)
+               if e["status"] in ("pending", "unknown") and now - e["at"] <= secs)
 
 
 def head_reserve(price):
@@ -353,7 +354,7 @@ def wallet(ledger):
     subtracted), or None (mailed) on a node of another chain. A head ledger that cannot be read
     ends the run."""
     head = load(os.path.join(HEAD_STATE, "ledger.json"), {"purchases": []})["purchases"]
-    aside = unsettled(ledger["topups"] + head, time.time())
+    aside = unsettled(ledger["topups"], LOOK_SECS, time.time()) + unsettled(head, ASIDE_SECS, time.time())
     w = get("/wallet")
     if w.get("chainID") != CHAIN:
         mail("ERROR", "not a Swarm mainnet node",
@@ -481,7 +482,7 @@ def warn_wallet(ledger, price, simulated):
     if funds is None:
         return
     free, aside = funds[0] - simulated, funds[2]
-    held = "%s%s" % (xbzz(free + aside), " (%s of it set aside for what is under way)" % xbzz(aside) if aside else "")
+    held = "%s%s" % (xbzz(funds[0] + aside), " (%s of it set aside for what is under way)" % xbzz(aside) if aside else "")
     day = daily_cost(price)
     above = free - FLOOR
     log("wallet %s, %s a day for these batches and the head" % (held, xbzz(day)))

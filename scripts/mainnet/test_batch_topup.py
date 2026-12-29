@@ -397,7 +397,8 @@ class BatchTopup(unittest.TestCase):
         led = [{"status": s, "cost": "1", "at": now - ago} for s, ago in (
             ("pending", 0), ("unknown", 36 * 3600), ("pending", 36 * 3600 + 1), ("unknown", 5 * 86400),
             ("done", 0), ("refused", 0))]
-        self.assertEqual(m.unsettled(led, now), 2)
+        self.assertEqual(m.unsettled(led, m.ASIDE_SECS, now), 2)
+        self.assertEqual(m.unsettled(led, m.LOOK_SECS, now), 4)
 
     def test_unknown_top_up_is_set_aside_from_the_others(self):
         self.write_ledger(self.entry("addr1", 86400, "unknown", ttl_days=12))
