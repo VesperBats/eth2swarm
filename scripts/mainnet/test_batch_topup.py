@@ -217,6 +217,16 @@ class BatchTopup(unittest.TestCase):
         self.assertEqual((self.bee.asked, self.mail_list()), ([], []))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "topup")))
 
+    def test_dry_run_judges_each_batch_after_the_ones_before(self):
+        self.env["DRY_RUN"] = "1"
+        for index in DEPTHS:
+            self.bee.batch(index, 5)
+        self.bee.bzz = 190 * X  # addr1 alone would fit, not after webapp, lc1 and tx1
+        r = self.run_script()
+        self.assertIn("would top up tx1", r.stdout)
+        self.assertIn("addr1 refused", r.stdout)
+        self.assertNotIn("would top up addr1", r.stdout)
+
     # Paying at most once
 
     def test_crash_between_ledger_and_send_never_sends_again(self):
@@ -410,7 +420,8 @@ class BatchTopup(unittest.TestCase):
                 ("no lifetime left", lambda: self.bee.batch("addr1", -1)),
                 ("name the same batch", lambda: self.name("addr1", ID["head"])),
                 ("does not hold a batch ID", lambda: self.name("addr1", "nonsense")),
-                ("cannot be read", lambda: os.remove(os.path.join(self.dir, "batch-addr1")))):
+                ("cannot be read", self.garbage),
+                ("No such file", lambda: os.remove(os.path.join(self.dir, "batch-addr1")))):
             with self.subTest(what=what):
                 if os.path.exists(self.path("mailed.json")):
                     os.remove(self.path("mailed.json"))
@@ -418,6 +429,10 @@ class BatchTopup(unittest.TestCase):
                 self.run_script()
                 self.assertIn(what, [m for m in self.mail_list() if "batch of addr1 left alone" in m][-1])
         self.assertEqual(self.asked(), [ID["webapp"]])
+
+    def garbage(self):
+        with open(os.path.join(self.dir, "batch-addr1"), "wb") as f:
+            f.write(b"\xff\xfe\x80")
 
     def test_node_behind_sends_and_settles_nothing(self):
         self.bee.lag = 121

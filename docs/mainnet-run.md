@@ -331,8 +331,8 @@ without `MAIL_TO`, then head-roll, then the top-up. Nothing here is for an agent
    cd ~/e2s-mainnet && git fetch https://github.com/VesperBats/eth2swarm.git main && C=$(git rev-parse FETCH_HEAD) && echo "$C"
    mkdir -p ~/e2s-head-roll ~/e2s-batch-topup ~/.config/systemd/user
    for s in head-roll batch-topup; do
-     git show "$C:scripts/mainnet/$s.py" > ~/e2s-$s/$s.py && chmod +x ~/e2s-$s/$s.py && echo "$C" > ~/e2s-$s/$s.commit
-     for u in service timer; do git show "$C:scripts/mainnet/systemd/e2s-$s.$u" > ~/.config/systemd/user/e2s-$s.$u; done
+     git show "${C}:scripts/mainnet/$s.py" > ~/e2s-$s/$s.py && chmod +x ~/e2s-$s/$s.py && echo "$C" > ~/e2s-$s/$s.commit
+     for u in service timer; do git show "${C}:scripts/mainnet/systemd/e2s-$s.$u" > ~/.config/systemd/user/e2s-$s.$u; done
    done
    grep -n '^FLOOR' ~/e2s-head-roll/head-roll.py ~/e2s-batch-topup/batch-topup.py
    systemctl --user daemon-reload

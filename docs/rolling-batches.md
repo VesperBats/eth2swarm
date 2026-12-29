@@ -158,7 +158,9 @@ holds) and stay the owner's to top up, on the mail alerts above.
   since Bee 2.8.3 may forget a top-up in `amount` over a restart. A node more than 120 blocks
   behind the chain's tip is not judged at all.
 - **Beside head-roll:** it holds head-roll's lock while it runs, and sets a pending head
-  purchase aside, so the two never spend the same xBZZ.
+  purchase aside, so the two do not spend the same xBZZ. One case is left: head-roll does not
+  read this ledger, so while a top-up is still pending after its run, a head purchase may take
+  the wallet below 100 xBZZ by at most that top-up.
 - **Mail:** every top-up, refusal and error (the same refusal or error at most once a day); daily
   when the wallet above its 100 xBZZ pays less than 14 days of these five and the head (about
   136 xBZZ at the price above); weekly when a batch's fullest bucket reaches 75 % of where its

@@ -272,7 +272,7 @@ def batch_id(index):
     path = os.path.join(DIR, "batch-" + index)
     try:
         bid = read_id(path)
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise Unfit("%s cannot be read: %s" % (path, e)) from e
     if len(bid) != 64 or any(c not in "0123456789abcdef" for c in bid):
         raise Unfit("%s does not hold a batch ID (64 hex digits): %r" % (path, bid[:80]))
@@ -488,6 +488,7 @@ def run():
     amount = price * (DAYS * 86400 // BLOCK_SECS)
     refused = []
     short = None
+    simulated = 0  # what a dry run would have spent so far
     for index, depth, stop in COVERED:
         try:
             bid, info = batch_info(index, depth)
@@ -508,7 +509,7 @@ def run():
             funds = wallet()  # read again: an earlier top-up of this run took from it
             if funds is None:
                 return
-            key, why = refusal(ledger, bid, depth, cost, *funds, time.time())
+            key, why = refusal(ledger, bid, depth, cost, funds[0] - simulated, funds[1], time.time())
             if key in SHORT:
                 short = index
         if why:
@@ -517,6 +518,9 @@ def run():
                 index, bid[:8], info["batchTTL"] / 86400, xbzz(cost), why)))
         elif DRY_RUN:
             log("DRY_RUN: would top up %s by %d days for %s" % (index, DAYS, xbzz(cost)))
+            # In memory only, so the next batch is judged as after this one.
+            ledger["topups"].append({"batch": bid, "cost": str(cost), "at": int(time.time()), "status": "done"})
+            simulated += cost
         else:
             sending = topup(ledger, index, depth, bid, info, amount, price)
     if refused:
