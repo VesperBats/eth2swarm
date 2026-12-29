@@ -332,3 +332,8 @@ store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record h
   others is refused, since they price every block since the store's genesis.
 
 To start over, stop Wasp and remove the directory.
+
+## Data that fails verification
+
+`ethswarm bad-blocks` writes a small blocks1 catalogue to Wasp whose blocks fail the explorer's
+checks, one per check, for looking at its error pages ([bad-blocks.md](bad-blocks.md)).

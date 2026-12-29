@@ -121,6 +121,15 @@ impl<S: ChunkSource> Reader<S> {
         )
     }
 
+    /// Period record `p`, decoded; nothing more is checked.
+    pub(crate) async fn period_record(&self, p: u64) -> Result<PeriodRecord> {
+        PeriodRecord::decode(&self.soc(period_id(self.chain_id, p)).await?, p)
+    }
+
+    pub(crate) fn eras(&self) -> &BeaconEras {
+        &self.eras
+    }
+
     async fn record_payload(&self, n: u64) -> Result<Vec<u8>> {
         self.soc(header_id(self.chain_id, n))
             .await
@@ -276,6 +285,30 @@ impl<S: ChunkSource> Reader<S> {
         })
     }
 
+    /// Block `n`'s header, verified by its period record alone, which must exist: the last of
+    /// `block_summary_roots` is its period's.
+    pub(crate) async fn verify_closed(
+        &self,
+        n: u64,
+        block_summary_roots: &[B256],
+    ) -> Result<Verified> {
+        let (record, header, hash) = self.record(n).await?;
+        let slot = self.eras.slot_of(header.timestamp)?;
+        let period = slot / SLOTS_PER_PERIOD;
+        let root = period
+            .checked_sub(self.eras.capella_period)
+            .and_then(|i| block_summary_roots.get(i as usize))
+            .with_context(|| format!("no block summary root of period {period}"))?;
+        let (rec, leaf) = self.period_entry(period, slot).await?;
+        check::check_entry(&self.eras, &rec, &leaf, n, &hash, slot, root)?;
+        Ok(Verified {
+            hash,
+            header,
+            record,
+            by: By::Period,
+        })
+    }
+
     /// Period record `period` and the leaf of its proofs file that holds `slot`'s entry:
     /// retrieval only, nothing verified.
     async fn period_entry(&self, period: u64, slot: u64) -> Result<(PeriodRecord, Vec<u8>)> {
@@ -297,12 +330,17 @@ impl<S: ChunkSource> Reader<S> {
         Ok(body)
     }
 
+    /// The lean receipts file of a verified block, unpacked, not checked against its header.
+    pub(crate) async fn receipts_file(&self, v: &Verified) -> Result<Vec<u8>> {
+        self.file(v.record.receipts).await
+    }
+
     /// The receipts of a verified block, their blooms rebuilt, checked against its header.
     pub async fn receipts(&self, v: &Verified) -> Result<Vec<ReceiptEnvelope>> {
         // Bound by the header's gas (the body is not read here); the browser's module bounds
         // them by its checked body's count.
         let r = receipts::decode(
-            &self.file(v.record.receipts).await?,
+            &self.receipts_file(v).await?,
             ethswarm_verify::blocks1::max_transactions(&v.header),
         )?;
         receipts::check(&v.header, &r)?;
