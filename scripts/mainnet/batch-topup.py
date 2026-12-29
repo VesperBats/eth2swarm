@@ -458,10 +458,11 @@ def warn_fill(index, depth, stop, bid, info):
          key="fill:" + bid, repeat=FILL_REPEAT_SECS)
 
 
-def warn_wallet(price):
+def warn_wallet(price, simulated):
     funds = wallet()
     if funds is None:
         return
+    funds = (funds[0] - simulated, funds[1])
     day = daily_cost(price)
     above = funds[0] - FLOOR
     log("wallet %s, %s a day for these batches and the head" % (xbzz(funds[0]), xbzz(day)))
@@ -528,12 +529,13 @@ def run():
              "These batches live less than 10 days more, and their top-up is refused:\n\n" +
              "\n".join(line for _, _, line in refused),
              key="refused:" + ",".join("%s=%s" % (i, k) for i, k, _ in refused))
-    warn_wallet(price)
+    warn_wallet(price, simulated)
 
 
 def head_lock():
-    """head-roll.py's own lock, held for the run, so the two never spend from the wallet at the
-    same time (its hourly run then does nothing and the next one goes on). None: head-roll.py
+    """head-roll.py's own lock, held for the run, so the two do not send at the same time (its
+    hourly run then does nothing and the next one goes on). A top-up still pending when the run
+    ends is not covered: head-roll.py does not read this ledger. None: head-roll.py
     has never run here."""
     if not os.path.isdir(HEAD_STATE):
         return None

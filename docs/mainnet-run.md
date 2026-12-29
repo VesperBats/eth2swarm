@@ -328,17 +328,30 @@ without `MAIL_TO`, then head-roll, then the top-up. Nothing here is for an agent
    is a local clone). This changes no checkout; an update is the same again:
 
    ```bash
-   cd ~/e2s-mainnet && git fetch https://github.com/VesperBats/eth2swarm.git main && C=$(git rev-parse FETCH_HEAD) && echo "$C"
-   mkdir -p ~/e2s-head-roll ~/e2s-batch-topup ~/.config/systemd/user
-   for s in head-roll batch-topup; do
-     git show "${C}:scripts/mainnet/$s.py" > ~/e2s-$s/$s.py && chmod +x ~/e2s-$s/$s.py && echo "$C" > ~/e2s-$s/$s.commit
-     for u in service timer; do git show "${C}:scripts/mainnet/systemd/e2s-$s.$u" > ~/.config/systemd/user/e2s-$s.$u; done
-   done
-   grep -n '^FLOOR' ~/e2s-head-roll/head-roll.py ~/e2s-batch-topup/batch-topup.py
+   (
+     set -e
+     cd ~/e2s-mainnet
+     git fetch https://github.com/VesperBats/eth2swarm.git main
+     C=$(git rev-parse FETCH_HEAD)
+     mkdir -p ~/e2s-head-roll ~/e2s-batch-topup ~/.config/systemd/user
+     for s in head-roll batch-topup; do
+       git show "${C}:scripts/mainnet/$s.py" > ~/e2s-$s/$s.py.new
+       chmod +x ~/e2s-$s/$s.py.new
+       for u in service timer; do
+         git show "${C}:scripts/mainnet/systemd/e2s-$s.$u" > ~/e2s-$s/e2s-$s.$u.new
+         mv ~/e2s-$s/e2s-$s.$u.new ~/.config/systemd/user/e2s-$s.$u
+       done
+       mv ~/e2s-$s/$s.py.new ~/e2s-$s/$s.py
+       echo "$C" > ~/e2s-$s/$s.commit
+     done
+     grep -n '^FLOOR' ~/e2s-head-roll/head-roll.py ~/e2s-batch-topup/batch-topup.py
+     echo "installed $C"
+   )
    systemctl --user daemon-reload
    ```
 
-   Both `FLOOR` lines must say 100.
+   It must end with `installed <commit>`, and both `FLOOR` lines must say 100; a step that fails
+   ends it there.
 
 3. **head-roll**: a dry run (reads the node and logs what it would do; writes, mails, buys and
    restarts nothing), then the timer:
