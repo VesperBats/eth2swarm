@@ -1,0 +1,16 @@
+[Unit]
+Description=eth2swarm on Swarm mainnet: the small batches' top-up (scripts/mainnet/batch-topup.py)
+[Service]
+Type=oneshot
+# The run directory holding the batch-<index> files, as e2s-head-roll's DIR.
+Environment=DIR=/data/e2s/eth2swarm-mainnet
+# MAIL_TO (and MAIL_FROM, MAIL_CMD) live here, not in the repository.
+EnvironmentFile=%h/.config/e2s/mail.env
+# A copy the owner installed, never the units' checkout: a branch switch there must not
+# change what spends from the wallet (docs/mainnet-run.md, What runs). Its commit is in
+# batch-topup.commit beside it.
+ExecStart=%h/e2s-batch-topup/batch-topup.py
+# Up to 45 minutes for a running head-roll, then for each of five batches up to 15 for the
+# transactions and 10 for the node to show them. Killed earlier it loses nothing: the ledger
+# is written before each top-up.
+TimeoutStartSec=3h

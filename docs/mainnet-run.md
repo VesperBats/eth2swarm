@@ -176,21 +176,11 @@ the estimate from the start of the run. Measured on 768 recent blocks on 2026-12
   Agent sessions send no transaction that spends xBZZ: they run the script only through its
   tests against a fake Bee (`python3 scripts/mainnet/test_head_roll.py`), never against a
   real node, `DRY_RUN=1` included, and only read its ledger, `last-run` and journal.
-  Installing (the owner, on devcon1):
-  1. `mkdir -p ~/e2s-head-roll`, copy `scripts/mainnet/head-roll.py` there from a `main`
-     that has it and write that commit to `~/e2s-head-roll/head-roll.commit`. The unit runs
-     this copy, never the units' checkout, so no branch switch there changes what spends;
-     an update is the owner copying again.
-  2. In `~/.config/e2s/mail.env`: `MAIL_TO=…`. The unit sets
-     `DIR=/data/e2s/eth2swarm-mainnet`, the run directory of `e2s-mainnet-head` on devcon1
-     (`~/eth2swarm-mainnet` does not exist there); the ledger is
-     `$DIR/head-roll/ledger.json`.
-  3. Copy `e2s-head-roll.service` and `.timer` to `~/.config/systemd/user/`, `systemctl
-     --user daemon-reload`, try `set -a; . ~/.config/e2s/mail.env;
-     DIR=/data/e2s/eth2swarm-mainnet DRY_RUN=1 ~/e2s-head-roll/head-roll.py` (reads the node and logs what it would do; writes, mails,
-     buys and restarts nothing), then `systemctl --user enable --now e2s-head-roll.timer`.
-  4. `scripts/mainnet/gnosis-lc1/list.json` marks the head batch `rolling`, so a funding
-     table, where one is shown, offers no top-up for it.
+  Installing: *Installing the head auto-buy and the top-up*, below. The unit sets
+  `DIR=/data/e2s/eth2swarm-mainnet`, the run directory of `e2s-mainnet-head` on devcon1
+  (`~/eth2swarm-mainnet` does not exist there); the ledger is `$DIR/head-roll/ledger.json`.
+  `scripts/mainnet/gnosis-lc1/list.json` marks the head batch `rolling`, so a funding table,
+  where one is shown, offers no top-up for it.
   The alerts ride on `e2s-mainnet-batch-watch`, which on devcon1 runs from the checkout
   `~/e2s-mainnet` (as `e2s-mainnet-head` did until 2026-12-24), with `DIR=/data/e2s/eth2swarm-mainnet` set in its
   installed unit: they reach it only when the owner updates that checkout to a `main` that
@@ -198,6 +188,13 @@ the estimate from the start of the run. Measured on 768 recent blocks on 2026-12
   A failing run is mailed by the script; one that cannot start at all (a missing copy) shows
   in the batch watch: an alert when `$DIR/head-roll/last-run` is 3 hours old, and its time in
   the daily summary.
+- `e2s-batch-topup.timer` (on devcon1; proposed 2026-12-29, not installed): daily,
+  `scripts/mainnet/batch-topup.py` tops up the webapp, lc1, tx1, addr1 and control1 batches by
+  15 days once they live less than 10 more ([rolling-batches.md](rolling-batches.md), *The
+  small batches' top-up*). As for head-roll: **the owner installs, enables and updates it**
+  from a copy, and agent sessions run it only through its tests against a fake Bee (`python3
+  scripts/mainnet/test_batch_topup.py`). If it stops running, the batch watch still mails
+  about each batch under 3 days.
 - `e2s-gnosis-lc1` (since 2026-12-09; stopped since 2026-12-17, no Gnosis node runs for it): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
@@ -280,6 +277,88 @@ a zbox outage also cut Bee off from the chain (new batches, top-ups, expiry). Ev
 (its Nimbus for beacon data, the Gnosis writer on its Gnosis geth and Nimbus too); after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
 caught up.
+
+## Installing the head auto-buy and the top-up
+
+The owner's steps, on devcon1, in this order: mail first, since both scripts refuse to start
+without `MAIL_TO`, then head-roll, then the top-up. Nothing here is for an agent session.
+
+1. **Mail.** As of 2026-12-25 devcon1 had no `sendmail` and no `~/.config/e2s/mail.env`. On
+   Debian or Ubuntu:
+
+   ```bash
+   sudo apt install msmtp-mta
+   ```
+
+   `~/.msmtprc`, written with an editor so that the password stays out of the shell history:
+
+   ```
+   defaults
+   auth on
+   tls on
+   tls_trust_file /etc/ssl/certs/ca-certificates.crt
+   account default
+   host <SMTP host>
+   port 587
+   from <sender address>
+   user <SMTP user>
+   password <SMTP password>
+   ```
+
+   and `~/.config/e2s/mail.env` (`mkdir -p ~/.config/e2s`):
+
+   ```
+   MAIL_TO=<your address>
+   MAIL_FROM=<sender address>
+   ```
+
+   Then a test, which must arrive before going on:
+
+   ```bash
+   chmod 600 ~/.msmtprc ~/.config/e2s/mail.env
+   (set -a; . ~/.config/e2s/mail.env; printf 'To: %s\nFrom: %s\nSubject: e2s mail test\n\nIt works.\n' "$MAIL_TO" "$MAIL_FROM" | sendmail -t -i)
+   ```
+
+   The batch watch's own alerts (every other batch) use the same file, read when its unit
+   starts: `systemctl --user restart e2s-mainnet-batch-watch`. They need its installed unit to
+   name `mail.env` (`systemctl --user cat e2s-mainnet-batch-watch`) and its checkout to have
+   `batch-alert.py`; neither was checked on devcon1.
+
+2. **The copies**, from `main` on GitHub once it has both scripts (`~/e2s-mainnet`'s own origin
+   is a local clone). This changes no checkout; an update is the same again:
+
+   ```bash
+   cd ~/e2s-mainnet && git fetch https://github.com/VesperBats/eth2swarm.git main && C=$(git rev-parse FETCH_HEAD) && echo "$C"
+   mkdir -p ~/e2s-head-roll ~/e2s-batch-topup ~/.config/systemd/user
+   for s in head-roll batch-topup; do
+     git show "$C:scripts/mainnet/$s.py" > ~/e2s-$s/$s.py && chmod +x ~/e2s-$s/$s.py && echo "$C" > ~/e2s-$s/$s.commit
+     for u in service timer; do git show "$C:scripts/mainnet/systemd/e2s-$s.$u" > ~/.config/systemd/user/e2s-$s.$u; done
+   done
+   grep -n '^FLOOR' ~/e2s-head-roll/head-roll.py ~/e2s-batch-topup/batch-topup.py
+   systemctl --user daemon-reload
+   ```
+
+   Both `FLOOR` lines must say 100.
+
+3. **head-roll**: a dry run (reads the node and logs what it would do; writes, mails, buys and
+   restarts nothing), then the timer:
+
+   ```bash
+   (set -a; . ~/.config/e2s/mail.env; DIR=/data/e2s/eth2swarm-mainnet DRY_RUN=1 ~/e2s-head-roll/head-roll.py)
+   systemctl --user enable --now e2s-head-roll.timer
+   ```
+
+4. **The top-up**, the same way. The dry run names each of the five batches with its fill and
+   days left, and what it would top up:
+
+   ```bash
+   (set -a; . ~/.config/e2s/mail.env; DIR=/data/e2s/eth2swarm-mainnet DRY_RUN=1 ~/e2s-batch-topup/batch-topup.py)
+   systemctl --user enable --now e2s-batch-topup.timer
+   ```
+
+5. **Check**: `systemctl --user list-timers 'e2s-*'`, `journalctl --user -u e2s-head-roll -u
+   e2s-batch-topup`, and `last-run` in `$DIR/head-roll/` and `$DIR/topup/`. To stop one:
+   `systemctl --user disable --now e2s-batch-topup.timer` (or `e2s-head-roll.timer`).
 
 ## Known issues
 

@@ -104,13 +104,17 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   its depth (`ethswarm stamps plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
   only.
-- **Never buy, top up or dilute a batch yourself** (two exceptions, `postage.md` rule 3:
+- **Never buy, top up or dilute a batch yourself** (three exceptions, `postage.md` rule 3:
   owner's decision, 2026-12-09, a rolling-batch manager buys small immutable batches within
   the settings the owner approved for it, logged in its state directory; owner's decision,
   2026-12-21, devcon1's `head-roll.py` buys the mainnet head batch, immutable, depth 23,
-  9 days, within its limits, logged in its ledger, as the owner's own unit that no agent
-  enables or starts, nor runs against a real node; neither tops up or dilutes): give the
-  owner the command, with the immutable flag named.
+  9 days, within its limits, logged in its ledger; neither tops up or dilutes; proposed
+  2026-12-29, the owner's yes pending and not in force before it, devcon1's
+  `batch-topup.py` tops up the webapp, lc1, tx1, addr1 and control1 batches by 15 days once
+  they live less than 10, at most 100 xBZZ a top-up (less for a smaller batch) and 300 a
+  month, 100 always left in the wallet, logged in its ledger, and never buys or dilutes;
+  these two are the owner's own units, which no agent enables or starts, nor runs against a
+  real node): give the owner the command, with the immutable flag named.
   Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
   `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,

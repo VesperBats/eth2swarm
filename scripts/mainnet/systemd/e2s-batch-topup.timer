@@ -1,0 +1,9 @@
+[Unit]
+Description=eth2swarm on Swarm mainnet: the small batches' top-up, daily
+[Timer]
+# Half past, between two runs of e2s-head-roll (on the hour), and before the morning summary.
+OnCalendar=*-*-* 05:30:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+[Install]
+WantedBy=timers.target

@@ -317,11 +317,11 @@ class HeadRoll(Base):
         self.assertIn("more than the 40.0000 xBZZ", self.mail_list()[0])
 
     def test_wallet_floor(self):
-        self.bee.bzz = 520 * 10**16
+        self.bee.bzz = 120 * 10**16
         self.bee.batch(OLD, fill=0.9)
         self.run_script()
         self.assertEqual(self.bee.bought, [])
-        self.assertIn("500.0000 xBZZ", self.mail_list()[0])
+        self.assertIn("100.0000 xBZZ", self.mail_list()[0])
 
     def test_limits_at_fixed_times(self):
         import importlib.util
@@ -345,11 +345,11 @@ class HeadRoll(Base):
         self.assertEqual(hr.refusal(one, 30 * x, wallet, 10**18, jan25 + 5 * 86400 - 1)[0], "gap")
         self.assertEqual(hr.refusal(one, 30 * x, wallet, 10**18, jan25 + 5 * 86400), (None, None))
         self.assertEqual(hr.refusal(led((jan25, 30, "refused")), 30 * x, wallet, 10**18, jan25 + 1), (None, None))
-        # 40 a purchase, 500 kept, gas.
+        # 40 a purchase, 100 kept, gas.
         self.assertEqual(hr.refusal(led(), 40 * x + 1, wallet, 10**18, feb1)[0], "max-buy")
         self.assertEqual(hr.refusal(led(), 40 * x, wallet, 10**18, feb1), (None, None))
-        self.assertEqual(hr.refusal(led(), 30 * x, 529 * x, 10**18, feb1)[0], "floor")
-        self.assertEqual(hr.refusal(led(), 30 * x, 530 * x, 10**18, feb1), (None, None))
+        self.assertEqual(hr.refusal(led(), 30 * x, 129 * x, 10**18, feb1)[0], "floor")
+        self.assertEqual(hr.refusal(led(), 30 * x, 130 * x, 10**18, feb1), (None, None))
         self.assertEqual(hr.refusal(led(), 30 * x, wallet, 10**15 - 1, feb1)[0], "gas")
 
     def test_lost_answer_is_found_as_recovered(self):

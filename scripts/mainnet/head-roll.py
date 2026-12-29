@@ -8,7 +8,8 @@ least 75 % full, less than 2 days left, or is unknown to the node, it buys a new
 depth-23 batch for 9 days, writes its ID to batch-head (the old ID moves to the first free
 batch-head.<n>) and restarts e2s-mainnet-head. Within the limits the owner approved
 (2026-12-21): at most 40 xBZZ a purchase, 5 days between purchases, 160 xBZZ in a calendar
-month (UTC), and 500 xBZZ always left in the node wallet. It never tops up or dilutes.
+month (UTC), and 100 xBZZ always left in the node wallet (500 until the change proposed on
+2026-12-29). It never tops up or dilutes.
 
 Resumable: every purchase is written to the ledger ($STATE/ledger.json) as `pending`
 before the node is asked, and as `bought` after. A run that finds one pending looks for
@@ -41,8 +42,8 @@ import time
 import urllib.error
 import urllib.request
 
-# The settings the owner approved, 2026-12-21. Not read from the environment: other
-# settings need a new approval (.claude/agent/postage.md, rule 3).
+# The settings the owner approved, 2026-12-21 (FLOOR: proposed 2026-12-29). Not read
+# from the environment: other settings need a new approval (.claude/agent/postage.md, rule 3).
 DEPTH = 23
 DAYS = 9
 RENEW_FILL = 0.75  # of the fullest bucket's 2^(depth-16) chunks
@@ -50,7 +51,7 @@ RENEW_SECS = 2 * 86400
 MAX_BUY = 40 * 10**16  # PLUR (1 xBZZ = 10^16 PLUR)
 MIN_GAP_SECS = 5 * 86400
 MAX_MONTH = 160 * 10**16
-FLOOR = 500 * 10**16
+FLOOR = 100 * 10**16
 MIN_GAS_WEI = 10**15  # 0.001 xDAI
 CHAIN = 100  # Gnosis Chain; anything else is no Swarm mainnet node
 BLOCK_SECS = 5
