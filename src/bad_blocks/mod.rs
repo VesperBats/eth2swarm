@@ -35,8 +35,8 @@ use crate::swarm::file::read_leaves;
 use crate::swarm::soc;
 use cases::{Case, Expect, Forged};
 
-/// The version of the case set, part of the keys: bump it when a case's bytes change, so that
-/// a record is never written a second time with other content.
+/// The version of the case set, part of the keys: bump it when a case's bytes change:
+/// a run that finds a record of its own with other content stops ([`Builder::record`]).
 const SET: u32 = 1;
 /// Ethereum mainnet, the only chain blocks1 knows.
 const CHAIN: u64 = 1;
@@ -107,9 +107,8 @@ pub async fn run(bee: &Bee, a: Args) -> Result<()> {
         &std::fs::read(&a.config).with_context(|| format!("reading {}", a.config.display()))?,
     )
     .with_context(|| format!("{} is not JSON", a.config.display()))?;
-    let segments = build(bee, a.source, a.period, a.batch, &key).await?;
-    let last = segments.last().context("no segments")?.last;
-    let above = output::above(&base, last, async |owner| {
+    // All that can be refused without the catalogue, before anything is uploaded.
+    let own = output::own_segments(&base, async |owner| {
         Ok(Reader::new(bee.clone(), owner, CHAIN)?
             .origin()
             .await?
@@ -117,6 +116,9 @@ pub async fn run(bee: &Bee, a: Args) -> Result<()> {
     })
     .await?;
     std::fs::create_dir_all(&a.out).with_context(|| format!("creating {}", a.out.display()))?;
+    let segments = build(bee, a.source, a.period, a.batch, &key).await?;
+    let last = segments.last().context("no segments")?.last;
+    let above = output::above(&own, last);
     let write = |name: &str, text: String| {
         let p = a.out.join(name);
         std::fs::write(&p, text).with_context(|| format!("writing {}", p.display()))
@@ -205,8 +207,20 @@ impl Builder<'_> {
         self.bee.upload_file(&self.batch, data).await
     }
 
+    /// Puts a record, never a second version of one.
     async fn record(&self, key: &PrivateKeySigner, id: B256, payload: Vec<u8>) -> Result<()> {
         let s = soc::sign(key, id, payload)?;
+        // Wasp would replace it without a word.
+        let at = soc::soc_address(&id, &key.address());
+        let once = self.bee.clone().with_retries(1); // a miss is the usual answer
+        if let Some(there) = once.get_chunk_if_any(&at).await? {
+            ensure!(
+                there == s.wire(),
+                "record {id} of {:#x} is there with other content: the code or the source has \
+                 changed since it was written. Raise SET (src/bad_blocks/mod.rs) or use another key",
+                key.address()
+            );
+        }
         self.bee.upload_soc(&self.batch, &key.address(), &s).await?;
         Ok(())
     }

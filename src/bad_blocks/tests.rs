@@ -85,6 +85,16 @@ fn block(
     (header, body, receipts)
 }
 
+/// The key of the main dataset.
+fn main_key(master: &PrivateKeySigner, source: &PrivateKeySigner) -> PrivateKeySigner {
+    let keys = Keys {
+        master,
+        source: source.address(),
+        period: PERIOD,
+    };
+    keys.of("main").unwrap()
+}
+
 async fn put(bee: &Bee, batch: &B256, key: &PrivateKeySigner, planned: Planned) {
     for f in planned.files {
         bee.upload_file(batch, f.data).await.unwrap();
@@ -165,15 +175,18 @@ async fn every_case_ends_as_it_says() {
     );
 
     // Neither a second run nor a catalogue of the next period touches the records of this one.
-    let ids = [origin_id(1), end_id(1), period_id(1, PERIOD)];
     let records = async || {
         let mut out = Vec::new();
-        for s in &segments {
-            for id in ids.into_iter().chain([header_id(1, s.last)]) {
+        for (s, period) in segments.iter().zip(PERIOD - 2..) {
+            let blocks = (s.first..=s.last).map(|n| header_id(1, n));
+            let frame = [origin_id(1), period_id(1, period), end_id(1)];
+            for id in frame.into_iter().chain(blocks) {
                 let at = soc::soc_address(&id, &s.owner);
                 out.push(bee.get_chunk_if_any(&at).await.unwrap());
             }
         }
+        // All there but the header record of its case.
+        assert_eq!(out.iter().filter(|r| r.is_none()).count(), 1);
         out
     };
     let before = records().await;
@@ -188,11 +201,19 @@ async fn every_case_ends_as_it_says() {
     );
     assert!(records().await == before);
 
+    // A record that is there with other content is not replaced.
+    let other = soc::sign(&main_key(&key, &source), end_id(1), vec![1]).unwrap();
+    let owner = segments[2].owner;
+    bee.upload_soc(&batch, &owner, &other).await.unwrap();
+    let e = from(PERIOD).await.err().unwrap().to_string();
+    assert!(e.contains("is there with other content"), "{e}");
+
     let base = json!({ "chain": 1, "owners": { "blocks1": source.address(), "tx1": null } });
     let last = segments[2].last;
-    let above = output::above(&base, last, async |_| Ok(FIRST))
+    let own = output::own_segments(&base, async |_| Ok(FIRST))
         .await
         .unwrap();
+    let above = output::above(&own, last);
     let config: Value =
         serde_json::from_str(&output::config(base, &segments, above).unwrap()).unwrap();
     let list = config["owners"]["blocks1"].as_array().unwrap();
@@ -210,7 +231,8 @@ async fn the_configs_own_segments_stay_above_the_catalogue() {
     let owner = "0x00000000000000000000000000000000000000aa";
     let above = async |list: Value, last| {
         let base = json!({ "chain": 1, "owners": { "blocks1": list } });
-        output::above(&base, last, async |_| anyhow::bail!("not read")).await
+        let own = output::own_segments(&base, async |_| anyhow::bail!("not read")).await?;
+        anyhow::Ok(output::above(&own, last))
     };
     let ended = json!({ "owner": owner, "first": 5, "last": 9 });
     let live = json!({ "owner": owner, "first": 10 });

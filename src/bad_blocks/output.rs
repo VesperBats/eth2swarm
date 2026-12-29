@@ -10,14 +10,20 @@ use serde_json::{Value, json};
 use super::Segment;
 use super::cases::Expect;
 
-/// The blocks1 segments of `base` that reach above the catalogue, which ends at block `last`,
-/// oldest first, none starting at or below it. `origin` reads the first block of an owner whose
-/// segment does not say it.
-pub(crate) async fn above(
+/// A blocks1 segment of the config given: `last` is `None` for the live one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Own {
+    pub owner: Address,
+    pub first: u64,
+    pub last: Option<u64>,
+}
+
+/// The blocks1 segments of `base`, oldest first, the last one live. `origin` reads the first
+/// block of an owner whose segment does not say it.
+pub(crate) async fn own_segments(
     base: &Value,
-    last: u64,
     origin: impl AsyncFn(Address) -> Result<u64>,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<Own>> {
     ensure!(base["chain"] == 1, "the config is not for chain 1");
     let b = &base["owners"]["blocks1"];
     let one = std::slice::from_ref(b);
@@ -28,25 +34,34 @@ pub(crate) async fn above(
             .context("the config names no blocks1 owner")?
             .parse()
             .context("the config's blocks1 owner")?;
-        let end = g["last"].as_u64();
-        if end.is_some_and(|end| end <= last) {
-            continue;
-        }
         let first = match g["first"].as_u64() {
             Some(n) => n,
             None => origin(owner).await.context("the live blocks1's origin")?,
         };
-        let mut s = json!({ "owner": format!("{owner:#x}"), "first": first.max(last + 1) });
-        if let Some(end) = end {
-            s["last"] = json!(end);
-        }
-        out.push(s);
+        let last = g["last"].as_u64();
+        out.push(Own { owner, first, last });
     }
     ensure!(
-        out.last().is_some_and(|g| g["last"].is_null()),
+        out.last().is_some_and(|g| g.last.is_none()),
         "the config names no live blocks1"
     );
     Ok(out)
+}
+
+/// Those of `own` that reach above the catalogue, which ends at block `last`, as the config
+/// writes them, none starting at or below it.
+pub(crate) fn above(own: &[Own], last: u64) -> Vec<Value> {
+    own.iter()
+        .filter(|g| g.last.is_none_or(|end| end > last))
+        .map(|g| {
+            let mut s =
+                json!({ "owner": format!("{:#x}", g.owner), "first": g.first.max(last + 1) });
+            if let Some(end) = g.last {
+                s["last"] = json!(end);
+            }
+            s
+        })
+        .collect()
 }
 
 /// `base` with blocks1 read from the catalogue's segments, then from those `above` it.
