@@ -58,7 +58,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 # blocks1's files at zstd level 3 (src/blocks1/pack.rs). Pinned, with libzstd (zstd-sys) by
 # Cargo.lock: another version may write other bytes for the same block, so a bump is a
 # format decision (the fixed-output test there fails on one).
-zstd = { version = "=0.14.5", default-features = false }
+zstd = { version = "=0.14.6", default-features = false }
 redb = "2"
 
 [dev-dependencies]
