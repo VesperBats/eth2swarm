@@ -18,4 +18,4 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 # Signs the test records' SOCs (the module itself only recovers signers).
-k256 = { version = "0.13.4", features = ["ecdsa"] }
+k256 = { version = "0.14.0", features = ["ecdsa"] }
