@@ -226,8 +226,14 @@ impl BeaconBlocks {
                 Unreadable(format!("the node answered its state as {kind:?}, not SSZ")).into(),
             );
         }
-        const READ: [Fork; 4] = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu];
-        // Gloas's state layout is not known to this build (`docs/blocks1.md`, open point 1).
+        const READ: [Fork; 5] = [
+            Fork::Capella,
+            Fork::Deneb,
+            Fork::Electra,
+            Fork::Fulu,
+            Fork::Gloas,
+        ];
+        // A fork after Gloas has a state layout this build does not know.
         let unknown = |fork: &str| {
             Unreadable(format!(
                 "a finalized state of fork {fork:?}, which blocks1 does not read yet"
@@ -262,7 +268,7 @@ impl BeaconBlocks {
                     .ok_or_else(|| Unreadable(format!("a state of {} bytes", ssz.len())))?;
                 match self.spec.fork_at(slot) {
                     Some(fork) if READ.contains(&fork) => fork,
-                    Some(fork) if fork > Fork::Fulu => return Err(unknown(fork.name()).into()),
+                    Some(fork) if fork > Fork::Gloas => return Err(unknown(fork.name()).into()),
                     _ => {
                         return Err(Unreadable(format!(
                             "a state of slot {slot}, before any fork blocks1 reads"
@@ -347,12 +353,24 @@ const CONCURRENCY: usize = 16;
 /// number → hash, every block of the dataset in the period, all after the Merge), and the
 /// first and last of them. Only for a period from Capella on, whose `block_summary_root` is in
 /// `historical_summaries`: the entries verify under that anchor only.
+///
+/// From Gloas on an entry proves the block **before** its slot's own (`docs/blocks1.md`,
+/// "Gloas"). `slots` are the slots of the held blocks, in block order, as offsets into the
+/// period (the publisher's `State::period_slots`): a Gloas bid is looked at only in the
+/// beacon block of a held block's own slot, where it must commit to that block and build on
+/// the block before it, which is `held`'s, or for the first held block `before`, the hash of
+/// the block before it (`None` only when no held block is in a Gloas slot). A bid of any
+/// other slot is ignored, whatever hash it names: its payload was never revealed (nothing
+/// ties such a bid's `block_hash` to a block, so it may even name one the dataset holds), or
+/// its block is outside the dataset. Before Gloas `slots` is not used.
 pub async fn build(
     src: &impl BeaconSource,
     eras: &BeaconEras,
     period: u64,
     block_summary_root: &B256,
     held: &BTreeMap<u64, B256>,
+    slots: &[u16],
+    before: Option<B256>,
 ) -> Result<(Vec<Option<Entry>>, (u64, u64))> {
     ensure!(
         !held.is_empty(),
@@ -413,23 +431,82 @@ pub async fn build(
 
     let mut entries = vec![None; SLOTS_PER_PERIOD as usize];
     let mut found = BTreeMap::new();
+    let first_held = *held.keys().next().context("a period without blocks")?;
+    // Gloas bids name no block number: the held block of a slot is the one the dataset
+    // published there.
+    let at_slot: std::collections::HashMap<usize, u64> = slots
+        .iter()
+        .zip(held.keys())
+        .map(|(slot, n)| (*slot as usize, *n))
+        .collect();
     for (i, b) in blocks.iter().enumerate() {
         // A block before the Merge has an empty payload.
         let Some(b) = b.as_ref().filter(|b| !b.execution_block_hash.is_zero()) else {
             continue;
         };
-        let Some(hash) = held.get(&b.execution_block_number) else {
-            continue;
+        let number = match (b.execution_block_number, b.parent_block_hash) {
+            (Some(number), None) => {
+                let Some(hash) = held.get(&number) else {
+                    continue;
+                };
+                ensure!(
+                    *hash == b.execution_block_hash,
+                    "period {period}: block {number} is {hash} in the dataset, the beacon \
+                     block of slot {} names {}",
+                    b.slot,
+                    b.execution_block_hash
+                );
+                number
+            }
+            (None, Some(parent)) => {
+                // A bid in a slot where the dataset holds no block: a payload that was never
+                // revealed (the chain went on from the block before it), or a block outside
+                // the dataset. Its hash is not looked at: an unrevealed bid may name any.
+                // A held block without a bid fails the count below.
+                let Some(&number) = at_slot.get(&i) else {
+                    continue;
+                };
+                let hash = held[&number];
+                ensure!(
+                    hash == b.execution_block_hash,
+                    "period {period}: block {number} is {hash} in the dataset, the bid of \
+                     its slot {} commits to {}",
+                    b.slot,
+                    b.execution_block_hash
+                );
+                let want = if number == first_held {
+                    before.with_context(|| {
+                        format!(
+                            "period {period}: no hash of block {}, which the bid of slot {} \
+                             must build on",
+                            number.saturating_sub(1),
+                            b.slot
+                        )
+                    })?
+                } else {
+                    *held.get(&(number - 1)).with_context(|| {
+                        format!("period {period}: the dataset holds block {number} but not the block before it")
+                    })?
+                };
+                ensure!(
+                    parent == want,
+                    "period {period}: the bid of slot {} for block {number} builds on {parent}, \
+                     block {} is {want}",
+                    b.slot,
+                    number - 1
+                );
+                number
+            }
+            _ => anyhow::bail!(
+                "period {period}: the block of slot {} names both or neither of a payload's \
+                 number and a bid's parent",
+                b.slot
+            ),
         };
         ensure!(
-            *hash == b.execution_block_hash,
-            "period {period}: block {} is {hash} in the dataset, the beacon block of slot {} \
-             names {}",
-            b.execution_block_number,
-            b.slot,
-            b.execution_block_hash
+            found.insert(number, i).is_none(),
+            "period {period}: two beacon blocks name block {number}"
         );
-        found.insert(b.execution_block_number, i);
         entries[i] = Some(Entry {
             beacon_block_root: b.root,
             roots_branch: tree.branch(i),
@@ -442,9 +519,8 @@ pub async fn build(
         held.len() - found.len(),
         held.len()
     );
-    let first = *held.keys().next().context("a period without blocks")?;
-    let last = *held.keys().next_back().unwrap();
-    Ok((entries, (first, last)))
+    let last = *held.keys().next_back().expect("held is not empty");
+    Ok((entries, (first_held, last)))
 }
 
 #[cfg(test)]
@@ -484,8 +560,9 @@ mod tests {
                 HashedBlock {
                     slot,
                     root,
-                    execution_block_number: number,
+                    execution_block_number: Some(number),
                     execution_block_hash: hash,
+                    parent_block_hash: None,
                     execution_branch: branch.clone(),
                 },
             );
@@ -518,9 +595,10 @@ mod tests {
         // The period's first slot and one later are missed.
         let (f, held) = fake(&[first, first + 10]);
         let root = summary(&f);
-        let (entries, (lo, hi)) = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &held)
-            .await
-            .unwrap();
+        let (entries, (lo, hi)) =
+            build(&f, &BeaconEras::mainnet(), PERIOD, &root, &held, &[], None)
+                .await
+                .unwrap();
         assert_eq!(
             (lo, hi),
             (*held.keys().next().unwrap(), *held.keys().last().unwrap())
@@ -534,31 +612,270 @@ mod tests {
         assert_eq!(entries.iter().flatten().count(), held.len());
     }
 
+    /// Mainnet's first Gloas period.
+    const GLOAS: u64 = 1_975;
+
+    /// A made-up Gloas chain over period [`GLOAS`], from three slots before it: no beacon
+    /// block at the `missed` slots; at the `withheld` ones a block whose bid's payload never
+    /// came, so that the next bid builds on the block before it again. Returns the blocks,
+    /// the dataset's blocks of the period, and the hash of the block before the first.
+    fn fake_gloas(missed: &[u64], withheld: &[u64]) -> (Fake, BTreeMap<u64, B256>, B256) {
+        let first = GLOAS * SLOTS_PER_PERIOD;
+        let branch: Vec<B256> = (0..14u64).map(|i| keccak256(i.to_be_bytes())).collect();
+        let mut blocks = BTreeMap::new();
+        let mut held = BTreeMap::new();
+        let mut number: u64 = 26_000_000;
+        // The execution head: the last payload that was revealed.
+        let mut head = keccak256(number.to_be_bytes());
+        let mut before = head;
+        for slot in first - 3..first + SLOTS_PER_PERIOD {
+            if missed.contains(&slot) {
+                continue;
+            }
+            let revealed = !withheld.contains(&slot);
+            let hash = if revealed {
+                number += 1;
+                keccak256(number.to_be_bytes())
+            } else {
+                keccak256([b"withheld".as_slice(), &slot.to_be_bytes()].concat())
+            };
+            blocks.insert(
+                slot,
+                HashedBlock {
+                    slot,
+                    root: branch_root(&head, &branch, Fork::Gloas.execution_gindex()).unwrap(),
+                    execution_block_number: None,
+                    execution_block_hash: hash,
+                    parent_block_hash: Some(head),
+                    execution_branch: branch.clone(),
+                },
+            );
+            if revealed {
+                if slot >= first {
+                    held.insert(number, hash);
+                } else {
+                    before = hash;
+                }
+                head = hash;
+            }
+        }
+        (Fake { blocks }, held, before)
+    }
+
+    /// The `block_summary_root` of `period` from a fake chain with a block in the slot
+    /// before it.
+    fn summary_of(f: &Fake, period: u64) -> B256 {
+        let first = period * SLOTS_PER_PERIOD;
+        let mut newest = f.blocks[&(first - 1)].root;
+        let roots: Vec<B256> = (first..first + SLOTS_PER_PERIOD)
+            .map(|s| {
+                if let Some(b) = f.blocks.get(&s) {
+                    newest = b.root;
+                }
+                newest
+            })
+            .collect();
+        VectorTree::new(&roots).root()
+    }
+
+    #[tokio::test]
+    async fn gloas_entries_prove_the_block_before() {
+        let first = GLOAS * SLOTS_PER_PERIOD;
+        // Slot 4 is missed; the payloads of slots 9 and 10 are withheld, and so is the one
+        // of the period's last slot.
+        let (f, held, before) = fake_gloas(
+            &[first + 4],
+            &[first + 9, first + 10, first + SLOTS_PER_PERIOD - 1],
+        );
+        let root = summary_of(&f, GLOAS);
+        let eras = BeaconEras::mainnet();
+        // The slots of the dataset's blocks, in block order, as the publisher keeps them.
+        let revealed: std::collections::HashSet<B256> = held.values().copied().collect();
+        let slots: Vec<u16> = (first..first + SLOTS_PER_PERIOD)
+            .filter(|s| {
+                f.blocks
+                    .get(s)
+                    .is_some_and(|b| revealed.contains(&b.execution_block_hash))
+            })
+            .map(|s| (s - first) as u16)
+            .collect();
+        let (entries, (lo, hi)) = build(&f, &eras, GLOAS, &root, &held, &slots, Some(before))
+            .await
+            .unwrap();
+        assert_eq!(held.len() as u64, SLOTS_PER_PERIOD - 4);
+        assert_eq!((lo, hi), (26_000_004, 26_000_003 + held.len() as u64));
+        // An entry at every slot whose payload the dataset holds, and nowhere else.
+        for i in [4, 9, 10, SLOTS_PER_PERIOD as usize - 1] {
+            assert!(entries[i].is_none(), "slot {i}");
+        }
+        assert_eq!(entries.iter().flatten().count(), held.len());
+        let hashes: Vec<B256> = held.values().copied().collect();
+        let verify = |i: usize, hash: &B256| {
+            entries[i].as_ref().unwrap().verify_summaries(
+                hash,
+                first + i as u64,
+                Fork::Gloas,
+                &root,
+            )
+        };
+        // The first slot's entry proves the block before the period; each later one the
+        // block before its own, across the missed and the withheld slots (slot 11 holds the
+        // ninth block and proves the eighth, of slot 8).
+        verify(0, &before).unwrap();
+        verify(1, &hashes[0]).unwrap();
+        verify(8, &hashes[6]).unwrap();
+        verify(11, &hashes[7]).unwrap();
+        // Never its own block, nor the withheld payload its parent slot's bid named.
+        assert!(verify(1, &hashes[1]).is_err());
+        assert!(verify(11, &hashes[8]).is_err());
+        assert!(verify(11, &f.blocks[&(first + 10)].execution_block_hash).is_err());
+        // The period's last block has no entry that proves it here: the next period's
+        // first block will.
+        assert!(
+            (0..SLOTS_PER_PERIOD as usize)
+                .filter(|i| entries[*i].is_some())
+                .all(|i| verify(i, hashes.last().unwrap()).is_err())
+        );
+
+        // Without the block before the first, or with another one: refused.
+        let e = build(&f, &eras, GLOAS, &root, &held, &slots, None)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("must build on"), "{e}");
+        let e = build(&f, &eras, GLOAS, &root, &held, &slots, Some(B256::ZERO))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("builds on"), "{e}");
+        // A dataset block that is the withheld payload of slot 10, in place of slot 11's:
+        // the bid of its slot commits to another block.
+        let mut other = held.clone();
+        let n = *held.keys().nth(8).unwrap();
+        other.insert(n, f.blocks[&(first + 10)].execution_block_hash);
+        let e = build(&f, &eras, GLOAS, &root, &other, &slots, Some(before))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("commits to"), "{e}");
+        // A withheld bid may name any hash, nothing ties it to a payload: the bids of slots
+        // 9 and 10 name blocks the dataset holds (an earlier one, and the head they build
+        // on's parent). They are in no held block's slot: ignored, the period builds as
+        // before.
+        let mut f2 = Fake {
+            blocks: f.blocks.clone(),
+        };
+        f2.blocks
+            .get_mut(&(first + 9))
+            .unwrap()
+            .execution_block_hash = hashes[2];
+        f2.blocks
+            .get_mut(&(first + 10))
+            .unwrap()
+            .execution_block_hash = hashes[6];
+        let (again, _) = build(&f2, &eras, GLOAS, &root, &held, &slots, Some(before))
+            .await
+            .unwrap();
+        assert_eq!(again, entries);
+        // A dataset block no bid of the period names.
+        let mut extra = held.clone();
+        extra.insert(hi + 1, B256::repeat_byte(7));
+        let e = build(&f, &eras, GLOAS, &root, &extra, &slots, Some(before))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("no beacon block"), "{e}");
+    }
+
+    /// The real thing: the Sepolia blocks of slots 11,890,369 to 11,890,373, the payload of
+    /// 11,890,371 withheld (`ssz::tests::SEPOLIA`). The dataset's blocks are the revealed
+    /// payloads of 11,890,370, 11,890,372 and 11,890,373.
+    #[tokio::test]
+    async fn sepolias_withheld_payload_gets_no_entry() {
+        let blocks = super::super::ssz::tests::sepolia_blocks();
+        let period = blocks[0].slot / SLOTS_PER_PERIOD;
+        let first = period * SLOTS_PER_PERIOD;
+        // The rest of the period: made-up blocks that are in no dataset.
+        let mut all: BTreeMap<u64, HashedBlock> = (first - 1..first + SLOTS_PER_PERIOD)
+            .map(|slot| {
+                let b = HashedBlock {
+                    slot,
+                    root: keccak256(slot.to_be_bytes()),
+                    execution_block_number: None,
+                    execution_block_hash: keccak256(
+                        [b"x".as_slice(), &slot.to_be_bytes()].concat(),
+                    ),
+                    parent_block_hash: Some(B256::repeat_byte(9)),
+                    execution_branch: vec![],
+                };
+                (slot, b)
+            })
+            .collect();
+        for b in &blocks {
+            all.insert(b.slot, b.clone());
+        }
+        let f = Fake { blocks: all };
+        let root = summary_of(&f, period);
+        let hash = |i: usize| blocks[i].execution_block_hash;
+        let held: BTreeMap<u64, B256> = [(100, hash(1)), (101, hash(3)), (102, hash(4))].into();
+        let offset = |slot: u64| (slot - first) as u16;
+        let slots = [11_890_370, 11_890_372, 11_890_373].map(offset);
+        let eras = BeaconEras::sepolia();
+        let (entries, _) = build(&f, &eras, period, &root, &held, &slots, Some(hash(0)))
+            .await
+            .unwrap();
+        let at = |slot: u64| entries[(slot - first) as usize].as_ref();
+        assert!(at(11_890_369).is_none() && at(11_890_371).is_none());
+        assert_eq!(entries.iter().flatten().count(), 3);
+        let verify = |slot: u64, h: &B256| {
+            at(slot)
+                .unwrap()
+                .verify_summaries(h, slot, Fork::Gloas, &root)
+        };
+        // Block 100 (slot 11,890,370) is proven at slot 11,890,372, block 101's.
+        verify(11_890_370, &hash(0)).unwrap();
+        verify(11_890_372, &hash(1)).unwrap();
+        verify(11_890_373, &hash(3)).unwrap();
+        // The withheld payload of slot 11,890,371 is proven nowhere, and as a dataset block
+        // it is refused: the next bid does not build on it.
+        assert!(verify(11_890_372, &hash(2)).is_err());
+        let wrong: BTreeMap<u64, B256> = [(100, hash(1)), (101, hash(2)), (102, hash(3))].into();
+        let slots = [11_890_370, 11_890_371, 11_890_372].map(offset);
+        let e = build(&f, &eras, period, &root, &wrong, &slots, Some(hash(0)))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("builds on"), "{e}");
+    }
+
     #[tokio::test]
     async fn the_beacon_node_is_checked() {
         let (f, held) = fake(&[]);
         let root = summary(&f);
         // A period before Capella has no historical summary.
-        let e = build(&f, &BeaconEras::mainnet(), 757, &root, &held)
+        let e = build(&f, &BeaconEras::mainnet(), 757, &root, &held, &[], None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("before Capella"), "{e}");
         // Another summary root: the node's blocks are not that period's.
-        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &B256::ZERO, &held)
-            .await
-            .unwrap_err();
+        let e = build(
+            &f,
+            &BeaconEras::mainnet(),
+            PERIOD,
+            &B256::ZERO,
+            &held,
+            &[],
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(e.to_string().contains("historical_summaries"), "{e}");
         // A dataset block the beacon chain does not name.
         let mut other = held.clone();
         *other.values_mut().nth(5).unwrap() = B256::repeat_byte(1);
-        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &other)
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &other, &[], None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("names"), "{e}");
         // A dataset block that is in no beacon block of the period.
         let mut extra = held.clone();
         extra.insert(1, B256::ZERO);
-        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &extra)
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &extra, &[], None)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("no beacon block"), "{e}");
@@ -606,6 +923,10 @@ mod tests {
         // for: a 404, a 408, a 425, a 429 or a 503.
         for (answer, refused_now) in [
             (http("200 OK", "application/json", "fulu", b"{}"), true),
+            (
+                http("200 OK", "application/octet-stream", "heze", b"x"),
+                true,
+            ),
             (
                 http("200 OK", "application/octet-stream", "gloas", b"x"),
                 true,
@@ -684,7 +1005,7 @@ mod tests {
         let (url, requests) = serve(vec![ok()]);
         let api0 = BeaconBlocks::new(url, BeaconEras::mainnet()).unwrap();
         let b = api0.block(FULU_SLOT).await.unwrap().unwrap();
-        assert_eq!(b.execution_block_number, 23_935_741);
+        assert_eq!(b.execution_block_number, Some(23_935_741));
         assert_eq!(
             requests.recv().unwrap(),
             format!("GET /api/eth/v2/beacon/blocks/{FULU_SLOT} HTTP/1.1")
@@ -753,6 +1074,6 @@ mod tests {
                 .parse::<B256>()
                 .unwrap()
         );
-        assert!(b.execution_block_number > 23_000_000);
+        assert!(b.execution_block_number > Some(23_000_000));
     }
 }

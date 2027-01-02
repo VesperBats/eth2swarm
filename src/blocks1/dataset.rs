@@ -102,7 +102,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         )?;
         let api = BeaconApi::new(base.as_str())?;
         let spec = chain_spec(&api, false).await?;
-        if let Some(slot) = check_eras(&eras, &spec, o.chain_id)? {
+        if let Some(slot) = check_eras(&eras, &spec, o.chain_id, now())? {
             eras.stop_before(slot);
             publisher.stop_before(slot);
         }
@@ -132,14 +132,42 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
         // finalized already, rather than after a whole run.
-        if let Some(to) = o.end
-            && finalized(o.provider).await? > to
+        let newest = match o.end {
+            Some(_) => Some(finalized(o.provider).await?),
+            None => None,
+        };
+        // A `--to` still ahead lies after the finalized block: once that one is a Gloas
+        // block, so is `--to`, and the end is refused now, not after the run.
+        if let (Some(to), Some(newest)) = (o.end, newest)
+            && newest <= to
+        {
+            let block = with_retry(newest, move || {
+                crate::chain::fetch_verified_block(o.provider, newest)
+            })
+            .await?;
+            ensure!(
+                !eras.proves_parent(eras.slot_of(block.header.timestamp)?),
+                "blocks1 cannot end after block {to} (--to with --end) yet: it will be a Gloas \
+                 block (the finalized block {newest} is one), proven by the block after it, \
+                 whose entry belongs to the next period's record, which an ended dataset does \
+                 not publish (docs/blocks1.md, open point 1)"
+            );
+        }
+        if let (Some(to), Some(newest)) = (o.end, newest)
+            && newest > to
         {
             let [this, next] = [to, to + 1]
                 .map(|n| with_retry(n, move || crate::chain::fetch_verified_block(o.provider, n)));
             let (this, next) = (this.await?, next.await?);
-            let period = eras.slot_of(this.header.timestamp)? / SLOTS_PER_PERIOD;
-            check_boundary(&eras, to, period, next.header.timestamp)?;
+            let slot = eras.slot_of(this.header.timestamp)?;
+            ensure!(
+                !eras.proves_parent(slot),
+                "blocks1 cannot end after block {to} (--to with --end) yet: it is a Gloas \
+                 block, proven by the block after it, whose entry belongs to the next \
+                 period's record, which an ended dataset does not publish (docs/blocks1.md, \
+                 open point 1)"
+            );
+            check_boundary(&eras, to, slot / SLOTS_PER_PERIOD, next.header.timestamp)?;
         }
         if publisher.state().origin.is_none()
             && let Some(bee) = o.bee
@@ -170,8 +198,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         // never skipped, and the node is waited for as for the period record.
         let spec = chain_spec(&self.beacon()?.api, true).await?;
         // Against blocks1's own eras, not the ones a stop has changed.
-        if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id)? {
-            if self.eras.fork_at(slot) < Some(Fork::Gloas) {
+        if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id, now())? {
+            if self.eras.fork_at(slot) < Some(Fork::Later) {
                 warn!(
                     "blocks1: --beacon schedules a fork blocks1 does not hash at slot {slot}: blocks1 stops at the period boundary before it"
                 );
@@ -203,7 +231,9 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             "blocks1: building period {period} (blocks {first}..={})",
             last.number
         );
-        let held = self.hashes(first, last.number).await?;
+        // With the block before the first: from Gloas on, the first block's entry proves it.
+        let mut held = self.hashes(first.saturating_sub(1), last.number).await?;
+        let before = (first > 0).then(|| held.remove(&(first - 1))).flatten();
         ensure!(
             held.get(&last.number) == Some(&last.hash),
             "the execution node names another block {} than the one published ({})",
@@ -212,7 +242,15 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         );
         let root = self.block_summary_root(period).await?;
         let blocks = &self.beacon()?.blocks;
-        let (entries, _) = period::build(blocks, &self.eras, period, &root, &held).await?;
+        let slots = &state.period_slots;
+        ensure!(
+            slots.len() == held.len(),
+            "period {period}: the dataset holds {} blocks at {} slots",
+            held.len(),
+            slots.len()
+        );
+        let (entries, _) =
+            period::build(blocks, &self.eras, period, &root, &held, slots, before).await?;
         let planned = self.publisher.period(next, period, &entries)?;
         info!("blocks1: period {period} built");
         Ok(planned)
@@ -442,6 +480,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         let Some(to) = end_due(self.publisher.state(), self.end)? else {
             return Ok(Vec::new());
         };
+        // Before the wait for the next block: an end that cannot be published.
+        self.publisher.can_end()?;
         let last = self
             .publisher
             .state()
@@ -566,14 +606,15 @@ fn check_not_stopped(
 ) -> Result<()> {
     let period = eras.slot_of(next.timestamp)? / SLOTS_PER_PERIOD;
     let period_end = (period + 1) * SLOTS_PER_PERIOD - 1;
-    if eras.fork_at(period_end) < Some(Fork::Gloas) {
+    if eras.fork_at(period_end) < Some(Fork::Later) {
         return Ok(());
     }
     let last = last.number;
     bail!(
-        "blocks1 stops before period {period}: a fork it does not hash yet (Gloas, or a later \
-         one --beacon schedules) reaches into it. End the window at the boundary with \
-         --to {last} --end"
+        "blocks1 stops before period {period}: a fork it does not hash yet (one after Gloas \
+         that --beacon schedules) reaches into it. Block {last} is the last it publishes; \
+         the window cannot be ended there yet (an end after a Gloas block is not built: \
+         docs/blocks1.md, open point 1), and goes on only with a build that hashes the fork"
     )
 }
 
@@ -593,10 +634,21 @@ async fn store(sink: &Sink, files: Vec<File>) -> Result<()> {
     w.finish().await
 }
 
+/// The wall clock, in unix seconds.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Checks blocks1's static table of the chain against the beacon node's spec: the clock,
-/// Capella's period and every fork's first slot must agree, and the node must schedule no
-/// fork after the last one blocks1 hashes (a new body schema, or Gloas's other branch).
-fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<Option<u64>> {
+/// Capella's period and every fork's first slot must agree. Returns the first slot of the
+/// first fork the node schedules after the last one blocks1 hashes (a new body schema),
+/// where blocks1 stops. A fork of blocks1's table that is still ahead at `now` (unix
+/// seconds) and that the node does not schedule at all is only warned about: a node release
+/// from before the fork was scheduled serves the same chain until then, and after it the
+/// check fails.
+fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64, now: u64) -> Result<Option<u64>> {
     ensure!(
         spec.chain_id == chain_id,
         "--beacon is a beacon node of chain {}, not {chain_id}",
@@ -623,23 +675,34 @@ fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<Opti
         eras.capella_period
     );
     let scheduled: Vec<u64> = spec.forks.iter().map(|(e, _)| slot(*e)).collect();
+    let now_slot = now.saturating_sub(eras.genesis_time) / eras.seconds_per_slot;
+    let newest = eras.forks.iter().map(|(_, s)| *s).max().unwrap_or(0);
     for (fork, first) in &eras.forks {
+        if scheduled.contains(first) {
+            continue;
+        }
+        // Ahead, the newest of the table, and nothing the node schedules in its place.
+        let unscheduled = *first > now_slot
+            && *first == newest
+            && scheduled.iter().all(|s| *s < newest)
+            && !(*fork == Fork::Gloas && spec.gloas_epoch.is_some());
         ensure!(
-            scheduled.contains(first),
+            unscheduled,
             "--beacon schedules no fork at slot {first}, where blocks1 has {}",
             fork.name()
         );
+        warn!(
+            "blocks1: --beacon does not schedule {} yet, which blocks1 has at slot {first}: \
+             upgrade the node before then",
+            fork.name()
+        );
     }
-    // Gloas, or any fork after the newest blocks1 hashes: blocks1 stops before the first.
-    let newest = eras
-        .forks
-        .iter()
-        .filter(|(f, _)| *f < Fork::Gloas)
-        .map(|(_, s)| *s)
-        .max()
-        .unwrap_or(0);
+    // A fork after the newest blocks1 hashes: blocks1 stops before the first. So does a
+    // Gloas the node schedules on a chain whose table has none.
+    let knows_gloas = eras.forks.iter().any(|(f, _)| *f == Fork::Gloas);
     Ok(spec
         .gloas_epoch
+        .filter(|_| !knows_gloas)
         .map(slot)
         .into_iter()
         .chain(scheduled.into_iter().filter(|s| *s > newest))
@@ -839,6 +902,52 @@ mod tests {
         println!("blocks {first}..={}: {txs} transactions verified", last.0);
     }
 
+    /// An export of a window that has not ended, read back and verified block by block:
+    /// `ETH2SWARM_BLOCKS1_EXPORT=<out>/blocks1 ETH2SWARM_BLOCKS1_CHAIN=<chain ID>
+    /// ETH2SWARM_BLOCKS1_TOP=<its last block> ETH2SWARM_BEACON=<beacon node URL> cargo test --
+    /// --ignored an_open_export_verifies`. The summaries are the beacon node's, and the last
+    /// block stands in for the light client's finalized block, its hash taken from its own
+    /// record: the test checks the dataset against the beacon chain, not that block. Prints
+    /// how many blocks their period record proved and how many were walked to.
+    #[tokio::test]
+    #[ignore]
+    async fn an_open_export_verifies() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        let dir = var("ETH2SWARM_BLOCKS1_EXPORT");
+        let dir = std::path::Path::new(&dir);
+        let chain: u64 = var("ETH2SWARM_BLOCKS1_CHAIN").parse().unwrap();
+        let top: u64 = var("ETH2SWARM_BLOCKS1_TOP").parse().unwrap();
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("addr1-export.json")).unwrap()).unwrap();
+        let owner: Address = meta["owner"].as_str().unwrap().parse().unwrap();
+        let eras = BeaconEras::for_chain(chain).unwrap();
+        let beacon =
+            BeaconBlocks::new(var("ETH2SWARM_BEACON").parse().unwrap(), eras.clone()).unwrap();
+        let (_, roots) = beacon.finalized_summaries().await.unwrap();
+        let r = Reader::new(load(dir), owner, chain).unwrap();
+        let (_, _, hash) = r.record(top).await.unwrap();
+        let trusted = r.trusted((top, hash), false, &roots).await.unwrap();
+        let first = r.origin().await.unwrap().first_block;
+        let (mut by_period, mut walked, mut gloas, mut txs) = (0, 0, 0, 0);
+        for n in first..=top {
+            let v = r.verify(n, &trusted).await.unwrap();
+            match v.by {
+                By::Period => by_period += 1,
+                By::Walk => walked += 1,
+            }
+            if eras.proves_parent(eras.slot_of(v.header.timestamp).unwrap()) {
+                gloas += 1;
+            }
+            let body = r.body(&v).await.unwrap();
+            assert_eq!(body.transactions.len(), r.receipts(&v).await.unwrap().len());
+            txs += body.transactions.len();
+        }
+        println!(
+            "blocks {first}..={top}: {by_period} proven by a period record, {walked} walked \
+             to, {gloas} of them Gloas blocks, {txs} transactions verified"
+        );
+    }
+
     fn mainnet() -> ChainSpec {
         let e = |n: u64| (n, [0; 4]);
         ChainSpec {
@@ -865,24 +974,47 @@ mod tests {
     #[test]
     fn the_eras_are_checked_against_the_node() {
         let eras = BeaconEras::mainnet();
-        assert_eq!(check_eras(&eras, &mainnet(), 1).unwrap(), None);
-        assert!(check_eras(&eras, &mainnet(), 100).is_err());
+        // Before and after Gloas (epoch 505,600), in unix seconds.
+        let gloas = 505_600 * 32;
+        let (early, late) = (
+            eras.genesis_time + 12 * (gloas - 1),
+            eras.genesis_time + 12 * gloas,
+        );
+        assert_eq!(check_eras(&eras, &mainnet(), 1, early).unwrap(), None);
+        assert!(check_eras(&eras, &mainnet(), 100, early).is_err());
         let mut s = mainnet();
         s.genesis_time += 1;
-        assert!(check_eras(&eras, &s, 1).is_err());
+        assert!(check_eras(&eras, &s, 1, early).is_err());
         let mut s = mainnet();
         s.capella_epoch += 256;
-        assert!(check_eras(&eras, &s, 1).is_err());
+        assert!(check_eras(&eras, &s, 1, early).is_err());
         // A fork moved is refused.
         let mut s = mainnet();
         s.forks[6].0 += 1;
-        assert!(check_eras(&eras, &s, 1).is_err());
-        // Gloas, or any fork after Fulu, is where blocks1 stops: the first of them.
+        assert!(check_eras(&eras, &s, 1, early).is_err());
+        // A node that does not schedule Gloas (`mainnet()`: an older release) is taken
+        // until the fork, and refused from it on.
+        assert!(check_eras(&eras, &mainnet(), 1, late).is_err());
+        // One that has Gloas elsewhere, or another fork at or after it, is refused.
+        for epoch in [505_599, 505_601] {
+            let mut s = mainnet();
+            s.forks.push((epoch, [7, 0, 0, 0]));
+            s.gloas_epoch = Some(epoch);
+            assert!(check_eras(&eras, &s, 1, early).is_err(), "{epoch}");
+        }
         let mut s = mainnet();
-        s.forks.push((500_000, [0; 4]));
-        assert_eq!(check_eras(&eras, &s, 1).unwrap(), Some(500_000 * 32));
-        s.gloas_epoch = Some(450_000);
-        assert_eq!(check_eras(&eras, &s, 1).unwrap(), Some(450_000 * 32));
+        s.forks.push((600_000, [8, 0, 0, 0]));
+        assert!(check_eras(&eras, &s, 1, early).is_err());
+        // With Gloas where blocks1 has it: nothing to stop at, before and after the fork.
+        let mut s = mainnet();
+        s.forks.push((505_600, [7, 0, 0, 0]));
+        s.gloas_epoch = Some(505_600);
+        assert_eq!(check_eras(&eras, &s, 1, early).unwrap(), None);
+        assert_eq!(check_eras(&eras, &s, 1, late).unwrap(), None);
+        // A fork after Gloas is where blocks1 stops: the first of them.
+        s.forks.push((700_000, [9, 0, 0, 0]));
+        s.forks.push((600_000, [8, 0, 0, 0]));
+        assert_eq!(check_eras(&eras, &s, 1, late).unwrap(), Some(600_000 * 32));
     }
 
     #[test]
@@ -951,7 +1083,7 @@ mod tests {
     #[test]
     fn a_period_a_stop_reaches_into_is_refused_before_it_is_built() {
         let mut eras = BeaconEras::mainnet();
-        let p = 1_950;
+        let p = 2_100;
         let header = |slot: u64| alloy::consensus::Header {
             timestamp: eras.genesis_time + slot * eras.seconds_per_slot,
             ..Default::default()
@@ -966,22 +1098,26 @@ mod tests {
         // A fork inside period p: its first block is refused, naming where to end.
         eras.stop_before(p * SLOTS_PER_PERIOD + 100);
         let e = check_not_stopped(&eras, &next, last).unwrap_err();
-        assert!(e.to_string().contains("--to 7 --end"), "{e}");
+        assert!(e.to_string().contains("Block 7 is the last"), "{e}");
     }
 
     #[test]
     fn a_stop_before_a_fork_takes_the_earliest() {
         let mut eras = BeaconEras::mainnet();
-        let fulu = eras.forks.last().unwrap().1;
-        eras.stop_before(fulu + 64_000);
-        eras.stop_before(fulu + 32_000);
-        eras.stop_before(fulu + 96_000);
-        assert_eq!(eras.forks.last(), Some(&(Fork::Gloas, fulu + 32_000)));
-        assert_eq!(eras.fork_at(fulu + 31_999), Some(Fork::Fulu));
+        let gloas = eras.forks.last().unwrap().1;
+        eras.stop_before(gloas + 64_000);
+        eras.stop_before(gloas + 32_000);
+        eras.stop_before(gloas + 96_000);
+        assert_eq!(eras.forks.last(), Some(&(Fork::Later, gloas + 32_000)));
+        assert_eq!(eras.fork_at(gloas + 31_999), Some(Fork::Gloas));
         assert_eq!(
-            eras.forks.iter().filter(|(f, _)| *f == Fork::Gloas).count(),
+            eras.forks.iter().filter(|(f, _)| *f == Fork::Later).count(),
             1
         );
+        // A stop before Gloas's own slot replaces it: nothing from the stop on is hashed.
+        eras.stop_before(gloas - 8_192);
+        assert_eq!(eras.forks.last(), Some(&(Fork::Later, gloas - 8_192)));
+        assert_eq!(eras.fork_at(gloas), Some(Fork::Later));
     }
 
     #[test]

@@ -234,12 +234,24 @@ impl<S: ChunkSource> Reader<S> {
             "block {n} is before the dataset's first block {first_block}"
         );
         let (record, header, hash) = self.record(n).await?;
-        match trusted.with(|t| t.route(n, &record))? {
+        let mut route = trusted.with(|t| t.route(n, &record))?;
+        // A Gloas block: its entry is at the next block's slot, which that block's header
+        // record gives (it exists: `n` is below the trusted block).
+        let mut child = None;
+        if let Route::Child { number } = route {
+            let payload = self.record_payload(number).await?;
+            route = trusted.with(|t| t.route_child(n, &record, &payload))?;
+            child = Some(payload);
+        }
+        match route {
             Route::Period { period, slot, .. } => {
                 // Its record is known to exist: a record or proof that is missing, or does
                 // not hold, is a failure, not a reason to walk.
                 let (rec, leaf) = self.period_entry(period, slot).await?;
-                trusted.with(|t| t.check_period(&record, &hash, &rec, &leaf))?;
+                trusted.with(|t| match &child {
+                    Some(child) => t.check_period_child(&record, &hash, child, &rec, &leaf),
+                    None => t.check_period(&record, &hash, &rec, &leaf),
+                })?;
                 return Ok(Verified {
                     hash,
                     header,
@@ -248,9 +260,11 @@ impl<S: ChunkSource> Reader<S> {
                 });
             }
             Route::StaleSummaries { period } => bail!(
-                "block {n}'s period {period} is not closed for the light client yet, though \
-                 its record is out: try again with newer historical_summaries"
+                "period {period}, whose record proves block {n}, is not closed for the light \
+                 client yet, though its record is out: try again with newer \
+                 historical_summaries"
             ),
+            Route::Child { number } => bail!("block {n}: header record {number} asked for twice"),
             Route::OutOfWindow => bail!("block {n} is outside the dataset's window"),
             Route::Walk => {}
         }
@@ -568,6 +582,198 @@ mod tests {
         let e = r.verify(FIRST + 10, &trusted).await.unwrap_err();
         assert!(
             format!("{e:#}").contains("the chain from the finalized block"),
+            "{e:#}"
+        );
+    }
+
+    /// First slot of mainnet's first Gloas period, 1,975.
+    const GLOAS0: u64 = 1_975 * SLOTS_PER_PERIOD;
+
+    /// A Gloas period's proofs from a made-up beacon chain: at the slot of each block (offsets
+    /// `slots`, hashes `hashes`) a beacon block whose bid builds on the block before it
+    /// (`before` for the first). Returns the entries and the period's `block_summary_root`.
+    fn gloas_period(slots: &[usize], hashes: &[B256], before: B256) -> (Vec<Option<Entry>>, B256) {
+        let branch: Vec<B256> = (0..14u64).map(|i| keccak256(i.to_be_bytes())).collect();
+        let mut roots: Vec<B256> = (0..SLOTS_PER_PERIOD)
+            .map(|i| keccak256((i + 7).to_be_bytes()))
+            .collect();
+        for (i, slot) in slots.iter().enumerate() {
+            let parent = if i == 0 { before } else { hashes[i - 1] };
+            roots[*slot] = branch_root(&parent, &branch, Fork::Gloas.execution_gindex()).unwrap();
+        }
+        let tree = VectorTree::new(&roots);
+        let mut entries = vec![None; SLOTS_PER_PERIOD as usize];
+        for slot in slots {
+            entries[*slot] = Some(Entry {
+                beacon_block_root: roots[*slot],
+                roots_branch: tree.branch(*slot),
+                execution_branch: branch.clone(),
+            });
+        }
+        (entries, tree.root())
+    }
+
+    /// Sixty blocks at the end of period 1,975 (Gloas), the slot of offset 8,110 without one
+    /// (a withheld payload, or a missed slot) and none after offset 8,160, then three blocks
+    /// in period 1,976: period 1,975's record is out, 1,976's is not. Returns the store, the
+    /// owner, the blocks' hashes, period 1,975's `block_summary_root` and the publisher.
+    fn gloas_chain() -> (Store, PrivateKeySigner, Vec<B256>, B256, Publisher) {
+        let signer = PrivateKeySigner::from_bytes(&B256::repeat_byte(5)).unwrap();
+        let store = Store::default();
+        let mut p = Publisher::new(1, State::default()).unwrap();
+        let before = B256::repeat_byte(0xaa);
+        let slots: Vec<usize> = (8_100..=8_160).filter(|s| *s != 8_110).collect();
+        let (mut parent, mut hashes) = (before, Vec::new());
+        let publish = |p: &mut Publisher, n: u64, slot: u64, parent: B256| {
+            let (h, b) = block(n, slot, parent);
+            let planned = p.block(&h, &b, &[]).unwrap();
+            p.commit(planned.state.clone());
+            store.put(&signer, planned);
+            h.hash_slow()
+        };
+        for (i, slot) in slots.iter().enumerate() {
+            parent = publish(&mut p, FIRST + i as u64, GLOAS0 + *slot as u64, parent);
+            hashes.push(parent);
+        }
+        let (entries, root) = gloas_period(&slots, &hashes, before);
+        let (next, _) = block(FIRST + 60, GLOAS0 + SLOTS_PER_PERIOD, parent);
+        let planned = p.period(&next, 1_975, &entries).unwrap();
+        p.commit(planned.state.clone());
+        store.put(&signer, planned);
+        for i in 0..3 {
+            parent = publish(
+                &mut p,
+                FIRST + 60 + i,
+                GLOAS0 + SLOTS_PER_PERIOD + i,
+                parent,
+            );
+            hashes.push(parent);
+        }
+        (store, signer, hashes, root, p)
+    }
+
+    /// The Gloas chain for the Node test (`js/test/blocks1.test.mjs`): its chunks as in
+    /// [`node_fixture`] (tag 0), then 0xff, the owner, period 1,975's `block_summary_root`
+    /// and the hashes of blocks FIRST..=FIRST+62.
+    fn gloas_node_fixture() -> Vec<u8> {
+        let (store, signer, hashes, root, _) = gloas_chain();
+        let mut out = Vec::new();
+        put_chunks(store.0.lock().unwrap().iter().collect(), &mut out, 0);
+        out.push(0xff);
+        out.extend(signer.address().as_slice());
+        out.extend(root.as_slice());
+        hashes.iter().for_each(|h| out.extend(h.as_slice()));
+        out
+    }
+
+    #[test]
+    fn the_gloas_node_fixture_is_current() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/wasm/tests/blocks1-gloas-store.bin"
+        );
+        if std::env::var_os("E2S_REGENERATE").is_some() {
+            std::fs::write(path, gloas_node_fixture()).unwrap();
+        }
+        assert!(
+            std::fs::read(path).unwrap() == gloas_node_fixture(),
+            "{path} is stale: E2S_REGENERATE=1 cargo test blocks1::read"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gloas_block_is_proven_by_the_next_blocks_entry() {
+        let (store, signer, hashes, root, p) = gloas_chain();
+        let mut summaries = vec![B256::ZERO; (1_975 - 758) as usize];
+        summaries.push(root);
+        let r = reader(&store, &signer);
+        let top = (FIRST + 62, hashes[62]);
+        let trusted = r.trusted(top, false, &summaries).await.unwrap();
+        // Every block whose next block is in period 1,975 is proven by that block's entry.
+        for i in [0, 9, 10, 58] {
+            let v = r.verify(FIRST + i, &trusted).await.unwrap();
+            assert_eq!((v.hash, v.by), (hashes[i as usize], By::Period), "{i}");
+        }
+        // The period's last block is proven by the first block of period 1,976, whose record
+        // is not out: walked to, as the blocks of 1,976 are.
+        for i in [59, 60, 62] {
+            let v = r.verify(FIRST + i, &trusted).await.unwrap();
+            assert_eq!((v.hash, v.by), (hashes[i as usize], By::Walk), "{i}");
+        }
+        // Another summary root is refused, not walked around; a list without the period is
+        // stale.
+        let mut wrong = summaries.clone();
+        *wrong.last_mut().unwrap() = B256::repeat_byte(3);
+        let bad = r.trusted(top, false, &wrong).await.unwrap();
+        assert!(r.verify(FIRST + 9, &bad).await.is_err());
+        let stale = r
+            .trusted(top, false, &summaries[..summaries.len() - 1])
+            .await
+            .unwrap();
+        let e = r.verify(FIRST + 9, &stale).await.unwrap_err().to_string();
+        assert!(e.contains("try again"), "{e}");
+
+        // What the checks refuse. A block's own slot's entry proves its parent, never itself.
+        let eras = BeaconEras::mainnet();
+        let (rec9, _, hash9) = r.record(FIRST + 9).await.unwrap();
+        let (rec10, _, hash10) = r.record(FIRST + 10).await.unwrap();
+        let slot = |rec: &HeaderRecord| eras.slot_of(rec.header.timestamp).unwrap();
+        let (period_rec, leaf) = r.period_entry(1_975, slot(&rec10)).await.unwrap();
+        let entry = |n, hash: &B256, own, at| {
+            check::check_child_entry(&eras, &period_rec, &leaf, n, hash, own, at, &root)
+        };
+        entry(FIRST + 9, &hash9, slot(&rec9), slot(&rec10)).unwrap();
+        assert!(entry(FIRST + 10, &hash10, slot(&rec10), slot(&rec10)).is_err());
+        assert!(entry(FIRST + 10, &hash10, slot(&rec9), slot(&rec10)).is_err());
+        let own = check::check_entry(
+            &eras,
+            &period_rec,
+            &leaf,
+            FIRST + 10,
+            &hash10,
+            slot(&rec10),
+            &root,
+        );
+        assert!(format!("{:#}", own.unwrap_err()).contains("Gloas block"));
+        // A header record that does not follow the block is not taken as its next block.
+        let payload = |n| r.record_payload(n);
+        let (p10, p11) = (
+            payload(FIRST + 10).await.unwrap(),
+            payload(FIRST + 11).await.unwrap(),
+        );
+        trusted.with(|t| {
+            assert_eq!(
+                t.route(FIRST + 9, &rec9).unwrap(),
+                Route::Child { number: FIRST + 10 }
+            );
+            assert!(matches!(
+                t.route_child(FIRST + 9, &rec9, &p10).unwrap(),
+                Route::Period { period: 1_975, .. }
+            ));
+            assert!(t.route_child(FIRST + 9, &rec9, &p11).is_err());
+            assert!(
+                t.check_period_child(&rec9, &hash9, &p11, &period_rec, &leaf)
+                    .is_err()
+            );
+            // A block's own period record check is not a Gloas block's.
+            assert!(t.check_period(&rec9, &hash9, &period_rec, &leaf).is_err());
+        });
+        // No dataset ends after a Gloas block: the publisher refuses, and so does the reader
+        // of an end record that names one (here period 1,975's last block, signed by the
+        // owner, its period listed and its record out).
+        assert!(p.can_end().is_err());
+        let end = EndRecord {
+            last_block: FIRST + 59,
+            last_block_hash: hashes[59],
+            last_period: 1_975,
+        };
+        let soc = soc::sign(&signer, end_id(1), end.encode().unwrap()).unwrap();
+        let address = soc_address(&end_id(1), &signer.address());
+        store.0.lock().unwrap().insert(address, soc.wire());
+        let e = r.ended(&summaries).await.unwrap_err();
+        // `check_end`'s own refusal, before any entry is looked at.
+        assert!(
+            format!("{e:#}").contains("the end record names block"),
             "{e:#}"
         );
     }

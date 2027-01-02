@@ -186,13 +186,14 @@ impl Publisher {
         );
         let slot = self.eras.slot_of(header.timestamp)?;
         let period = slot / SLOTS_PER_PERIOD;
-        // The whole period, not the block's slot: a period that Gloas starts inside could be
-        // neither closed nor ended, so blocks1 stops at the boundary before it.
+        // The whole period, not the block's slot: a period that a fork without a layout
+        // starts inside could be neither closed nor ended, so blocks1 stops at the boundary
+        // before it.
         let period_end = (period + 1) * SLOTS_PER_PERIOD - 1;
         ensure!(
-            self.eras.fork_at(period_end) < Some(Fork::Gloas),
-            "blocks1: block {number}'s period {period} reaches into Gloas, which blocks1 does \
-             not verify yet"
+            self.eras.fork_at(period_end) < Some(Fork::Later),
+            "blocks1: block {number}'s period {period} reaches into a fork after Gloas, which \
+             blocks1 does not verify yet"
         );
 
         let (body_file, body_codec) = pack(self.state.codec, alloy::rlp::encode(body))?;
@@ -294,8 +295,8 @@ impl Publisher {
         );
         let last_slot = (period + 1) * SLOTS_PER_PERIOD - 1;
         ensure!(
-            self.eras.fork_at(last_slot) < Some(Fork::Gloas),
-            "period {period} reaches into Gloas, which blocks1 does not verify yet"
+            self.eras.fork_at(last_slot) < Some(Fork::Later),
+            "period {period} reaches into a fork after Gloas, which blocks1 does not verify yet"
         );
         let mut held = self
             .state
@@ -347,11 +348,31 @@ impl Publisher {
         })
     }
 
+    /// Refuses an end after a block of a Gloas slot (`docs/blocks1.md`, open point 1): that
+    /// block is proven by the entry of the block after it, which lies in the next period, and
+    /// an ended dataset publishes no record of that period. Asked before the end waits.
+    pub fn can_end(&self) -> Result<()> {
+        let Some(last) = self.state.last else {
+            return Ok(());
+        };
+        let slot = last.period * SLOTS_PER_PERIOD
+            + self.state.period_slots.last().copied().unwrap_or(0) as u64;
+        ensure!(
+            !self.eras.proves_parent(slot),
+            "blocks1 cannot end after block {} yet: it is a Gloas block, proven by the block \
+             after it, whose entry belongs to the next period's record, which an ended dataset \
+             does not publish (docs/blocks1.md, open point 1). Nothing of the end is published.",
+            last.number
+        );
+        Ok(())
+    }
+
     /// The end record, when the dataset stops for good on a period boundary: `next` is the
     /// first block after its last period, which is not published, and the last period's
     /// record must be out ([`Publisher::period`]).
     pub fn end(&self, next: &Header) -> Result<Planned> {
         ensure!(!self.state.ended, "blocks1 has ended already");
+        self.can_end()?;
         let Some(last) = self.state.last else {
             anyhow::bail!("blocks1 ends before its first block");
         };
@@ -604,16 +625,57 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_period_that_gloas_starts_in_is_refused() {
+    fn a_period_that_a_fork_after_gloas_starts_in_is_refused() {
         let mut p = Publisher::new(1, State::default()).unwrap();
-        // Gloas inside period 1,700: its first blocks are refused too, so that blocks1 stops
-        // at period 1,699's end, which it can still close and end on.
-        p.eras.forks.push((Fork::Gloas, SLOT0 + 100));
+        // A fork without a layout inside period 1,700: its first blocks are refused too, so
+        // that blocks1 stops at period 1,699's end, which it can still close and end on.
+        p.stop_before(SLOT0 + 100);
         let (h, b) = block(20_000_000, SLOT0 + 5, B256::ZERO);
         let e = p.block(&h, &b, &[]).unwrap_err().to_string();
-        assert!(e.contains("reaches into Gloas"), "{e}");
+        assert!(e.contains("reaches into a fork after Gloas"), "{e}");
         let (h, b) = block(20_000_000, SLOT0 - 5, B256::ZERO);
         p.block(&h, &b, &[]).unwrap();
+    }
+
+    #[test]
+    fn gloas_periods_are_published_but_not_ended_on() {
+        // Mainnet's first Gloas period, 1,975: two blocks in it, then one in 1,976.
+        let gloas = 1_975 * SLOTS_PER_PERIOD;
+        let mut p = Publisher::new(1, State::default()).unwrap();
+        let (h0, b0) = block(30_000_000, gloas + 5, B256::ZERO);
+        run(&mut p, &h0, &b0).unwrap();
+        let (h1, b1) = block(30_000_001, gloas + 7, h0.hash_slow());
+        run(&mut p, &h1, &b1).unwrap();
+        let (next, body) = block(30_000_002, gloas + SLOTS_PER_PERIOD, h1.hash_slow());
+        // Its entries have the 14 siblings of a bid's parent hash; a Fulu entry is refused.
+        let entry = |siblings: usize| {
+            let mut e = vec![None; SLOTS_PER_PERIOD as usize];
+            for slot in [5, 7] {
+                e[slot] = Some(Entry {
+                    beacon_block_root: B256::repeat_byte(1),
+                    roots_branch: vec![
+                        B256::repeat_byte(2);
+                        super::super::beacon::ROOTS_BRANCH_SUMMARIES
+                    ],
+                    execution_branch: vec![B256::repeat_byte(3); siblings],
+                });
+            }
+            e
+        };
+        assert!(p.period(&next, 1_975, &entry(12)).is_err());
+        // An end after a Gloas block is refused, before and after its period's record.
+        let e = p.can_end().unwrap_err().to_string();
+        assert!(e.contains("Gloas block"), "{e}");
+        let planned = p.period(&next, 1_975, &entry(14)).unwrap();
+        assert_eq!(planned.files[0].data.len(), ENTRY_SIZE * 8192);
+        p.commit(planned.state);
+        assert!(p.end(&next).is_err());
+        run(&mut p, &next, &body).unwrap();
+        // The last block before Gloas can be ended on: its own slot's entry proves it.
+        let mut p = Publisher::new(1, State::default()).unwrap();
+        let (h, b) = block(29_999_999, gloas - 1, B256::ZERO);
+        run(&mut p, &h, &b).unwrap();
+        p.can_end().unwrap();
     }
 
     #[test]

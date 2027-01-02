@@ -350,7 +350,9 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   receipts file → `Receipt[]`, both files checked against the header; the class adds
   `file`, a copy), `blocks1_tx` (header RLP, body file, receipts file, position → that
   transaction and its receipt, both files checked as above). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
-  `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
+  `b1_summaries`, `b1_route` (period path, the next block's header record for a Gloas block, walk, stale or
+  out of window), `b1_route_child` and `b1_check_period_child` (a Gloas block, through the
+  entry of the next block's slot),
   `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
   `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
   `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →

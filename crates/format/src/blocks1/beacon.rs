@@ -23,7 +23,13 @@ pub enum Fork {
     Deneb,
     Electra,
     Fulu,
+    /// ePBS: a beacon block carries a builder's bid, not a payload. Its entry proves the
+    /// bid's `parent_block_hash`, the execution block before the slot's own
+    /// (`docs/blocks1.md`, "Gloas").
     Gloas,
+    /// A fork after Gloas that a beacon node schedules and this build has no layout for
+    /// ([`BeaconEras::stop_before`]): nothing of it is hashed or verified.
+    Later,
 }
 
 impl Fork {
@@ -36,22 +42,27 @@ impl Fork {
             Fork::Electra => "electra",
             Fork::Fulu => "fulu",
             Fork::Gloas => "gloas",
+            Fork::Later => "a fork after gloas",
         }
     }
 
-    /// Generalized index of the execution block hash in `BeaconBlock`: `body` is field 4 of
-    /// five (index 12), then the path in the body (`docs/blocks1.md`, the table under
-    /// "Historical summaries").
+    /// Generalized index of the execution block hash an entry proves in `BeaconBlock`: `body`
+    /// is field 4 of five (index 12), then the path in the body (`docs/blocks1.md`, the table
+    /// under "Historical summaries"). Up to Fulu it is the hash of the slot's own payload; in
+    /// Gloas the hash of the execution block **before** it ([`BeaconEras::proves_parent`]).
     pub fn execution_gindex(self) -> u64 {
         // In the body: Bellatrix and Capella `execution_payload` (9 of 16) `.block_hash` (12 of
         // 16); Deneb to Fulu the payload has 17 fields (32 leaves); Gloas
-        // `signed_execution_payload_bid.message.parent_block_hash`, Myotis's
-        // `EXECUTION_BLOCK_HASH_GINDEX_GLOAS`: the bid's parent, an earlier slot's payload,
-        // not this slot's (`docs/blocks1.md`, "Gloas"). Refused until that rule is written.
+        // `signed_execution_payload_bid.message.parent_block_hash`, the consensus specs'
+        // `EXECUTION_BLOCK_HASH_GINDEX_GLOAS` (and Myotis's): the body is a progressive
+        // container of 13 fields (the bid is field 10: the active-fields mix-in, past the
+        // subtrees of 1 and 4, leaf 5 of the subtree of 16), `message` is field 0 of two, and
+        // `parent_block_hash` field 0 of the bid, a progressive container too. `Later` has no
+        // layout: [`branch_lengths`] refuses it before this index is used.
         let in_body: u64 = match self {
             Fork::Bellatrix | Fork::Capella => 412,
             Fork::Deneb | Fork::Electra | Fork::Fulu => 812,
-            Fork::Gloas => 2856,
+            Fork::Gloas | Fork::Later => 2856,
         };
         let depth = depth(in_body);
         12 * (1 << depth) + (in_body - (1 << depth))
@@ -79,14 +90,22 @@ pub struct BeaconEras {
 }
 
 impl BeaconEras {
-    /// Stops blocks1 before `slot`, the first slot of a fork it does not hash (Gloas, or any
-    /// later fork a beacon node schedules): it then takes no block of the period that fork
-    /// starts in, and ends at the boundary before it. Kept as a Gloas entry.
+    /// Stops blocks1 before `slot`, the first slot of a fork it does not hash (any fork after
+    /// Gloas that a beacon node schedules): it then takes no block of the period that fork
+    /// starts in, and ends at the boundary before it. Kept as a [`Fork::Later`] entry.
     pub fn stop_before(&mut self, slot: u64) {
-        if self.fork_at(slot) < Some(Fork::Gloas) {
+        if self.fork_at(slot) < Some(Fork::Later) {
             self.forks.retain(|(_, s)| *s < slot);
-            self.forks.push((Fork::Gloas, slot));
+            self.forks.push((Fork::Later, slot));
         }
+    }
+
+    /// Whether the execution block of `slot` is proven by the entry of the **next** execution
+    /// block's slot instead of its own: from Gloas on, where a beacon block commits to a bid
+    /// whose payload may never be revealed, and only the next bid's `parent_block_hash` shows
+    /// that it became part of the chain (`docs/blocks1.md`, "Gloas").
+    pub fn proves_parent(&self, slot: u64) -> bool {
+        self.fork_at(slot) >= Some(Fork::Gloas)
     }
 
     pub fn mainnet() -> Self {
@@ -102,6 +121,29 @@ impl BeaconEras {
                 (Fork::Deneb, epoch(269_568)),
                 (Fork::Electra, epoch(364_032)),
                 (Fork::Fulu, epoch(411_392)),
+                // 2027-01-26 14:40:23 UTC, the first slot of period 1,975 (consensus-specs
+                // v1.7.3, `configs/mainnet.yaml`).
+                (Fork::Gloas, epoch(505_600)),
+            ],
+        }
+    }
+
+    /// Sepolia, which blocks1 is tested against: in Gloas since epoch 353,024 (2026-10-06),
+    /// the first slot of period 1,379.
+    pub fn sepolia() -> Self {
+        let epoch = |e: u64| e * 32;
+        Self {
+            genesis_time: 1_655_733_600,
+            seconds_per_slot: 12,
+            merge_block: 1_450_409,
+            capella_period: 222,
+            forks: vec![
+                (Fork::Bellatrix, epoch(100)),
+                (Fork::Capella, epoch(56_832)),
+                (Fork::Deneb, epoch(132_608)),
+                (Fork::Electra, epoch(222_464)),
+                (Fork::Fulu, epoch(272_640)),
+                (Fork::Gloas, epoch(353_024)),
             ],
         }
     }
@@ -110,6 +152,7 @@ impl BeaconEras {
     pub fn for_chain(chain_id: u64) -> Result<Self> {
         match chain_id {
             1 => Ok(Self::mainnet()),
+            11_155_111 => Ok(Self::sepolia()),
             _ => bail!("blocks1 does not know the beacon chain of chain {chain_id} yet"),
         }
     }
@@ -151,13 +194,13 @@ impl BeaconEras {
     }
 }
 
-/// The lengths of an entry's two branches under `anchor` at `fork`. Gloas is refused until
-/// blocks1 has a rule that a bid's payload was revealed (`docs/blocks1.md`, "Gloas").
+/// The lengths of an entry's two branches under `anchor` at `fork`. A fork after Gloas is
+/// refused: this build has no layout for it.
 fn branch_lengths(anchor: Anchor, fork: Fork) -> Result<(usize, usize)> {
     ensure!(
-        fork != Fork::Gloas,
-        "Gloas slots are not verified yet: a bid's block hash does not show that its payload \
-         was revealed"
+        fork != Fork::Later,
+        "slots of a fork after Gloas are not verified: this build does not know its beacon \
+         block layout"
     );
     let roots = match anchor {
         Anchor::HistoricalSummaries => ROOTS_BRANCH_SUMMARIES,
@@ -244,8 +287,13 @@ impl Entry {
         }))
     }
 
-    /// Checks that `block_hash` is the execution block of `slot` under `block_summary_root`,
-    /// `historical_summaries[period − capella_period].block_summary_root`.
+    /// Checks `block_hash` against the beacon block of `slot` under `block_summary_root`,
+    /// `historical_summaries[period − capella_period].block_summary_root`: up to Fulu that it
+    /// is the execution block of `slot`; in Gloas that it is the execution block the bid of
+    /// `slot` builds on (its `parent_block_hash`), which is the canonical execution block
+    /// before `slot`'s own. So a Gloas block is checked against the entry of the next
+    /// execution block's slot, never its own ([`BeaconEras::proves_parent`]): a caller that
+    /// passed a block's own Gloas slot would be told that its **parent** is that block.
     pub fn verify_summaries(
         &self,
         block_hash: &B256,
@@ -457,19 +505,58 @@ mod tests {
     }
 
     #[test]
-    fn gloas_is_refused_until_it_has_a_rule() {
+    fn a_fork_after_gloas_is_refused() {
         let (hash, entry, root) = period(8_626_176, Fork::Deneb);
-        let e = Entry::decode(&[1; ENTRY_SIZE], Anchor::HistoricalSummaries, Fork::Gloas);
-        assert!(format!("{:#}", e.unwrap_err()).contains("Gloas"));
+        let e = Entry::decode(&[1; ENTRY_SIZE], Anchor::HistoricalSummaries, Fork::Later);
+        assert!(format!("{:#}", e.unwrap_err()).contains("after Gloas"));
         assert!(
             entry
-                .encode(Anchor::HistoricalSummaries, Fork::Gloas)
+                .encode(Anchor::HistoricalSummaries, Fork::Later)
                 .is_err()
         );
         assert!(
             entry
-                .verify_summaries(&hash, 8_626_176, Fork::Gloas, &root)
+                .verify_summaries(&hash, 8_626_176, Fork::Later, &root)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn gloas_starts_a_period_and_its_entries_prove_the_parent() {
+        let m = BeaconEras::mainnet();
+        // Epoch 505,600 is the first slot of period 1,975, at 2027-01-26 14:40:23 UTC.
+        let gloas = 505_600 * 32;
+        assert_eq!(gloas, 1_975 * SLOTS_PER_PERIOD);
+        assert_eq!(m.genesis_time + 12 * gloas, 1_800_974_423);
+        assert_eq!(m.fork_at(gloas - 1), Some(Fork::Fulu));
+        assert_eq!(m.fork_at(gloas), Some(Fork::Gloas));
+        assert!(!m.proves_parent(gloas - 1) && m.proves_parent(gloas));
+        let s = BeaconEras::for_chain(11_155_111).unwrap();
+        assert_eq!(353_024 * 32, 1_379 * SLOTS_PER_PERIOD);
+        assert_eq!(s.fork_at(1_379 * SLOTS_PER_PERIOD), Some(Fork::Gloas));
+        assert_eq!(56_832 * 32 / SLOTS_PER_PERIOD, s.capella_period);
+        // A fork a node schedules after Gloas stops blocks1 there, and proves nothing.
+        let mut later = m.clone();
+        later.stop_before(gloas + 10 * SLOTS_PER_PERIOD);
+        assert_eq!(
+            later.fork_at(gloas + 10 * SLOTS_PER_PERIOD),
+            Some(Fork::Later)
+        );
+        assert_eq!(later.fork_at(gloas), Some(Fork::Gloas));
+        // A Gloas entry is as long as the bid's parent hash is deep, and verifies as any other.
+        let slot = gloas + 77;
+        let (parent, entry, root) = period(slot, Fork::Gloas);
+        assert_eq!(entry.execution_branch.len(), 14);
+        let bytes = entry
+            .encode(Anchor::HistoricalSummaries, Fork::Gloas)
+            .unwrap();
+        let decoded = Entry::decode(&bytes, Anchor::HistoricalSummaries, Fork::Gloas)
+            .unwrap()
+            .unwrap();
+        decoded
+            .verify_summaries(&parent, slot, Fork::Gloas, &root)
+            .unwrap();
+        // Read as a Fulu entry, two siblings are in the padding.
+        assert!(Entry::decode(&bytes, Anchor::HistoricalSummaries, Fork::Fulu).is_err());
     }
 }
