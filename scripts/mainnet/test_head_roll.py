@@ -317,11 +317,57 @@ class HeadRoll(Base):
         self.assertIn("more than the 40.0000 xBZZ", self.mail_list()[0])
 
     def test_wallet_floor(self):
-        self.bee.bzz = 520 * 10**16
+        self.bee.bzz = 120 * 10**16
         self.bee.batch(OLD, fill=0.9)
         self.run_script()
         self.assertEqual(self.bee.bought, [])
-        self.assertIn("500.0000 xBZZ", self.mail_list()[0])
+        self.assertIn("100.0000 xBZZ", self.mail_list()[0])
+
+    def topups(self, text):
+        os.makedirs(os.path.join(self.dir, "topup"), exist_ok=True)
+        with open(os.path.join(self.dir, "topup", "ledger.json"), "w") as f:
+            f.write(text)
+
+    def test_unsettled_top_ups_are_set_aside(self):
+        x = 10**16
+        self.bee.batch(OLD, fill=0.9)
+        self.bee.bzz = 200 * x  # a head batch is about 27.6
+        now = int(time.time())
+        for status, ago, buys in (("pending", 60, False), ("unknown", 86400, False),
+                                  ("unknown", 37 * 3600, True)):
+            with self.subTest(status=status, ago=ago):
+                self.topups(json.dumps({"topups": [{"status": status, "cost": str(76 * x), "at": now - ago}]}))
+                self.run_script()
+                self.assertEqual(len(self.bee.bought), int(buys))
+        self.assertIn("76.0000 xBZZ set aside for top-ups", " ".join(self.mail_list()[0].split()))
+
+    def test_done_and_refused_top_ups_are_not_set_aside(self):
+        self.bee.batch(OLD, fill=0.9)
+        self.bee.bzz = 130 * 10**16
+        self.topups(json.dumps({"topups": [{"status": s, "cost": str(76 * 10**16), "at": int(time.time())}
+                                           for s in ("done", "refused")]}))
+        self.run_script()
+        self.assertEqual(len(self.bee.bought), 1)
+
+    def test_no_top_up_ledger_buys_and_says_so(self):
+        self.bee.batch(OLD, fill=0.9)
+        self.bee.bzz = 130 * 10**16
+        r = self.run_script()
+        self.assertEqual(len(self.bee.bought), 1)
+        self.assertIn("no top-up ledger", r.stdout)
+
+    def test_unreadable_top_up_ledger_refuses_and_mails(self):
+        self.bee.batch(OLD, fill=0.9)
+        for text in ("{", "[]", '{"topups": [{}]}'):
+            with self.subTest(text=text):
+                self.topups(text)
+                self.run_script()
+                self.assertEqual(self.bee.bought, [])
+        self.assertEqual(len(self.mail_list()), 1)  # once a day
+        self.assertIn("cannot be read", self.mail_list()[0])
+        os.remove(os.path.join(self.dir, "topup", "ledger.json"))
+        self.run_script()
+        self.assertEqual(len(self.bee.bought), 1)
 
     def test_limits_at_fixed_times(self):
         import importlib.util
@@ -345,11 +391,11 @@ class HeadRoll(Base):
         self.assertEqual(hr.refusal(one, 30 * x, wallet, 10**18, jan25 + 5 * 86400 - 1)[0], "gap")
         self.assertEqual(hr.refusal(one, 30 * x, wallet, 10**18, jan25 + 5 * 86400), (None, None))
         self.assertEqual(hr.refusal(led((jan25, 30, "refused")), 30 * x, wallet, 10**18, jan25 + 1), (None, None))
-        # 40 a purchase, 500 kept, gas.
+        # 40 a purchase, 100 kept, gas.
         self.assertEqual(hr.refusal(led(), 40 * x + 1, wallet, 10**18, feb1)[0], "max-buy")
         self.assertEqual(hr.refusal(led(), 40 * x, wallet, 10**18, feb1), (None, None))
-        self.assertEqual(hr.refusal(led(), 30 * x, 529 * x, 10**18, feb1)[0], "floor")
-        self.assertEqual(hr.refusal(led(), 30 * x, 530 * x, 10**18, feb1), (None, None))
+        self.assertEqual(hr.refusal(led(), 30 * x, 129 * x, 10**18, feb1)[0], "floor")
+        self.assertEqual(hr.refusal(led(), 30 * x, 130 * x, 10**18, feb1), (None, None))
         self.assertEqual(hr.refusal(led(), 30 * x, wallet, 10**15 - 1, feb1)[0], "gas")
 
     def test_lost_answer_is_found_as_recovered(self):

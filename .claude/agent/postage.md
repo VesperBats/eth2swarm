@@ -118,8 +118,12 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
        days at the price of its purchase, labelled `eth2swarm mainnet head #<n>`. It serves
        the head only.
      - Limits: at most 40 xBZZ a purchase, at least 5 days between purchases, at most 160 xBZZ
-       in a calendar month (UTC), and 500 xBZZ always left in the node wallet. A purchase a
-       limit refuses is not made.
+       in a calendar month (UTC), and 100 xBZZ always left in the node wallet, after what
+       unsettled top-ups of the last 36 hours of `batch-topup.py` (next exception) may still
+       take is set aside (one mined later than that can take the wallet below); while
+       that script's ledger exists and cannot be read, nothing is bought (proposed 2026-12-29,
+       the owner's yes pending; before: 500 xBZZ, nothing set aside). A purchase a limit refuses
+       is not made.
      - Every purchase is written to its ledger (`head-roll/ledger.json` in the run
        directory that holds `batch-head`) before it is sent, and completed after. That ledger is the record of these batches
        under rules 3 and 4, and the approval is the answer of rules 1 and 4 for them.
@@ -135,7 +139,39 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
        otherwise reads its ledger and journal only.
      - Other settings need a new approval. The node's other batches get mail alerts only
        (under 3 days left, or 90 % full); buying, topping up or diluting one stays the
-       owner's.
+       owner's, the top-ups of the next exception aside.
+   - **Exception: the small mainnet batches (proposed 2026-12-29, the owner's yes pending; not
+     in force before it).** On devcon1 only, `scripts/mainnet/batch-topup.py` (timer
+     `e2s-batch-topup`; docs/rolling-batches.md, *The small batches' top-up*) tops up five
+     batches by itself, through devcon1's Bee, with these settings and no others:
+     - The batches the files `batch-webapp` (depth 18), `batch-lc1` (19), `batch-tx1` (22),
+       `batch-addr1` (24) and `batch-control1` (21) of the run directory name, in this order
+       of priority. A file that names a batch of another depth, a mutable one, or one that
+       another batch file names too is refused. Never the head batch, a replaced
+       `batch-<index>.<n>` or any other batch.
+     - It checks daily, and tops up a batch that lives less than 10 days more, by 15 days at
+       the price of the top-up.
+     - Limits: at most 100 xBZZ a top-up at depth 24 and half of it for each depth less (tx1
+       25, control1 12.5, lc1 3.125, webapp 1.5625), at least 7 days between two top-ups of
+       the same batch, at most 300 xBZZ in a calendar month (UTC; the head's 160 are apart),
+       and always left in the node wallet: 100 xBZZ and the price of the next head batch (depth
+       23, 9 days, at the current price), after its own unsettled top-ups of
+       the last 7 days and head purchases of the last 36 hours are set aside. A top-up a limit refuses is not made; when the month's sum, the wallet or its
+       xDAI does not reach for one batch, those after it are refused too.
+     - Every top-up is written to its ledger (`topup/ledger.json` in the run directory) before
+       it is sent, and is settled from the batch's amount or lifetime on the node, never by
+       sending it again. One with an unclear answer counts as spent.
+     - It mails the owner on every top-up, refusal and error, the same refusal or error at
+       most once a day, and warns when the wallet above its 100 xBZZ covers less than 14 days
+       of these batches and the head, or a batch nears its publisher's stop. It never buys or
+       dilutes.
+     - It is the owner's own unit, with no agent in the loop: the owner installs, enables and
+       updates it, from a copy outside the checkout the other units run from. An agent
+       session never enables or starts it and never runs the script against a real node,
+       `DRY_RUN=1` included; it runs it only through its tests against a fake Bee, and
+       otherwise reads its ledger and journal only.
+     - Which batch an index uses stays the owner's answer under rules 1, 2 and 4: a top-up
+       gives no batch to an upload. Other settings or another batch need a new approval.
 4. **An answer covers what it names.** It covers the batches it names for that index in
    that work item: uploads in this conversation, further units of the same index in it,
    and every resume of those uploads, in any conversation.

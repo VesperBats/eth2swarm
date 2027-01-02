@@ -8,7 +8,9 @@ least 75 % full, less than 2 days left, or is unknown to the node, it buys a new
 depth-23 batch for 9 days, writes its ID to batch-head (the old ID moves to the first free
 batch-head.<n>) and restarts e2s-mainnet-head. Within the limits the owner approved
 (2026-12-21): at most 40 xBZZ a purchase, 5 days between purchases, 160 xBZZ in a calendar
-month (UTC), and 500 xBZZ always left in the node wallet. It never tops up or dilutes.
+month (UTC), and 100 xBZZ always left in the node wallet, after what a top-up of
+batch-topup.py may still take is set aside (both proposed on 2026-12-29; 500 before). It never
+tops up or dilutes.
 
 Resumable: every purchase is written to the ledger ($STATE/ledger.json) as `pending`
 before the node is asked, and as `bought` after. A run that finds one pending looks for
@@ -41,8 +43,8 @@ import time
 import urllib.error
 import urllib.request
 
-# The settings the owner approved, 2026-12-21. Not read from the environment: other
-# settings need a new approval (.claude/agent/postage.md, rule 3).
+# The settings the owner approved, 2026-12-21 (FLOOR: proposed 2026-12-29). Not read
+# from the environment: other settings need a new approval (.claude/agent/postage.md, rule 3).
 DEPTH = 23
 DAYS = 9
 RENEW_FILL = 0.75  # of the fullest bucket's 2^(depth-16) chunks
@@ -50,7 +52,7 @@ RENEW_SECS = 2 * 86400
 MAX_BUY = 40 * 10**16  # PLUR (1 xBZZ = 10^16 PLUR)
 MIN_GAP_SECS = 5 * 86400
 MAX_MONTH = 160 * 10**16
-FLOOR = 500 * 10**16
+FLOOR = 100 * 10**16
 MIN_GAS_WEI = 10**15  # 0.001 xDAI
 CHAIN = 100  # Gnosis Chain; anything else is no Swarm mainnet node
 BLOCK_SECS = 5
@@ -61,6 +63,7 @@ BUY_WAIT = 15 * 60  # the node answers a purchase once its transactions are in b
 SETTLE_SECS = BUY_WAIT + 25 * 60
 EXPIRY_MARGIN = 3600  # a head batch the node does not know: bought for from an hour before it was due to end
 USABLE_WAIT = 10 * 60  # a bought batch is waited for this long in the run that bought it
+ASIDE_SECS = 36 * 3600  # an unsettled top-up is set aside this long, as in batch-topup.py
 REPEAT_SECS = 86400  # the same refusal or error is mailed again after this long
 
 # Required: on devcon1 the run directory is /data/e2s/eth2swarm-mainnet (the unit sets it).
@@ -74,6 +77,7 @@ SYSTEMCTL = shlex.split(os.environ.get("SYSTEMCTL", "systemctl --user"))
 HEAD_UNIT = os.environ.get("HEAD_UNIT", "e2s-mainnet-head")
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 HEAD_FILE = os.path.join(DIR, "batch-head")
+TOPUP_LEDGER = os.path.join(DIR, "topup", "ledger.json")  # batch-topup.py's
 LEDGER = os.path.join(STATE, "ledger.json")
 MAILED = os.path.join(STATE, "mailed.json")
 UNSENT = os.path.join(STATE, "unsent")  # mails the mail command refused, sent at a later run
@@ -381,6 +385,22 @@ def settle(ledger, p):
     return False
 
 
+def topups_unsettled(now):
+    """What top-ups of batch-topup.py may still take from the wallet: its `pending` and
+    `unknown` ones of the last ASIDE_SECS. No ledger: it is not installed or has sent
+    none, so nothing. A ledger that cannot be read raises ValueError."""
+    try:
+        with open(TOPUP_LEDGER) as f:
+            topups = json.load(f)["topups"]
+        return sum(int(t["cost"]) for t in topups
+                   if t["status"] in ("pending", "unknown") and now - t["at"] <= ASIDE_SECS)
+    except FileNotFoundError:
+        log("no top-up ledger (%s): nothing set aside for top-ups" % TOPUP_LEDGER)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError("%s cannot be read: %r" % (TOPUP_LEDGER, e)) from e
+
+
 def buy(ledger, why):
     status, wallet = bee("GET", "/wallet")
     if status != 200:
@@ -397,7 +417,16 @@ def buy(ledger, why):
     amount = price * (DAYS * 86400 // BLOCK_SECS)
     cost = amount << DEPTH
     now = time.time()
-    key, why_not = refusal(ledger, cost, int(wallet["bzzBalance"]), int(wallet["nativeTokenBalance"]), now)
+    try:
+        aside = topups_unsettled(now)
+    except ValueError as e:
+        key, why_not = "topup-ledger", ("what batch-topup.py has under way is not known (%s); "
+                                        "repair or restore that file; moved away, the top-ups' month and 7 days start again" % e)
+    else:
+        key, why_not = refusal(ledger, cost, int(wallet["bzzBalance"]) - aside,
+                               int(wallet["nativeTokenBalance"]), now)
+        if key == "floor" and aside:
+            why_not += " (%s set aside for top-ups not seen on the node yet, %s)" % (xbzz(aside), TOPUP_LEDGER)
     if why_not:
         log("refused: " + why_not)
         mail("REFUSED", "no new head batch",
