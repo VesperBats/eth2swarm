@@ -592,6 +592,21 @@ mod tests {
         }
     }
 
+    /// The catalog's list of what a reader knows: a kind missing there would make it skip an
+    /// entry it can read.
+    #[test]
+    fn the_catalog_knows_every_kind() {
+        let mut kinds: Vec<u64> = include_str!("layout.rs")
+            .lines()
+            // Of any visibility; not this line, which has quotes.
+            .filter(|l| !l.contains('"'))
+            .filter_map(|l| l.split_once("const KIND_")?.1.split_once("u8 = "))
+            .map(|(_, v)| v.trim_end_matches(';').parse().unwrap())
+            .collect();
+        kinds.sort();
+        assert_eq!(kinds, crate::catalog::Dataset::Control1.known_kinds());
+    }
+
     #[test]
     fn identifiers_name_the_base() {
         assert_eq!(part_id(1, 9, BASE), keccak256("eth:1:control1:9:base"));

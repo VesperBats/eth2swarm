@@ -3,8 +3,12 @@ use std::time::Duration;
 
 use alloy::primitives::B256;
 use alloy::signers::local::PrivateKeySigner;
-use ethswarm_verify::addr::layout::HeadRecord;
+use ethswarm_verify::addr::layout::{BucketBody, HeadRecord};
+use ethswarm_verify::addr::tip;
 use ethswarm_verify::blocks1::layout as blocks1;
+use ethswarm_verify::chain::ChainSpec;
+use ethswarm_verify::lc1::record::{Kind, Record, identifier};
+use ethswarm_verify::lc1::verify::optimistic_block;
 use ethswarm_verify::{feed, tx1};
 use serde_json::{Value, json};
 
@@ -325,4 +329,91 @@ fn an_update_names_its_file() {
         feed::decode_update(&feed::encode_update(9, &r)).unwrap(),
         (9, r)
     );
+}
+
+/// addr1's tip index is listed once its publisher writes anchors: one of a block that its
+/// own optimistic records name.
+#[tokio::test]
+async fn a_tip_index_is_read_before_it_is_listed() {
+    let dir = tempdir();
+    let bee = start_default(dir.to_path_buf()).await;
+    let batch = bee.default_batch("t").await.unwrap();
+    let key = PrivateKeySigner::random();
+    let spec = ChainSpec::known(1).unwrap();
+    // Mainnet's update signed at this slot (testdata/lc1).
+    let slot = 15_805_532;
+    let now = spec.genesis_time + (slot + 3) * spec.seconds_per_slot;
+    let entry = json!({"movedTo": null, "datasets": [
+        {"dataset": "addr1-tip", "chain": 1, "owner": key.address(), "status": "live",
+         "kinds": [7, 8], "rolling": true},
+        {"dataset": "head", "chain": 1, "owner": key.address(), "status": "live",
+         "kinds": [18, 27], "rolling": true}]});
+    // Its own entry only: the head's is checked by its records.
+    let run =
+        async |v: &Value| check::entries(&bee, &bee, &list(v).unwrap().entries[..1], now).await;
+    for (at, value) in [
+        ("/datasets/0/status", json!("retiring")),
+        ("/datasets/0/owner", json!(Address::ZERO)),
+        ("/datasets/1/status", json!("retiring")),
+        ("/datasets/1/chain", json!(100)),
+    ] {
+        let mut v = entry.clone();
+        *v.pointer_mut(at).unwrap() = value;
+        assert!(error(list(&v)).contains("beside the live head"), "{at}");
+    }
+    let none = "no anchor of a block of the last 64 slots";
+    assert!(error(run(&entry).await).contains(none));
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testdata/lc1/optimistic-mainnet-15805532.ssz"
+    );
+    let ssz = std::fs::read(path).unwrap();
+    let record = Record::build(
+        Kind::Optimistic,
+        slot,
+        [6, 0, 0, 0],
+        &ssz,
+        &mut |_, _, _| Ok(()),
+    );
+    let id = identifier(1, Kind::Optimistic, slot);
+    put(&bee, &batch, &key, id, record.unwrap().encode().unwrap()).await;
+    // The head without its index.
+    assert!(error(run(&entry).await).contains(none));
+
+    let (n, hash) = optimistic_block(&spec, &ssz).unwrap();
+    let block = n.unwrap();
+    // The hashes of the other pieces do not matter here.
+    let named = |hash| tip::Named { hash, buckets: 1 };
+    let (groups, blocks) = tip::shape(block);
+    let mut anchor = tip::Anchor {
+        roles: tip::TIP_ROLES,
+        block,
+        below: B256::repeat_byte(1),
+        groups: (0..groups).map(|_| named(B256::repeat_byte(2))).collect(),
+        blocks: (0..blocks).map(|_| named(B256::repeat_byte(3))).collect(),
+    };
+    let last = anchor.blocks.last_mut().or(anchor.groups.last_mut());
+    last.unwrap().hash = hash;
+    let id = tip::anchor_id(1, tip::TIP_ROLES, &hash);
+    put(&bee, &batch, &key, id, anchor.encode().unwrap()).await;
+    // An anchor whose piece has no bucket.
+    assert!(error(run(&entry).await).contains("bucket 0 of the tip index's block"));
+
+    let piece = anchor.pieces()[0];
+    let bucket = tip::Bucket {
+        roles: tip::TIP_ROLES,
+        level: piece.level,
+        last: piece.last,
+        bucket: 0,
+        body: BucketBody::Inline(vec![]),
+    };
+    let id = tip::bucket_id(1, tip::TIP_ROLES, piece.level, &hash, 0);
+    put(&bee, &batch, &key, id, bucket.encode().unwrap()).await;
+    run(&entry).await.unwrap();
+    for (kinds, why) in [(json!([8]), "kind 7"), (json!([7]), "kind 8")] {
+        let mut v = entry.clone();
+        v["datasets"][0]["kinds"] = kinds;
+        assert!(error(run(&v).await).contains(why), "{why}");
+    }
 }

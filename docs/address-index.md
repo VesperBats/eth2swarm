@@ -1018,6 +1018,9 @@ measured 3 µxBZZ a chunk the pushes cost about 7.5 xBZZ a month.
 
 - **Long non-finality.** An anchor covers over 1.5 hours; beyond that a reader follows the
   chain of anchors, one more read per 512 blocks.
+- **Whether to read it** is the release's word (`addrTip`), not yet the catalog's: the explorer
+  does not look for an `addr1-tip` entry ([catalog-feed.md](catalog-feed.md), *An entry*). Where
+  the catalog names another head owner, the two can disagree.
 - **Several publishers.** Pieces and anchors are as deterministic as finalized slices, so the
   comparison under *Verification* applies to them as well.
 

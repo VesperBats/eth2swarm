@@ -27,10 +27,11 @@ pub enum Dataset {
     State1,
     Control1,
     Head,
+    Addr1Tip,
 }
 
 impl Dataset {
-    pub const ALL: [Dataset; 7] = [
+    pub const ALL: [Dataset; 8] = [
         Dataset::Lc1,
         Dataset::Blocks1,
         Dataset::Tx1,
@@ -38,6 +39,7 @@ impl Dataset {
         Dataset::State1,
         Dataset::Control1,
         Dataset::Head,
+        Dataset::Addr1Tip,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl Dataset {
             Dataset::State1 => "state1",
             Dataset::Control1 => "control1",
             Dataset::Head => "head",
+            Dataset::Addr1Tip => "addr1-tip",
         }
     }
 
@@ -74,6 +77,9 @@ impl Dataset {
             Dataset::Control1 => &[50, 51, 52],
             // lc1's optimistic records, blocks1's tip records, plain and packed.
             Dataset::Head => &[18, 27, 29],
+            // The anchor and the bucket. An entry of its own, not in the head's: a reader
+            // without the index keeps the newest blocks.
+            Dataset::Addr1Tip => &[7, 8],
         }
     }
 }
@@ -116,7 +122,7 @@ pub enum Coverage {
         accounts: bool,
         storage: bool,
     },
-    /// head: the newest blocks only.
+    /// head, addr1-tip: the newest blocks only.
     Newest,
 }
 
@@ -243,7 +249,7 @@ fn entry(v: &Value, dataset: Dataset, status: Status) -> Result<Entry> {
                 storage: versions("storage")?,
             }
         }
-        Dataset::Head => Coverage::Newest,
+        Dataset::Head | Dataset::Addr1Tip => Coverage::Newest,
     };
     let kinds = v["kinds"]
         .as_array()
@@ -494,6 +500,38 @@ mod tests {
         accounted.extend(STATE1_NOT_READ_YET);
         accounted.sort();
         assert_eq!(kinds, accounted);
+    }
+
+    /// The same of addr1's tip index: every `const KIND_…` of `src/addr/tip.rs`.
+    #[test]
+    fn knows_every_kind_of_addr1s_tip_index() {
+        let source = include_str!("addr/tip.rs");
+        let mut kinds: Vec<u64> = source
+            .lines()
+            .filter_map(|l| l.split_once("const KIND_")?.1.split_once("u8 = "))
+            .map(|(_, v)| v.trim_end_matches(';').parse().unwrap())
+            .collect();
+        kinds.sort();
+        assert_eq!(kinds, Dataset::Addr1Tip.known_kinds());
+    }
+
+    /// A reader that does not know the tip index loses its entry, not the head's.
+    #[test]
+    fn the_tip_index_is_an_entry_of_its_own() {
+        let mut v = example();
+        let mut tip = v["datasets"][4].clone();
+        tip["dataset"] = json!("addr1-tip");
+        tip["kinds"] = json!([7, 8, 99]);
+        v["datasets"].as_array_mut().unwrap().push(tip);
+        let c = read(&v).unwrap();
+        let tip = c.entries.last().unwrap();
+        assert_eq!(
+            (tip.dataset, &tip.coverage),
+            (Dataset::Addr1Tip, &Coverage::Newest)
+        );
+        assert_eq!(tip.unknown_kinds(), [99]);
+        assert_eq!(c.entries[4].dataset, Dataset::Head);
+        assert!(c.entries[4].unknown_kinds().is_empty());
     }
 
     #[test]

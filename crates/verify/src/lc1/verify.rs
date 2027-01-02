@@ -89,6 +89,20 @@ pub fn update_slots(spec: &ChainSpec, ssz: &[u8]) -> Result<(u64, u64)> {
     Ok((u.attested_header.beacon.slot, u.signature_slot))
 }
 
+/// The execution block an optimistic update names, its number (`None` in the Gloas shape) and
+/// hash, decoded in its fork's shape and not verified: for looking up what a publisher says
+/// it wrote beside it (`ethswarm catalog`).
+pub fn optimistic_block(spec: &ChainSpec, ssz: &[u8]) -> Result<(Option<u64>, B256)> {
+    let u = decode_shaped(
+        &fork_schedule(spec),
+        ssz,
+        OptimisticUpdate::decode_for,
+        |u| u.attested_header.beacon.slot,
+        "an optimistic update",
+    )?;
+    Ok(execution_of(&u.attested_header.execution))
+}
+
 /// What the store learned from a finality update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finality {

@@ -143,7 +143,7 @@ balances on Gnosis Chain gave that day:
 
 | Field | Meaning |
 |---|---|
-| `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*) |
+| `dataset` | the name in the records' identifiers (`eth:<chain>:<dataset>:…`), or `head`: the newest blocks, `lc1`'s optimistic records and `blocks1`'s tip records under one owner ([explorer-live.md](explorer-live.md), *Head blocks*); or `addr1-tip`: `addr1`'s tip index ([address-index.md](address-index.md), *Tip index*), an entry of its own under the head's owner, so that a reader without the index still takes the head's |
 | `chain` | the chain ID in the identifiers |
 | `owner` | the address that signs the records: `0x` and 40 hex digits, written in lower case; a reader ignores case |
 | `status` | `live`: grows with the chain. `ended`: complete, no longer grows. `retiring`: replaced by another entry and not extended; readable until `paidUntil` |
@@ -169,7 +169,8 @@ where several fit, and the first listed among equals:
   `last`, if any, is at or above `n`; for the newest state, the `live` entry with the newest `base`;
 - **`lc1`**: an entry whose `firstPeriod` is at or below the period of the app's checkpoint or
   saved state;
-- **`head`**: the `live` entry only.
+- **`head`** and **`addr1-tip`**: the `live` entry only. An `addr1-tip` of another owner than
+  the head's in use is not read: its anchors are of the blocks that head names.
 
 A reader that cannot read a dataset's `live` entry (it lists a kind the reader does not know)
 may take the `retiring` entry it replaces in its place, the head's included, for as long as
@@ -250,8 +251,9 @@ An update is written:
   `retiring`, for the overlap of *Settings*;
 - when a batch is bought, topped up or replaced, so that `paidUntil` stays right;
 - when a dataset ends;
-- at least two days before the first record of a new kind, counted from when the update reads
-  back, since readers fetch the feed once a day;
+- at least two days before the first record of a new kind in an entry, counted from when the
+  update reads back, since readers fetch the feed once a day. A new dataset needs no notice:
+  its entry is added once its records are there;
 - otherwise weekly (unless the key is kept off the host, *Settings*), so that an old `updated` shows a publisher that stopped.
 
 The publisher reads each origin record and each batch before it lists them, and refuses an
@@ -285,7 +287,10 @@ not public and never goes into the catalog; it is a separate, private file.
 ## Settings
 
 Confirmed by the owner on 2026-12-24, but for the batch, which is proposed when it is to be
-bought, and the notice of a new record kind, confirmed on 2026-12-26. None changes the format.
+bought, and the notice of a new record kind, confirmed on 2026-12-26 and on 2026-12-28 limited
+to a new kind in an entry. None changes the format. Also confirmed on 2026-12-28: `addr1-tip`
+is an entry of its own, and the rules for it, for readers (*An entry*) and for the publisher
+(*Publishing*, *The software*).
 
 | Setting | Value |
 |---|---|
@@ -293,7 +298,7 @@ bought, and the notice of a new record kind, confirmed on 2026-12-26. None chang
 | Key | a new one, on the host that runs the mainnet uploads, in a file of its own, with a copy in the owner's password manager; updates are automatic, weekly at least. The alternative, a key kept off that host and used by hand, was not taken: then there is no weekly update, and an old `updated` says nothing about the publisher. A stolen key cannot be taken back from the apps that ship it |
 | Overlap when a base or dataset is replaced | 14 days, or until the old batch runs out if that is earlier |
 | Overlap of two catalog versions | 90 days |
-| Notice of a new record kind | listed in `kinds` at least 2 days before its first record. Readers fetch the feed once a day, so that leaves a day for reads that fail |
+| Notice of a new record kind in an entry | listed in `kinds` at least 2 days before its first record. Readers fetch the feed once a day, so that leaves a day for reads that fail |
 | Batch | proposed: immutable, depth 18 (4 chunks a bucket; at 17 a third chunk in a bucket could block the next update), below the floor of 21 that `postage.md` sets where `ethswarm stamps plan` has not counted the load, a year: about 33 xBZZ at the price of 2026-12-22. An intent only: the full proposal (rule 2 there), with the counted load, follows when it is to be bought |
 
 ## The software
@@ -317,8 +322,12 @@ ethswarm --bee <node> catalog restamp --state <dir> --batch <new batch> --check-
   through `--check-bee` with every signature verified: blocks1's origin, its header record
   at `last` and, once ended, its end record; tx1's and addr1's origin and the head that
   ends at `last`; control1's likewise; lc1's update of `firstPeriod`, and that the period before is not there;
-  state1's origin and its base's head; an optimistic record of the head's last 64 slots. Every record
-  read must be of a kind in `kinds`. It does not check a state1's `last` or `versions`, nor that `kinds`
+  state1's origin and its base's head; an optimistic record of the head's last 64 slots, and for
+  `addr1-tip` the anchor of a block one of them names, with a bucket. An `addr1-tip` is listed
+  only as `live`, beside its owner's live `head`; while the index is out for longer than those
+  slots, its entry comes off the list, or no update is written. Every record read must be of a
+  kind in `kinds`, but for the head's optimistic records that `addr1-tip` is checked by: its
+  own `kinds` are 7 and 8. It does not check a state1's `last` or `versions`, nor that `kinds`
   is complete. The batches must be known to `--bee`; `paidUntil` is the day the first runs out.
   A batch that has run out stops the run, so an entry is taken off the list, or moved to
   another batch, before then.
