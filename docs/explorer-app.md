@@ -140,6 +140,11 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   for an address the next bases do not hold. With more than one base, the balance names
   the key whose base proved it. `Chain.wholeBase()` gives the first whole base the node has,
   for reads that need every account.
+- **Versions of another follower** (`state1Versions`, a list of owners, optional): read
+  where the base's own follower has no ready record within 8 slots of the head, as nodes
+  may hold different followers' versions. If none is that near, the one least far behind is
+  read, up to a day; without a head on the node, from the newest finalized block. The
+  answer names the owner, and its block and time are to be shown.
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md); verified from Swarm's postage records when
   the release names them, 2026-12-09, [lc1-postage.md](lc1-postage.md)): for each postage
@@ -378,6 +383,12 @@ Nothing in it asks an RPC node.
   block and must not sign or send on it unawares. Another block's state, `pending` and
   `earliest` are errors. It needs a whole base (`Chain.wholeBase`); blocks and logs whose
   blocks are named by number, and transactions, need none.
+- **Or one newer block.** `stateBlock({probes})` settles that block before the first read: the
+  newest version with contract storage that the address index covers and that is final
+  (`Chain.newestState`), or the base, and why. A state read of it that fails is an error,
+  never the base's value. Settled again, it moves to a newer block or stays where it was
+  (`kept` says why); without `probes` it goes to the base. A version costs a reader many more records than the base (about 100
+  for an account on 2026-12-25), so `baseCall` still runs a call at the base.
 - **Methods.** `eth_chainId`, `eth_blockNumber`, `eth_call`, `eth_getBalance`,
   `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getBlockByNumber` (hashes
   only), `eth_getTransactionByHash` (without the
@@ -391,8 +402,9 @@ Nothing in it asks an RPC node.
   an override) `-32602`. A revert is code 3 with its output.
 - **State that is still current.** The op `newestAccount({address})` gives the account at the
   newest block the node has a version for, and `unchanged`: its storage root and code hash
-  are the base's. Then every slot of that one contract read at the base is proved for the
-  newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
+  are those at block `since`, the state's block (the base's, or the one `stateBlock` settled
+  on, where `baseCall` is not covered). Then every slot of that one contract read there is
+  proved for the newer block too. Other contracts it uses (tokens, a proxy's implementation) are not covered.
 - **Logs after the state's block.** `latest` is the state's block for logs too, but a filter
   may name later blocks, up to the one the op `newestLogBlock()` gives: the newest that is
   verified and that addr1 covers. An app that shows them must say that they are newer than

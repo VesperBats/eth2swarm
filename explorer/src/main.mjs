@@ -1421,8 +1421,11 @@ function balanceLine(address) {
     el.className = '';
     if (!b) return el.remove();
     // A release with more than one state1 base says which key's base this was.
-    const by = (app.config.state1Sources?.length ?? 0) > 1 && b.owner ? [' from the state1 base of ', h('code', { title: b.owner }, short(b.owner, 4))] : [];
-    const at = ['as of block ', blockAt(b.block, b.timestamp), ...by];
+    // So does one read from another follower's versions, and one behind the head how far.
+    const base = (app.config.state1Sources ?? []).some((s) => s.owner === b.owner);
+    const by = b.owner && (!base || app.config.state1Sources.length > 1) ? [base ? ' from the state1 base of ' : ' from the versions of ', h('code', { title: b.owner }, short(b.owner, 4))] : [];
+    const late = b.behind > 300 ? ` (${count(Math.round(b.behind / 60))} minutes behind the head)` : '';
+    const at = ['as of block ', blockAt(b.block, b.timestamp), late, ...by];
     if (b.outside) el.append('Balance: not in the state data this explorer reads, which holds one sixteenth of the accounts (', ...at, ').');
     else if (!b.account) el.append('No account: the state proves this address empty ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
     else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, b.head ? ' (not final yet)' : '', ', verified.');

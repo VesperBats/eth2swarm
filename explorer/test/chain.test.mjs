@@ -2092,12 +2092,12 @@ test('balance: at the newest block with a stored version, finalized or from the 
   let clock = 1000;
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
-  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), timestamp: 1102, behind: 900 * 12 - 1102, head: true, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
   assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
   // At or below the finalized block: its header from blocks1.
   ready = { ...ready, block: 99, blockHash: hash(99) };
-  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), timestamp: 1099, behind: 900 * 12 - 1099, head: false, account: { nonce: 4n, balance: 5n, contract: false, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH }, owner: addr(0x51) });
   assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
   // A version not there, or no ready record: the base.
   ready = { ...ready, block: 101, blockHash: hash(101) };
@@ -2127,6 +2127,182 @@ test('balance: at the newest block with a stored version, finalized or from the 
   const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: t, readers: r });
   assert.equal((await part.balance(addr(7))).block, 90);
   assert.equal(partRead, false);
+});
+
+test('balance: versions of another follower, and of one that is behind', async () => {
+  const log = [];
+  const r = readers({ log });
+  // Per owner: the slots with a ready record, and the block of each (slot - 800).
+  const newest = { [addr(0x51)]: 0, [addr(0x61)]: 0, [addr(0x62)]: 0 };
+  const broken = new Set();
+  const bad = {};
+  const gap = new Set();
+  let reads = 0;
+  let probes = 0;
+  r.State1 = class {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    close() {}
+    async origin() {
+      if (this.owner !== addr(0x51)) probes++;
+      if (!newest[this.owner] && this.owner !== addr(0x51)) throw Object.assign(new Error('not there'), { name: 'Missing' });
+      return { block: 90, blockHash: hash(90) };
+    }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers() { return true; }
+    async ready(slot, back = 8) {
+      reads++;
+      if (broken.has(this.owner)) throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' });
+      // Slot 10004 was missed.
+      for (let s = slot; s >= slot - back; s--) if (s <= newest[this.owner] && s !== 10004 && !gap.has(s)) return { slot: s, block: s - 9905 };
+      return null;
+    }
+    async accountAt(a, h) {
+      if (bad[this.owner]) throw Object.assign(new Error('a wrong record'), { name: bad[this.owner] });
+      return { block: h.number, blockHash: hash(h.number), account: { nonce: 4n, balance: 5n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+    async account() { return { block: 90, blockHash: hash(90), account: null }; }
+  };
+  let slot = 10008;
+  r.head = async () => ({ signatureSlot: slot, attestedSlot: slot - 1, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  r.Blocks1.prototype.tips = async () => ({ headers: [103, 102, 101].map((n) => header(n)), reaches: true });
+  const t = trust();
+  t.synced.client = {};
+  let clock = 1000;
+  const cfg = { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }], state1Versions: [addr(0x61), addr(0x62)] };
+  const read = async (n) => {
+    Object.assign(newest, n);
+    clock += 700;
+    const c = new Chain({ e2s, src: {}, config: cfg, trust: t, readers: r, now: () => clock });
+    const { block, owner } = await c.balance(addr(7));
+    return [block, owner];
+  };
+  const [own, one, two] = [addr(0x51), addr(0x61), addr(0x62)];
+  assert.deepEqual(await read({ [own]: 10007, [one]: 10008 }), [102, own], 'the base\'s own follower is near the head');
+  assert.equal(probes, 0, 'no other is asked then');
+  assert.deepEqual(await read({ [own]: 0, [one]: 10006 }), [101, one], 'another one');
+  assert.deepEqual(await read({ [one]: 0, [two]: 10006 }), [101, two], 'the node has the second');
+  broken.add(own);
+  assert.deepEqual(await read({}), [101, two], 'one that cannot be read');
+  broken.clear();
+  // Behind: every distance is found to the slot, and the least far behind is taken.
+  for (const behind of [9, 16, 17, 100, 1023, 7199, 7200]) {
+    slot = 10003 + behind;
+    assert.deepEqual(await read({ [own]: 9999, [one]: 10003, [two]: 9000 }), [98, one], `${behind} slots behind`);
+  }
+  slot = 10003 + 7300;
+  assert.deepEqual(await read({}), [90, own], 'more than a day behind: the base');
+  // A version that is not there, or another follower's that does not verify: the next one.
+  slot = 10103;
+  bad[one] = 'VerifyError';
+  assert.deepEqual(await read({ [own]: 9999, [two]: 9998 }), [94, own], 'the next behind');
+  bad[own] = 'Missing';
+  assert.deepEqual(await read({}), [93, two]);
+  bad[own] = 'VerifyError';
+  await assert.rejects(read({ [one]: 0, [two]: 0 }), { name: 'VerifyError' }, 'the base\'s own is not hidden');
+  delete bad[own];
+  delete bad[one];
+  assert.deepEqual(await read({ [own]: 0, [one]: 9995 }), [90, own], 'not newer than the base');
+  // One read that fails does not lose what was found.
+  const answers = r.State1.prototype.ready;
+  r.State1.prototype.ready = async function (s, back) {
+    if (s < 10103 && back === undefined) throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' });
+    return answers.call(this, s, back);
+  };
+  assert.deepEqual(await read({ [own]: 10003, [one]: 0 }), [70, own], 'as found at 128 slots');
+  // Nor does one at a nearer distance (64 slots) make what is there look older.
+  r.State1.prototype.ready = async function (s, back) {
+    if (s === 10103 - 64) throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' });
+    return answers.call(this, s, back);
+  };
+  assert.deepEqual(await read({ [own]: 10050, [one]: 0 }), [103, own], 'not above the head');
+  assert.deepEqual(await read({ [own]: 10003 - 1 }), [97, own], 'nearer than 128 slots');
+  r.State1.prototype.ready = answers;
+  // The base's own follower cannot be read: the next answers, and without one the base.
+  bad[own] = 'NodeError';
+  assert.deepEqual(await read({ [own]: 10002, [one]: 10001 }), [96, one]);
+  assert.deepEqual(await read({ [one]: 0 }), [90, own]);
+  delete bad[own];
+  // A tip that cannot be read: at the finalized block.
+  slot = 10008;
+  const { tips } = r.Blocks1.prototype;
+  assert.deepEqual(await read({ [own]: 10008 }), [103, own]);
+  r.Blocks1.prototype.tips = async () => { throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' }); };
+  assert.deepEqual(await read({}), [100, own]);
+  r.Blocks1.prototype.tips = tips;
+  // Without a head: from the newest finalized block, whose slot its time gives (1100 / 12).
+  const head = r.head;
+  r.head = async () => null;
+  assert.deepEqual(await read({ [own]: 0, [one]: 0, [two]: 0 }), [90, own], 'and no versions');
+  // The same where the head cannot be read.
+  r.head = async () => { throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' }); };
+  const ready = r.State1.prototype.ready;
+  r.State1.prototype.ready = async function (s) { return this.owner === one && s <= 91 && s + 8 >= 85 ? { slot: 85, block: 97 } : null; };
+  assert.deepEqual(await read({ [one]: 1 }), [97, one], 'a head that cannot be read');
+  r.head = async () => null;
+  r.State1.prototype.ready = async function (s) { return this.owner === one && s <= 91 && s + 8 >= 85 ? { slot: 85, block: 97 } : null; };
+  assert.deepEqual(await read({ [one]: 1 }), [97, one], 'the finalized block\'s slot is asked');
+  r.State1.prototype.ready = ready;
+  r.head = head;
+  Object.assign(newest, { [own]: 9999, [one]: 10003, [two]: 9000 });
+  // Found once, it is not searched again for a minute.
+  slot = 10103;
+  const c = new Chain({ e2s, src: {}, config: cfg, trust: t, readers: r, now: () => clock });
+  await c.balance(addr(7));
+  reads = 0;
+  assert.equal((await c.balance(addr(8))).block, 98);
+  assert.ok(reads <= 3, `${reads} reads`);
+  // Later it goes on from there: one read more for each source while nothing follows.
+  const later = async (n, seconds = 61) => {
+    clock += seconds;
+    Object.assign(newest, n);
+    reads = 0;
+    return (await c.balance(addr(7))).block;
+  };
+  assert.equal(await later({}), 98);
+  assert.equal(reads, 6);
+  assert.equal(await later({ [one]: 10006 }), 101, 'a few slots on');
+  assert.equal(await later({ [one]: 0 }), 101, 'nothing follows: what was found stands');
+  // One slot that cannot be read right after it: searched from the start.
+  const whole = r.State1.prototype.ready;
+  r.State1.prototype.ready = async function (s, back) {
+    if (s === 10006 + 9) throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' });
+    return whole.call(this, s, back);
+  };
+  assert.equal(await later({ [one]: 10050 }), 103);
+  r.State1.prototype.ready = whole;
+  // Nothing can be read for a while: what was found stands.
+  assert.equal(await later({ [one]: 10006 }, 700), 101);
+  broken.add(one);
+  assert.equal(await later({}), 101);
+  broken.clear();
+  // Near the head by now, but the read near the head failed: what follows is not lost.
+  assert.equal(await later({ [own]: 0, [one]: 9993, [two]: 0 }, 700), 90);
+  slot = 10010;
+  assert.equal(await later({ [one]: 9998 }), 93);
+  r.State1.prototype.ready = async function (s, back) {
+    if (s === 10010) throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' });
+    return whole.call(this, s, back);
+  };
+  assert.equal(await later({ [one]: 10005 }), 100);
+  r.State1.prototype.ready = whole;
+  slot = 10103;
+  // Many slots on, and past a gap of nine slots only when it begins anew after ten minutes.
+  assert.equal(await later({ [own]: 0, [one]: 9996, [two]: 0 }, 700), 91);
+  assert.equal(await later({ [one]: 10007 }), 102);
+  assert.equal(await later({ [one]: 9996 }, 700), 91);
+  for (let s = 9997; s <= 10005; s++) gap.add(s);
+  assert.equal(await later({ [one]: 10007 }), 91);
+  assert.equal(await later({}, 700), 102);
+  gap.clear();
+  // One failed read near the head is not remembered for long: asked again after 10 s.
+  Object.assign(newest, { [own]: 10103, [one]: 0, [two]: 0 });
+  clock += 700;
+  const d = new Chain({ e2s, src: {}, config: cfg, trust: t, readers: r, now: () => clock });
+  broken.add(own);
+  assert.equal((await d.balance(addr(7))).block, 90);
+  broken.clear();
+  clock += 11;
+  assert.equal((await d.balance(addr(7))).block, 103);
 });
 
 test('balance: a list of bases, the first the node has that holds the address', async () => {
@@ -2394,4 +2570,272 @@ test('a user checkpoint: which failures are its own', () => {
   // Not there at all: not kept, never removed.
   assert.ok(anchorRefused(err('Missing', 'lc1 bootstrap:1928 is not there')));
   assert.ok(!anchorBroken(err('Missing', 'lc1 bootstrap:1928 is not there')));
+});
+
+test('newestState and stateAt: all state of an app at one newer version, or an error, never the base\'s', async () => {
+  const { Rpc } = await import('../src/rpc.mjs');
+  const log = [];
+  const r = readers({ log });
+  const [own, other] = [addr(0x51), addr(0x61)];
+  const SLOT = hash(3);
+  const contract = { nonce: 1n, balance: 5n, storageRoot: hash(5), codeHash: hash(6) };
+  let ready = { [own]: 99, [other]: 98 };
+  const fails = {};
+  let baseCode = new Uint8Array([1]);
+  const bare = new Set(); // contracts without storage
+  const missing = new Set(); // blocks
+  const fail = (name, where) => Object.assign(new Error(`${where}: not there`), { name });
+  r.State1 = class {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    close() {}
+    covers() { return true; }
+    async origin() { return { block: 90, blockHash: hash(90) }; }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    async ready(slot) { log.push(['ready', slot]); return ready[this.owner] ? { slot, block: ready[this.owner] } : null; }
+    #read(where, h, value) {
+      log.push([where, this.owner, h.number]);
+      if (fails[this.owner]) throw fail(fails[this.owner], where);
+      return { block: h.number, blockHash: h.hash, ...value };
+    }
+    async account(a, h) { return this.#read('account', h, { account: { ...contract, balance: 1n } }); }
+    async storage(a, slots, h) { return { block: h.number, account: contract, slots: new Map(slots.map((s) => [s, 7n])) }; }
+    async code(a, h) { return { block: h.number, account: contract, code: baseCode }; }
+    async accountAt(a, h) { return this.#read('accountAt', h, { account: contract }); }
+    async codeAt(a, h) { return this.#read('codeAt', h, { account: contract, code: new Uint8Array([2]) }); }
+    async storageAt(a, slots, h) {
+      if (a === addr(9)) return this.#read('storageAt', h, { account: null });
+      if (missing.has(h.number)) throw fail('Missing', 'storageAt');
+      if (bare.has(a)) return { block: h.number, account: { ...contract, storageRoot: '0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421' }, slots: new Map() };
+      if (slots.includes(SLOT) && h.number > 90) throw fail('Missing', 'storageAt');
+      return this.#read('storageAt', h, { account: contract, slots: new Map(slots.map((s) => [s, 8n])) });
+    }
+  };
+  r.loadEvm = async () => ({
+    world: (h) => ({
+      async call(to, data, read) {
+        const got = await read({ accounts: [], slots: [{ address: to, slot: data === '0x03' ? SLOT : hash(1) }], code: [] });
+        assert.equal(got.stateRoot, h.stateRoot);
+        return { status: 'done', output: `0x0${got.slots[0].value}` };
+      },
+      close() {},
+    }),
+  });
+  const cfg = { ...config, owners: { ...config.owners, state1: own }, state1Sources: [{ owner: own, nibble: null }], state1Versions: [other] };
+  const make = () => {
+    const c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => 1000 });
+    // The index covers less than the light client verified.
+    c.newestLogBlock = async () => ({ block: 97, blockHash: hash(97), timestamp: 1097 });
+    return c;
+  };
+  const probes = [addr(9), addr(7)];
+  let c = make();
+  const found = await c.newestState(probes);
+  assert.deepEqual([found.block, found.blockHash, found.timestamp, found.follower, found.atBase], [97, hash(97), 1097, own, null], 'no newer than the index');
+  // Without `stateAt` nothing changes.
+  const to = addr(7);
+  assert.deepEqual([(await c.baseBlock()).block, (await c.call({ to, data: '0x01' })).output], [90, '0x07']);
+
+  c.stateAt = found;
+  const rpc = new Rpc();
+  const ask = (method, ...params) => rpc.request(c, method, params);
+  assert.equal((await c.baseBlock()).block, 97);
+  assert.equal((await c.baseBlock()).firstBlock, (await make().baseBlock()).firstBlock);
+  assert.deepEqual(await ask('eth_blockNumber'), { result: '0x61' });
+  assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, 'latest'), { result: '0x08' });
+  assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, '0x61'), { result: '0x08' });
+  assert.equal((await ask('eth_call', { to, data: '0x01' }, '0x5a')).error.code, -32001, 'another block, though the base\'s');
+  assert.deepEqual(await ask('eth_getBalance', to, 'latest'), { result: '0x5' });
+  assert.deepEqual(await ask('eth_getCode', to, 'latest'), { result: '0x01' }, 'the base has it: it cannot change');
+  for (const lacks of [new Uint8Array(), null, new Uint8Array([0xef, 0x01, 0x00, 9])]) {
+    baseCode = lacks;
+    assert.deepEqual(await ask('eth_getCode', to, 'latest'), { result: '0x02' }, 'none then, or a delegation, which can change');
+  }
+  const asked = log.filter(([what]) => what === 'storageAt').length;
+  assert.deepEqual(await ask('eth_getStorageAt', to, '0x1', 'latest'), { result: hash(8) });
+  assert.equal(log.filter(([what]) => what === 'storageAt').length, asked, 'proved once');
+  assert.deepEqual(await ask('eth_getStorageAt', to, '0x1', 'latest'), { result: hash(8) });
+  assert.equal((await c.call({ to, data: '0x01' }, { atBase: true })).output, '0x07', 'asked for the base');
+
+  // A slot that changed after the base and whose records are not there: missing, not the base's 7.
+  for (const answer of [await ask('eth_call', { to, data: '0x03' }, 'latest'), await ask('eth_getStorageAt', to, '0x3', 'latest')]) {
+    assert.deepEqual([answer.result, answer.error.code, answer.error.data.name], [undefined, -32001, 'Missing']);
+  }
+  // Also when its block is another one.
+  // The catalog names another owner by now: the settled follower is still read, and proved.
+  c.stateAt = { ...found, follower: addr(0x77) };
+  assert.deepEqual(await ask('eth_call', { to, data: '0x01' }, 'latest'), { result: '0x08' });
+  assert.ok(log.some(([what, owner]) => what === 'storageAt' && owner === addr(0x77)));
+  fails[addr(0x77)] = 'Missing';
+  assert.equal((await ask('eth_getBalance', to, 'latest')).error.data.name, 'Missing', 'never the base\'s');
+  c.stateAt = { ...found, blockHash: hash(1) };
+  assert.equal((await ask('eth_getBalance', to, 'latest')).error.data.name, 'VerifyError');
+
+  // One that cannot be used: the next one, or why there is none.
+  fails[own] = 'NoStorage';
+  c = make();
+  assert.equal((await c.newestState(probes)).follower, other);
+  fails[other] = 'Missing';
+  assert.deepEqual((await make().newestState(probes)).atBase, { name: 'Missing', message: 'storageAt: not there' });
+  delete fails[own];
+  delete fails[other];
+  assert.equal((await make().newestState([addr(9)])).atBase.message, 'no contract with storage to read at block 97');
+  ready = { [own]: 90 };
+  assert.equal((await make().newestState(probes)).atBase.name, 'NoVersion', 'not newer than the base');
+  // A probe without storage says nothing of a follower that publishes accounts only.
+  ready = { [own]: 99 };
+  bare.add(addr(8));
+  assert.equal((await make().newestState([addr(8)])).atBase.message, 'no contract with storage to read at block 97');
+  assert.equal((await make().newestState([addr(8), to])).block, 97);
+
+  // Settled anew: reads answer where they did until it is found, and when it fails.
+  c = make();
+  assert.equal((await c.settleState(probes)).atBase, null);
+  const settled = c.stateAt;
+  const { base } = r.State1.prototype;
+  r.State1.prototype.base = async () => { throw fail('NodeError', 'base'); };
+  await assert.rejects(c.settleState(probes), { name: 'NodeError' });
+  assert.equal(c.stateAt, settled);
+  let during;
+  r.State1.prototype.base = async function () {
+    during = await c.baseBlock();
+    return base.call(this);
+  };
+  assert.deepEqual([(await c.settleState()).block, during.block, c.stateAt], [90, 97, null], 'asked for the base');
+  r.State1.prototype.base = base;
+
+  // It moves to a newer block only: a failed read, a follower further behind or one that the
+  // catalog no longer names leave it where it is.
+  const settle = async (chain) => {
+    const { block, atBase, kept } = await chain.settleState(probes);
+    return [block, chain.stateAt?.follower ?? null, atBase?.name ?? null, kept?.name ?? null];
+  };
+  ready = { [own]: 97, [other]: 95 };
+  c = make();
+  assert.deepEqual(await settle(c), [97, own, null, null]);
+  assert.deepEqual(await settle(c), [97, own, null, 'NoVersion']);
+  const index = c.newestLogBlock;
+  c.newestLogBlock = async () => { throw fail('NodeError', 'index'); };
+  assert.deepEqual(await settle(c), [97, own, null, 'NodeError']);
+  c.newestLogBlock = index;
+  ready = { [other]: 95 };
+  let next = make();
+  next.stateAt = c.stateAt;
+  assert.deepEqual(await settle(next), [97, own, null, 'NoVersion'], 'not back to 95');
+  next = make();
+  next.stateAt = { ...c.stateAt, block: 95, blockHash: hash(95), follower: addr(0x78) };
+  ready = { [own]: 97 };
+  assert.deepEqual(await settle(next), [97, own, null, null], 'on to a newer one');
+  // Two at a time: the last one asked for holds.
+  c = make();
+  const both = await Promise.all([c.settleState(probes), c.settleState()]);
+  assert.deepEqual([both.map((x) => [x.block, x.atBase?.name]), c.stateAt], [[[90, 'Asked'], [90, 'Asked']], null]);
+  // The base does not wait for a search that hangs.
+  c.newestLogBlock = () => new Promise(() => {});
+  c.settleState(probes);
+  assert.equal((await c.settleState()).block, 90);
+  // The last call holds: over searches that wait, and one that runs again on a new chain.
+  c = make();
+  await Promise.all([c.settleState(probes), c.settleState(probes), c.settleState()]);
+  assert.equal(c.stateAt, null);
+  next = make();
+  next.calls = c.calls;
+  assert.deepEqual([(await next.settleState(probes, undefined, 1)).block, next.stateAt], [90, null]);
+  assert.equal((await next.settleState(probes)).block, 97);
+  // A request for the base that fails lets no older search overwrite a newer one.
+  c = make();
+  let end;
+  c.newestLogBlock = () => new Promise((resolve) => { end = () => resolve({ block: 95, blockHash: hash(95), timestamp: 1095 }); });
+  const slow = c.settleState(probes);
+  while (!end) await new Promise((resolve) => setImmediate(resolve));
+  r.State1.prototype.base = async () => { throw fail('NodeError', 'base'); };
+  await assert.rejects(c.settleState(), { name: 'NodeError' });
+  r.State1.prototype.base = base;
+  c.newestLogBlock = index;
+  const later = await c.settleState(probes);
+  end();
+  assert.deepEqual([(await slow).block, later.block, c.stateAt.block], [97, 97, 97]);
+  // A search that hangs holds up no later one, and one is compared with what an earlier call settled meanwhile.
+  c = make();
+  c.newestLogBlock = () => new Promise(() => {});
+  c.settleState(probes);
+  await c.settleState();
+  c.newestLogBlock = index;
+  assert.equal((await c.settleState(probes)).block, 97);
+  c.newestLogBlock = () => new Promise((resolve) => { end = () => resolve({ block: 97, blockHash: hash(97), timestamp: 1097 }); });
+  end = null;
+  const [early, search] = [++c.calls.count, c.settleState(probes)];
+  while (!end) await new Promise((resolve) => setImmediate(resolve));
+  await c.settleState([], undefined, early);
+  const first = end;
+  c.newestLogBlock = index;
+  first();
+  assert.deepEqual([(await search).block, c.stateAt.block], [97, 97]);
+  c = make();
+  // One within reach of the head but older does not hide a newer one.
+  c.stateAt = { block: 95, blockHash: hash(95), timestamp: 1095, follower: other };
+  ready = { [own]: 92, [other]: 97 };
+  assert.deepEqual(await settle(c), [97, other, null, null]);
+  // The same block by another follower: only where the settled one's cannot be read, and
+  // what was proved is not read again.
+  ready = { [own]: 97, [other]: 97 };
+  await c.accountAtBase(to, { slot: hash(4) });
+  assert.deepEqual(await settle(c), [97, other, null, 'NoVersion']);
+  const before = log.length;
+  await c.accountAtBase(to, { slot: hash(4) });
+  assert.deepEqual(log.slice(before).filter(([what]) => what === 'storageAt'), []);
+  fails[other] = 'Missing';
+  assert.deepEqual(await settle(c), [97, own, null, null]);
+  delete fails[other];
+  // Also after the node changed.
+  c.stateAt = { ...c.stateAt, block: 95, blockHash: hash(95), timestamp: 1095 };
+  await c.accountAtBase(to, { slot: hash(4) });
+  c.setSource({});
+  await c.accountAtBase(to, { slot: hash(4) });
+  c.newestLogBlock = async () => ({ block: 96, blockHash: hash(96), timestamp: 1096 });
+  ready = { [own]: 96 };
+  missing.add(96);
+  assert.deepEqual(await settle(c), [95, own, null, 'Missing']);
+  const then = log.length;
+  await c.accountAtBase(to, { slot: hash(4) });
+  assert.deepEqual(log.slice(then).filter(([what]) => what === 'storageAt'), []);
+  missing.clear();
+  ready = { [own]: 97 };
+  c = make();
+  assert.equal((await c.settleState(probes, [])).block, 97, 'no slots named: the first');
+  // Without a head the balance is the base's: never older than the state.
+  const newest = await c.newestAccount(to);
+  assert.deepEqual([newest.block, newest.since, newest.account.balance, newest.unchanged, newest.owner], [97, 97, 5n, true, own]);
+
+  // Code of a base newer than the version: the contract may be younger than the version.
+  c.stateAt = found;
+  baseCode = new Uint8Array([1]);
+  r.State1.prototype.base = async () => ({ block: 98, blockHash: hash(98), cut: 'test' });
+  assert.deepEqual((await c.accountAtBase(to, { code: true })).code, new Uint8Array([2]));
+  r.State1.prototype.base = base;
+
+  // `unchanged` is since the block state reads answer at.
+  assert.deepEqual([(await c.newestAccount(to)).since, (await make().newestAccount(to)).since], [97, 90]);
+});
+
+test('newestState asks at the index, which says nothing of the head', async () => {
+  const r = readers();
+  const own = addr(0x51);
+  r.State1 = class {
+    close() {}
+    covers() { return true; }
+    async origin() { return { block: 90, blockHash: hash(90) }; }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    async ready(slot) { return slot >= 95 ? { slot, block: 99 } : null; }
+    async account(a, h) { return { block: h.number, blockHash: h.hash, account: null }; }
+    async accountAt(a, h) { return { block: h.number, blockHash: h.hash, account: null }; }
+  };
+  r.loadEvm = async () => ({});
+  r.head = async () => ({ signatureSlot: 100, attestedSlot: 99, blockNumber: 100, blockHash: hash(100), participants: 470 });
+  const cfg = { ...config, owners: { ...config.owners, head: addr(0xee), state1: own }, state1Sources: [{ owner: own, nibble: null }] };
+  const t = trust();
+  t.synced.client = {};
+  const c = new Chain({ e2s: { ...e2s, chain: () => ({ genesisTime: 1000, secondsPerSlot: 1 }) }, src: {}, config: cfg, trust: t, readers: r, now: () => 1100 });
+  c.newestLogBlock = async () => ({ block: 80, blockHash: hash(80), timestamp: 1080 });
+  assert.equal((await c.newestState([addr(7)])).atBase.name, 'NoVersion');
+  assert.equal((await c.balance(addr(7))).block, 99, 'the head\'s version is found all the same');
 });

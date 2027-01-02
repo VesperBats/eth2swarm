@@ -102,13 +102,14 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
 
 // `shipped`: the release's config; `config`: the one in use, with the catalog's owners
 // (catalog.mjs). `anchor`: the light client's, `{anchor, session}`.
-const state = { e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
+const state = { calls: { count: 0, done: 0 }, e2s: null, spec: null, shipped: null, config: null, anchor: null, node: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
-function owners(config) {
-  const out = Object.values(config.owners);
+function owners(config, stateAt) {
+  // With the follower an app's state is settled on, which the catalog may no longer name.
+  const out = [...Object.values(config.owners), stateAt?.follower];
   // Each state1 base's (config.mjs, `state1Sources`): `owners.state1` is only the first.
-  out.push(...(config.state1Sources ?? []).map((b) => b.owner));
+  out.push(...(config.state1Sources ?? []).map((b) => b.owner), ...(config.state1Versions ?? []));
   for (const list of Object.values(config.segments ?? {})) out.push(...list.map((g) => g.owner));
   // The Gnosis light client's and postage records' publisher (docs/lc1-postage.md).
   if (config.funding?.proof) out.push(config.funding.proof.owner);
@@ -248,7 +249,7 @@ function setNode(node) {
   });
   // What was read and verified is kept across nodes: it checked against its address, not
   // against the node that served it.
-  state.source = counted(cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config) }), (address) => {
+  state.source = counted(cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config, state.stateAt) }), (address) => {
     activity.reads++;
     activity.last = hex32(address);
     activitySoon();
@@ -278,6 +279,7 @@ function newChain() {
   state.chain = state.readers
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;
+  if (state.chain) Object.assign(state.chain, { stateAt: state.stateAt ?? null, calls: state.calls });
 }
 
 // The catalog feed (docs/explorer-app.md, *The catalog*): what was last read of it, when it
@@ -422,8 +424,8 @@ const ops = {
   },
 
   /** An address's primary ENS name, with its forward check, at state1's base block (`Chain.ens`). */
-  ensName({ address }) {
-    return onChain((c) => c.ens({ address }));
+  ensName({ address, atBase = false }) {
+    return onChain((c) => c.ens({ address }, { atBase }));
   },
 
   /**
@@ -439,7 +441,26 @@ const ops = {
     return onChain((c) => c.baseBlock());
   },
 
-  /** The address's newest account, and whether its storage and code are the base's (`Chain.newestAccount`). */
+  /**
+   * Settles the block that all of the RPC subset's state is read at from now on, also after a
+   * new light client (`Chain.settleState`): the newest version with contract storage, by
+   * reading `slots` of `probes`, or the base.
+   */
+  stateBlock({ probes = [], slots } = {}) {
+    const call = ++state.calls.count; // the same when it runs again on another chain
+    return onChain(async (c) => {
+      const found = await c.settleState(probes, slots, call);
+      if (found?.base) state.stateAt = c.stateAt;
+      return found;
+    });
+  },
+
+  /** An `eth_call` at state1's base, whatever `stateBlock` settled on (`Chain.call`). */
+  baseCall({ to, data }) {
+    return onChain((c) => c.call({ to, data }, { atBase: true }));
+  },
+
+  /** The address's newest account, and whether its storage and code are those at the state's block (`Chain.newestAccount`). */
   newestAccount({ address }) {
     return onChain((c) => c.newestAccount(address));
   },
